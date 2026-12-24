@@ -140,8 +140,7 @@ class Hook(TeamTest):
         hooks.install(self.repo)
         (self.repo / "k.py").write_text("k = 'ghp_" + "a" * 30 + "'\n")
         git.run(self.repo, "add", ".")
-        env = {**os.environ, "PYTHONPATH": str(ROOT)}
-        done = subprocess.run(["git", "commit", "-m", "x"], cwd=self.repo, env=env, capture_output=True, text=True, encoding="utf-8")
+        done = subprocess.run(["git", "commit", "-m", "x"], cwd=self.repo, capture_output=True, text=True, encoding="utf-8")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("token de GitHub", done.stderr)
         hook = self.repo / ".git" / "hooks" / "pre-commit"
