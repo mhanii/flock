@@ -1,0 +1,164 @@
+# Cómo funciona
+
+La idea de Flock cabe en una frase: **los modelos escriben código y un programa los coordina**. Pedirle a un modelo que decida
+quién va después, si algo pasó las pruebas o cuándo reintentar cuesta dinero y a veces sale mal. Un programa lo hace gratis y
+siempre igual.
+
+```mermaid
+flowchart TD
+    Goal["Tu objetivo"] --> Plan["Plan: una llamada a un modelo"]
+    Plan --> You{"Lo apruebas"}
+    You -->|cambios| Plan
+    You --> Sup["Supervisor: reparte y vigila"]
+    Sup --> A["Agente A en su carpeta"]
+    Sup --> B["Agente B en su carpeta"]
+    A <-->|mensajes| Mail["Buzón"]
+    B <-->|mensajes| Mail
+    A --> Checks["Comprobaciones"]
+    B --> Checks
+    Checks -->|falla| Sup
+    Checks -->|pasa| Join["Rama común, probada en conjunto"]
+    Join --> Review["Revisión de otro modelo"]
+    Review -->|hallazgos| Sup
+    Review --> Merge["Fusionas tú"]
+```
+
+## 1. El plan
+
+Un modelo recibe tu objetivo, un mapa del proyecto (archivos y funciones principales) y qué herramientas hay instaladas.
+Solo puede leer. Responde con tareas, y cada una dice:
+
+- qué hay que hacer y qué nombres o formatos comparten las demás;
+- qué archivos puede tocar;
+- de qué tareas depende;
+- con qué comando se demuestra;
+- de qué tipo es y si es avanzada.
+
+El código lo revisa antes de enseñártelo. Rechaza dependencias en círculo y comandos imposibles, y si dos tareas en paralelo
+tocarían el mismo archivo, pone una detrás de la otra.
+
+**Por qué así.** Planificar bien una vez evita que los agentes se pregunten cosas. Si el formato de la API está en el plan, quien
+hace la web y quien hace el servidor pueden trabajar a la vez.
+
+## 2. El supervisor
+
+Es un programa en segundo plano, uno por proyecto. Mira qué tareas pueden empezar, lanza a los agentes y decide el paso
+siguiente. Todo lo que sabe está en `.flock/flock.db`, dentro del proyecto.
+
+Si se cierra, por un reinicio o un corte de luz, sus agentes se cierran con él. `flk resume` abre otro que lee la base de datos,
+recupera las conversaciones y sigue. Lo que ya estaba escrito en las carpetas no se pierde.
+
+## 3. Elegir quién trabaja
+
+```mermaid
+flowchart LR
+    Task["Tarea: frontend avanzado"] --> List["Tu lista para ese trabajo"]
+    List --> Q{"¿Cuota, hueco y sesión?"}
+    Q -->|sí| Go["Trabaja"]
+    Q -->|no| Next["Siguiente de la lista"]
+    Next --> Q
+    Next -->|se acaba| General["Lista general"]
+    General --> Q
+```
+
+- La **cuota** se pregunta a cada CLI cada cinco minutos, sin gastar tokens. Algunos planes separan sus límites por familia de
+  modelos, y Flock los cuenta por separado.
+- Si un proveedor responde "límite alcanzado", esa cuenta se pausa hasta la hora que indique y la tarea pasa a otra, sobre el
+  trabajo a medias.
+- Mientras un agente corrige su propio trabajo se queda en la misma cuenta, porque su conversación ya conoce el código. Cambia
+  si tú elegiste a otro para lo avanzado.
+
+Cómo elegir el orden: [Configurar](configurar.md#quién-hace-qué).
+
+## 4. Cada agente en su carpeta
+
+Flock usa `git worktree`: cada agente tiene una copia del proyecto en `~/.flock/worktrees` y su propia rama. No se pisan, y tu
+carpeta no cambia mientras trabajan. Cuando una tarea depende de otra, su copia ya incluye ese trabajo terminado.
+
+El agente no hace commits. Los hace Flock, uno por tarea, cuando el trabajo ha pasado las comprobaciones. Así una contraseña que
+se cuele en un archivo nunca llega al historial.
+
+## 5. Hablar entre agentes
+
+Un agente no llama a otro. Termina su turno con una respuesta en un formato fijo:
+
+| Estado | Significa |
+|---|---|
+| `done` | He terminado, compruébalo |
+| `waiting` | Necesito la respuesta de otro agente |
+| `question` | Esto lo tiene que decidir una persona |
+| `blocked` | Algo externo lo hace imposible |
+
+Junto al estado van los mensajes para otros. El supervisor los guarda y los entrega todos juntos en el siguiente turno del
+destinatario. Un ejemplo real, de la prueba de la biblioteca:
+
+```text
+web → datos:  ¿Qué nombre exacto tiene el campo que indica los días de retraso de un préstamo?
+datos → web:  El campo exacto es `dias_retraso` en ambos objetos.
+```
+
+- **Esperar no gasta nada.** El agente que espera no está abierto: su conversación se reanuda cuando llega la respuesta.
+- **Un mensaje urgente tuyo** corta el turno y reanuda la misma conversación con tu indicación.
+- **No se quedan charlando.** A la segunda ida y vuelta sin decisión, Flock cierra el hilo. Si todos esperan a otro, pide a uno
+  que decida.
+- **Un "no puedo" se comprueba.** Los modelos baratos a veces paran antes de acabar. Mientras los archivos avancen, Flock les
+  pide que sigan; si no avanzan, te pregunta.
+
+## 6. Comprobar
+
+De lo más barato a lo más caro. Al primer fallo se para.
+
+| Paso | Mira | Tokens |
+|---|---|---|
+| Guardas | Credenciales, datos personales, acentos rotos, archivos enormes o fuera de su zona | 0 |
+| Verificación | Los comandos de la tarea y los que exija el proyecto | 0 |
+| Pack | En interfaces: código con aspecto de plantilla, errores en el navegador, contraste, móvil | 0 |
+| Integración | Que siga funcionando junto con lo demás | 0 |
+| Revisión visual | Un modelo mira las capturas | pocos |
+| Revisión final | Otro modelo lee todos los cambios | pocos |
+
+Las comprobaciones las ejecuta Flock, no el agente, así que decir "funciona" no basta. Si una página no se puede abrir hasta
+que otra tarea haga el servidor, se revisa al final, con todo junto.
+
+La **revisión final** trabaja sobre copias en una carpeta temporal y no puede cambiar nada. Mejor si es de otro proveedor: no
+comparte los mismos puntos ciegos. Si falla o responde algo ilegible, no cuenta como aprobado.
+
+## 7. Corregir
+
+Un fallo vuelve a quien lo hizo, resumido: el error y las líneas útiles, no todo el registro. Reanuda su conversación, y el
+intento usa tu modelo para lo avanzado o más esfuerzo.
+
+Si el mismo error se repite tres veces, o se agotan cuatro intentos, Flock para esa tarea y te pregunta. Puedes darle una pista,
+saltarla o parar. Los hallazgos de la revisión final se reparten: cada uno a quien escribió ese archivo.
+
+Una credencial o un cambio en `docs/CONTRACT.md` son distintos: abren una alerta, no llegan a Git y no empieza ningún agente nuevo
+hasta que la confirmes con `flk ack`.
+
+## 8. Terminar
+
+Todo se reúne en una rama aparte, donde se ha probado en conjunto. `flk merge` la lleva a la tuya. Si tienes cambios sin guardar
+en los mismos archivos, o si hay un conflicto, no toca nada y te lo dice.
+
+## Dónde se ahorra
+
+| Mecanismo | Por qué ahorra |
+|---|---|
+| Coordina un programa | Ordenar, esperar, reintentar e integrar no usan modelos |
+| Reanudar conversaciones | Una corrección envía solo lo nuevo; casi toda la entrada sale de la caché del proveedor |
+| Instrucciones siempre iguales al principio | Los proveedores cobran menos por lo que ya tienen en caché |
+| Contexto justo | El mapa del proyecto da prioridad a los archivos de la tarea, y los registros se resumen |
+| Empezar por lo normal | El modelo caro entra en lo que marcas como avanzado o cuando algo falla |
+| Comprobaciones gratis primero | Un modelo no revisa nada que un programa ya sabe que está mal |
+
+La prueba de la biblioteca, con tres tareas, una revisión y varias interrupciones provocadas, duró 20 minutos. Usó 5,1 millones
+de tokens de entrada, el 90% en caché, y 121 000 de salida. Ese número crece con cada acción del agente, porque vuelve a leer su
+conversación, así que lo que importa es la parte que no está en caché.
+
+## Qué no hace
+
+- **No aísla a los agentes del todo.** Trabajan en tu equipo con tu usuario, con los límites de su propia CLI. Docker, si lo
+  activas, solo aísla las comprobaciones.
+- **No garantiza que el código sea correcto.** Garantiza que pasó lo que se comprobó. Lee los cambios importantes.
+- **No fusiona solo.** Ni siquiera en `L3`.
+
+Las reglas exactas entre las partes del programa están en el [contrato](CONTRACT.md).

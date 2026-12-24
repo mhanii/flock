@@ -1,0 +1,195 @@
+# Configurar
+
+Todo está en un menú:
+
+```bash
+flk config
+```
+
+Cada apartado se abre también directamente:
+
+| Quiero | Orden |
+|---|---|
+| Añadir una cuenta, o limitar lo que gasta | `flk config cuentas` |
+| Decidir qué modelo hace cada cosa | `flk config preferencias` |
+| Que me pregunte más o menos | `flk config autonomia` |
+| Activar el pack de interfaces | `flk config packs` |
+| Permisos, presupuesto, revisión, roles | `flk config avanzado` |
+| Comprobar que todo responde | `flk config probar` |
+
+Cada cambio se guarda al confirmarlo. Con esc vuelves atrás sin cambiar nada.
+
+## Añadir una cuenta
+
+`flk config cuentas`, "Añadir una cuenta", y eliges la herramienta. Se abre su propio inicio de sesión, Flock lee la cuota y
+pone la cuenta al final de tu orden general, para que empiece a trabajar.
+
+Puedes tener varias de Codex y de Claude Code: cada una guarda su sesión en una carpeta aparte. Antigravity, Grok, OpenCode y
+Copilot solo admiten una por usuario del sistema.
+
+Sin menú:
+
+```bash
+flk accounts add codex-2 --tool codex
+flk accounts login codex-2
+flk accounts disable codex-2
+flk accounts remove codex-2
+```
+
+## Cuánto puede gastar cada una
+
+Al entrar en una cuenta eliges:
+
+- **Cuánto puede gastar.** Con 70%, Flock deja de usarla cuando cualquiera de sus límites llega al 70%, contando también lo
+  que gastes tú por tu cuenta. Por defecto, 90%.
+- **Agentes a la vez.** Cuántos pueden trabajar con ella al mismo tiempo. Por defecto, 2.
+- **Cómo se mide la cuota:**
+
+| Modo | Cuándo |
+|---|---|
+| Automática | La CLI informa de su cuota: Codex y Antigravity lo hacen, y no gasta tokens |
+| Manual | No informa. Escribes cuánto llevas y cuándo se reinicia, y Flock descuenta lo que gasta |
+| Híbrida | Automática, con la tuya de respaldo |
+
+Para mirar o corregir la cuota sin entrar en el menú:
+
+```bash
+flk quota
+flk quota set codex-2 --window semana --used 40 --resets 3d
+```
+
+## Quién hace qué
+
+`flk config preferencias` muestra una línea por tipo de trabajo. Entra en una, marca modelos en orden y, antes de guardar,
+verás a quién elegiría Flock en este momento.
+
+| Trabajo | Qué incluye |
+|---|---|
+| General | Todo lo que no tenga una preferencia propia |
+| Frontend, Backend, Datos, Pruebas, Documentación | El tipo de cada tarea |
+| Planificar | Quién prepara el plan |
+| Revisar | Quién hace la revisión independiente |
+
+Los cinco del medio y el general distinguen entre **normal** y **avanzado**. El planificador marca como avanzado lo que un
+modelo barato haría mal: lógica delicada, concurrencia, seguridad o un diseño que importa. Lo ves en el plan y puedes
+cambiarlo.
+
+### Cómo se usa tu orden
+
+1. Flock empieza por tu primera opción.
+2. Pasa a la siguiente solo si esa cuenta no tiene cuota, está ocupada o no responde. En la actividad verás el motivo:
+   `api empieza en codex-2/gpt-6-luna@medium. No usa codex-1: 7d al 92%, tope 90%`.
+3. Si se acaba tu lista, sigue con la general. Con **"Si no pueden: espera"** se queda esperando a los que has elegido.
+4. Si un trabajo falla una comprobación, el siguiente intento va a tu lista de avanzado. Si no tienes, sube el esfuerzo del
+   mismo modelo.
+
+Sin nada elegido para lo avanzado, se usan los normales con más esfuerzo. Sin nada elegido para revisar, se busca a alguien de
+otro proveedor distinto del que hizo el trabajo.
+
+### Ejemplos
+
+Tu mejor modelo de diseño, solo para el frontend difícil:
+
+```bash
+flk prefer frontend agy/gemini-4-neon-high codex-1/gpt-6-luna@high --advanced
+```
+
+El plan, siempre con el mismo y sin alternativas:
+
+```bash
+flk prefer planificar agy/gemini-4-neon-medium --only
+```
+
+Lo barato para documentar, y volver a lo general cuando te arrepientas:
+
+```bash
+flk prefer documentación codex-2/gpt-6-luna@low
+flk prefer documentación --clear
+```
+
+`flk prefer` a secas muestra la tabla completa, y `flk models` los modelos de cada cuenta. Un modelo se escribe
+`cuenta/modelo@esfuerzo`; el esfuerzo solo existe en Codex.
+
+Para una única tarea, sin tocar tus preferencias:
+
+```bash
+flk change web --route codex-1/gpt-6-luna@high
+flk spawn informe "resume los errores del registro" --kind datos --advanced
+```
+
+## Autonomía
+
+| Nivel | Te pregunta |
+|---|---|
+| `L0` | Por el plan, por cada entrega y al fusionar |
+| `L1` | Por el plan, las dudas, los atascos y al fusionar |
+| `L2` | Por las dudas, los atascos y al fusionar |
+| `L3` | Al fusionar, y si se agota el presupuesto o aparece una credencial |
+
+Se puede cambiar con el trabajo en marcha: `flk level L2`.
+
+## Roles
+
+Un rol da instrucciones extra a un agente, por ejemplo "intenta romperlo como lo haría un usuario". No elige el modelo: de eso
+se encarga "Quién hace qué". Están apagados y se activan en `flk config avanzado`. Para crear uno, guarda un Markdown corto en
+`~/.flock/roles`.
+
+## El pack de interfaces
+
+| Variante | Hace |
+|---|---|
+| Completa | Revisa el código, abre las páginas en un navegador, en escritorio y móvil, y un modelo juzga las capturas |
+| Ligera | Solo revisa el código. No necesita Node.js |
+
+La primera tarea visual de un proyecto crea `DESIGN.md`, con su paleta, su tipografía y su ritmo. Es tuyo: edítalo o escribe el
+tuyo antes de empezar, y los agentes lo seguirán. Con `flk pack enable frontend --project` se activa solo en un proyecto.
+
+## El archivo
+
+El menú escribe `~/.flock/config.toml`, que también puedes editar:
+
+```toml
+permissions = "auto"        # auto, sandbox o bypass
+roles = ["qa"]
+
+[accounts.codex-1]
+tool = "codex"
+env = { CODEX_HOME = "~/.codex-1" }
+use_up_to = 70              # % de cada límite
+max_parallel = 1
+
+[accounts.agy]
+tool = "agy"
+
+[work.general]
+normal = ["codex-1/gpt-6-luna@medium", "agy/gemini-4-neon-medium"]
+
+[work.frontend]
+advanced = ["agy/gemini-4-neon-high"]
+only = false                # true: espera antes que usar otro
+
+[autonomy]
+level = "L1"
+
+[limits]
+max_parallel = 3            # agentes a la vez, en total
+max_budget_usd = 10         # por trabajo; solo cuentan las cuentas de API
+
+[critic]
+mode = "final"              # off, final o task
+
+[packs]
+frontend = "full"
+```
+
+Un proyecto puede ajustar lo suyo en un `flock.toml` en su raíz. Lo más útil es lo que se comprueba siempre:
+
+```toml
+[verify]
+commands = [["npm", "test"], ["npm", "run", "lint"]]
+setup = [["npm", "ci"]]     # si no se pone, Flock instala las dependencias de Node por su cuenta
+```
+
+Ese archivo no puede añadir cuentas ni quitar los permisos: clonar un repositorio ajeno no le da acceso a nada.
+
+Sin terminal interactiva, por ejemplo en un script: `flk config --yes` acepta lo que detecte.

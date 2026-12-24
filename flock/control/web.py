@@ -55,6 +55,8 @@ class Panel:
             if body["level"] not in cfg.LEVELS:
                 raise ValueError("Nivel desconocido")
             s.set_level(body["level"])
+        elif action == "change":
+            s.change_task(str(body["key"]), kind=body.get("kind"), difficulty=body.get("difficulty"))
         elif action == "cancel":
             s.cancel_task(str(body["key"]))
         elif action == "stop":

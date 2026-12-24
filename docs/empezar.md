@@ -1,0 +1,112 @@
+# Empezar
+
+De no tener nada a tu primer proyecto. Si algo no sale como aquí, mira [Problemas](problemas.md).
+
+## 1. Ten al menos un agente con la sesión iniciada
+
+Flock no trae modelos: usa las CLIs de los que ya pagas.
+
+| Herramienta | Instalar | Iniciar sesión |
+|---|---|---|
+| Codex | `npm install -g @openai/codex`, o la aplicación de escritorio en Windows | `codex login` |
+| Antigravity | desde su web oficial | `agy login` |
+| Claude Code, Grok, OpenCode, Copilot | sus instrucciones oficiales | experimentales en Flock |
+
+Con uno basta. Con dos de proveedores distintos, uno puede revisar lo que hace el otro.
+
+## 2. Instala Flock
+
+Necesitas Git y Python 3.11 o posterior.
+
+```powershell
+.\install.ps1
+```
+
+```bash
+./install.sh
+```
+
+El primero es para Windows y el segundo para Linux y macOS. Ninguno pide permisos de administrador. Al terminar abren la
+configuración.
+
+## 3. Responde a cuatro preguntas
+
+1. **Tus cuentas.** Flock muestra las que encuentra y cuánto llevas gastado. Marca las que puede usar.
+2. **Quién hace el trabajo.** Ordena tus modelos con la barra espaciadora: el número que aparece es la prioridad. Después
+   puedes elegir a alguien concreto para un tipo de trabajo, como tu mejor modelo de diseño para el frontend avanzado.
+3. **Autonomía.** Cuánto quieres intervenir. Si dudas, deja la recomendada.
+4. **Packs.** El de interfaces, si vas a hacer webs.
+
+| Tecla | Hace |
+|---|---|
+| ↑ ↓ | mover |
+| espacio | marcar, o añadir a la lista en orden |
+| intro | elegir o continuar |
+| esc | volver sin guardar |
+
+Puedes aceptar todo con intro. Para cambiar algo más adelante: `flk config`.
+
+## 4. Construye algo
+
+En una carpeta nueva o en un proyecto que ya tengas:
+
+```bash
+flk run "una web para apuntar los gastos del piso compartido, con quién debe a quién"
+```
+
+Flock prepara un plan y te lo enseña:
+
+```text
+1. calculo: Reparto de gastos y saldos
+   datos → codex-2/gpt-6-luna@medium
+   archivos: gastos/calculo.py, tests/test_calculo.py
+   verifica: python -m unittest tests.test_calculo
+2. web: Página de gastos y deudas · pack frontend
+   frontend avanzado → agy/gemini-4-neon-high
+   archivos: gastos/static
+```
+
+Para cada tarea ves de qué tipo es, quién la haría ahora, qué puede tocar y cómo se demuestra que funciona. Puedes:
+
+- aprobarlo;
+- escribir qué cambiarías: "que la web y el cálculo vayan a la vez";
+- corregir una tarea sin rehacer el plan: `flk change web --difficulty avanzado`.
+
+## 5. Mira cómo va, o vete a otra cosa
+
+```bash
+flk dashboard   # panel en el navegador
+flk status      # resumen en la terminal
+flk watch       # en directo
+```
+
+Cerrar la terminal no para el trabajo. Si Flock te necesita, la pregunta te espera sin gastar nada.
+
+Para hablar con un agente mientras trabaja:
+
+```bash
+flk send web "la moneda siempre en euros"
+flk send web "para, usa una sola página" --urgent
+```
+
+El primero lo leerá en su próximo turno. El segundo lo interrumpe en el momento y conserva lo que llevaba hecho.
+
+## 6. Quédate el resultado
+
+Al final ves qué ha hecho cada agente. Tu rama sigue intacta hasta que digas:
+
+```bash
+flk diff        # todos los cambios
+flk merge       # llévalos a tu rama
+```
+
+Si algo no te convence, dilo antes de fusionar. Vuelve a quien lo hizo:
+
+```bash
+flk answer "web: los números más grandes en el móvil"
+```
+
+## Siguiente
+
+- [Configurar](configurar.md): cuentas, cantidades y quién hace qué.
+- [Cómo funciona](como-funciona.md): qué pasa por dentro y por qué.

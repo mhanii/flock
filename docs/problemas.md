@@ -1,0 +1,75 @@
+# Problemas
+
+Empieza siempre por aquí. Comprueba cuentas, sesiones, navegador y proyecto, y dice qué orden arregla cada cosa:
+
+```bash
+flk doctor
+```
+
+## Instalación
+
+**No se reconoce `flk`.** Abre una terminal nueva: las que ya estaban abiertas no ven el cambio.
+
+**Falta Python o es antiguo.** Hace falta 3.11 o posterior. En Windows: `winget install Python.Python.3.12`.
+
+**En WSL usa programas de Windows.** Flock los ignora a propósito, porque no funcionan bien con archivos de Linux. Instala Node y
+las CLIs dentro de Linux, e inicia sesión allí: no comparte cuentas con Windows.
+
+## Cuentas
+
+**No aparece mi cuenta.** Flock solo ve CLIs instaladas y con la sesión iniciada. Entra en `flk config cuentas`, "Añadir una
+cuenta".
+
+**"No puede trabajar" o "not logged in".** La sesión ha caducado. `flk accounts login` y el nombre de la cuenta.
+
+**Una cuenta no se usa nunca.** Mira `flk quota` y `flk prefer`. Suele ser que ha llegado a su tope o que está al final de tu
+orden. Si no aparece en ninguna lista, añádela en `flk config preferencias`.
+
+**"Pausada por el proveedor".** Ha respondido que no hay más cuota. Vuelve sola a la hora indicada.
+
+## Durante el trabajo
+
+**"Espera cuota".** Ninguna de las cuentas que has elegido puede ahora. Espera, sube el tope en `flk config cuentas`, o permite
+otras quitando "espera" en `flk config preferencias`.
+
+**"El supervisor está parado".** `flk resume`. No se pierde nada.
+
+**"Repite el mismo error 3 veces".** El agente no sabe seguir. Una pista concreta suele bastar:
+
+```bash
+flk logs api --checks
+flk answer "la fecha llega como texto, conviértela antes de comparar"
+```
+
+**"Fuera del scope de la tarea".** Ha tocado archivos de otra tarea. Se le pide que lo deshaga; no tienes que hacer nada salvo que
+insista.
+
+**"Ha roto una regla de seguridad".** Ha escrito una credencial, o ha tocado `docs/CONTRACT.md`. No se ha guardado en Git. Al
+confirmar con `flk ack`, el agente recibe el aviso y lo corrige. Si la credencial es real, cámbiala.
+
+**Un agente va por mal camino.** `flk send` con `--urgent` para corregirlo, o `flk cancel` para dejarlo.
+
+**Una comprobación sale "omitida".** El motivo está al lado. En interfaces suele ser que falta el navegador
+(`flk pack install frontend`) o que la página aún no se puede abrir; en ese caso se revisa al final.
+
+## Navegador del pack de interfaces
+
+**"Hace falta Node.js 20 o posterior".** Los repositorios de algunas distribuciones traen uno más antiguo. Instálalo desde
+[nodejs.org](https://nodejs.org).
+
+**"A tu sistema le faltan librerías".** Solo en Linux. El mensaje incluye la orden exacta, con `sudo`. Después repite
+`flk pack install frontend`.
+
+## Al terminar
+
+**"Tienes cambios sin guardar en archivos que se van a fusionar".** Haz commit de los tuyos y repite `flk merge`.
+
+**"Conflicto con cambios nuevos".** Tu rama ha cambiado desde que empezó el trabajo. No se ha tocado nada. El trabajo sigue en la
+rama que indica `flk status`; fusiónala con Git cuando te convenga.
+
+**Quedan carpetas o ramas.** `flk clean` las borra, y pregunta antes de eliminar trabajo sin fusionar.
+
+## Pedir ayuda
+
+Incluye la salida de `flk doctor` y, si hubo un error interno, `.flock/last-error.txt`. Revisa antes que no contengan nada
+privado.

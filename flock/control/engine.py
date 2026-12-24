@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+import hashlib
 from pathlib import Path
+import re
 import threading
 import time
 import traceback
@@ -158,7 +160,8 @@ class Engine:
                     self.store.execute("UPDATE messages SET delivered_at=NULL WHERE run_id=? AND recipient=? AND delivered_at>=?",
                                        run["id"], t["key"], t["started_at"] or 0)
                 self.store.update("tasks", t["id"], status="ready", pid=None, note=(
-                    "Flock was restarted and your previous turn was cut off. Check `git status` and `git diff` for partial work."))
+                    "Your previous turn was cut off by a restart, not by a problem with the task. Check `git status` and `git diff` "
+                    "for your partial work, continue from there and finish the whole task."))
             elif t["status"] == "checking":
                 self.store.update("tasks", t["id"], status="to_check")
             elif t["status"] == "integrating":
@@ -201,25 +204,36 @@ class Engine:
             return
         self._fix(run, "ajustes", io.clip(answer, 60), answer, sender="human")
 
-    def _owner(self, run: dict, files: list[str]) -> dict | None:
-        """The one finished task that all these files belong to. Its session already knows the code, so
-        reopening it costs far less than explaining everything to a new agent."""
-        done = [t for t in self.store.tasks(run["id"]) if t["status"] == "done" and t["session_id"]]
+    def _owner(self, done: list[dict], file: str | None) -> dict | None:
+        """The finished task that a file belongs to, if there is only one candidate."""
         if len(done) > 1:
-            done = [t for t in done if files and t["scope"] and all(scope.allowed(f, t["scope"]) for f in files)]
-        return done[0] if len(done) == 1 else None
+            done = [t for t in done if file and t["scope"] and scope.allowed(file, t["scope"])]
+        return done[0] if len(done) == 1 and done[0]["session_id"] else None
 
-    def _fix(self, run: dict, key: str, title: str, what: str, *, sender: str, files: list[str] = ()) -> None:
-        """Send corrections on the finished work to its author, or to one new task if it has several."""
-        if owner := self._owner(run, list(files)):
-            mail.send(self.store, run_id=run["id"], sender=sender, to=owner["key"], type="feedback", text=what, task_id=owner["id"])
+    def _fix(self, run: dict, key: str, title: str, what: str, *, sender: str, issues: list[dict] = ()) -> None:
+        """Send corrections to whoever did the work: its session already knows the code, and the person chose
+        that model for that kind of work. What belongs to nobody in particular becomes one new task."""
+        tasks = self.store.tasks(run["id"])
+        done = [t for t in tasks if t["status"] == "done"]
+        named = re.match(r"@?([a-z0-9-]+):\s+(.+)", what, re.S)
+        if named and (one := next((t for t in done if t["key"] == named[1]), None)):  # "web: más contraste"
+            letters = {one["key"]: named[2]}
         else:
-            tasks = self.store.tasks(run["id"])
-            used, done = {t["key"] for t in tasks}, [t for t in tasks if t["status"] == "done"]
+            owners = [self._owner(done, i["file"]) for i in issues] or [self._owner(done, None)]
+            letters = {} if None in owners else {
+                o["key"]: what + "".join("\n" + gate.issue_line(i) for i, who in zip(issues, owners) if who is o or who["key"] == o["key"])
+                for o in owners}
+        for name, text in letters.items():
+            mail.send(self.store, run_id=run["id"], sender=sender, to=name, type="feedback", text=text)
+        if not letters:
+            used = {t["key"] for t in tasks}
             key = next(k for k in (f"{key}-{n}" if n > 1 else key for n in range(1, 100)) if k not in used)
+            kinds = {t["kind"] for t in done}
             task_id = self.store.add_task(run["id"], {
-                "key": key, "title": title, "what": what, "verify": _dedupe(c for t in done for c in t["verify"]),
-                "packs": sorted({p for t in done for p in t["packs"]}),
+                "key": key, "title": title, "what": what + "".join("\n" + gate.issue_line(i) for i in issues),
+                "kind": kinds.pop() if len(kinds) == 1 else "general",
+                "difficulty": "advanced" if any(t["difficulty"] == "advanced" for t in done) else "normal",
+                "verify": _dedupe(c for t in done for c in t["verify"]), "packs": sorted({p for t in done for p in t["packs"]}),
                 "preview": next((t["preview"] for t in reversed(done) if t["preview"]), None)})
             self.store.meta(f"optional:{task_id}", "1")
         self.store.update("runs", run["id"], status="running")
@@ -640,10 +654,22 @@ class Engine:
                 self._pause(task, "worker", question["text"], [str(o) for o in question.get("options") or []][:4])
         elif status == "waiting":
             self._set(task, status="waiting_mail", reason=io.clip(summary, 200) or "Espera respuesta de otro agente")
+        elif status == "blocked" and self._worth_continuing(task):
+            self.store.event("nudge", f"{task['key']} se ha parado antes de terminar: {summary}. Se le pide que siga", run["id"], task["id"])
+            self._set(task, status="ready", attempt=task["attempt"] + 1, escalated=1, note=(
+                "You answered blocked. Unfinished work is not a blocker: continue from where you are and finish the whole task in this turn. "
+                "Answer blocked again only if something outside your control makes it impossible, and name it."))
         elif status == "blocked":
             self._stalled(task, f"{task['key']} no puede seguir: {summary}")
         else:
             self._set(task, status="to_check", summary=summary, step="comprobando")
+
+    def _worth_continuing(self, task: dict) -> bool:
+        """Cheaper models say blocked when they only stopped early. Go on while the files keep changing, or once if not."""
+        now = hashlib.sha1(git.snapshot_diff(Path(task["worktree"]), task["base_sha"]).encode()).hexdigest()
+        before = self.store.meta(f"tree:{task['id']}")
+        self.store.meta(f"tree:{task['id']}", now)
+        return now != before and task["attempt"] < int(self.config["limits"]["max_attempts"]) - 1
 
     def _deliver(self, run: dict, task: dict, m: dict) -> None:
         to, kind = str(m.get("to") or "human").strip().lstrip("@").lower(), m.get("type")
@@ -663,7 +689,9 @@ class Engine:
     def _record(self, task: dict, res: dict) -> None:
         self.store.insert("gates", ts=time.time(), run_id=task["run_id"], task_id=task["id"], gate=res["gate"],
                           verdict=res["verdict"], result=res)
-        if res["verdict"] != "SKIPPED":
+        if res["verdict"] == "SKIPPED" and res["skip_reason"]:
+            self.store.event("skipped", f"{task['key']}: {res['gate']} omitida, {res['skip_reason']}", task["run_id"], task["id"])
+        else:
             first = res["issues"][0]["message"] if res["issues"] and not gate.passed(res) else ""
             self.store.event("gate", f"{task['key']}: {res['gate']} {res['verdict']}" + (f" · {first}" if first else ""),
                              task["run_id"], task["id"])
@@ -727,22 +755,26 @@ class Engine:
         if mode == "off":
             return
         changed = git.changed_files(tree, base)
-        specs = [(p, s) for p in self.packs if p.applies(task, changed) for s in p.gates if s["stage"] == "llm"]
-        for pack, spec in specs:
+        yield from self._pack_reviews(run, task, tree, [p for p in self.packs if p.applies(task, changed)], results)
+        if mode == "task" and self._times(task, "critic") < MAX_REVIEWS:
+            prompt, names = review.code_prompt(tree, base, task["what"], task["acceptance"])
+            yield self._review(run, task, "critic", prompt, tree, names, [])
+
+    def _pack_reviews(self, run: dict, task: dict | None, tree: Path, packs: list, results: list[dict]):
+        if self.config["critic"]["mode"] == "off":
+            return
+        for pack, spec in [(p, s) for p in packs for s in p.gates if s["stage"] == "llm"]:
             source = next((r for r in results if r["gate"] == spec.get("images_from")), None)
             images = [p for p in (source or {}).get("evidence_paths", []) if Path(p).is_file()]
             if source is not None and not images:
                 yield gate.result(spec["id"], "SKIPPED", skip_reason="no hay capturas")
                 continue
-            if self._times(task, spec["id"]) >= MAX_REVIEWS:
+            if task and self._times(task, spec["id"]) >= MAX_REVIEWS:
                 continue
             design = next((tree / f for f in pack.protected if (tree / f).is_file()), None)
             prompt = review.visual_prompt((pack.path / spec["rubric"]).read_text(encoding="utf-8"), run["goal"],
                                           design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""))
             yield self._review(run, task, spec["id"], prompt, tree, [], images)
-        if mode == "task" and self._times(task, "critic") < MAX_REVIEWS:
-            prompt, names = review.code_prompt(tree, base, task["what"], task["acceptance"])
-            yield self._review(run, task, "critic", prompt, tree, names, [])
 
     def _times(self, task: dict, name: str) -> int:
         return self.store.one("SELECT COUNT(*) n FROM gates WHERE task_id=? AND gate=?", task["id"], name)["n"]
@@ -862,6 +894,8 @@ class Engine:
             self._close_run(run, "failed", "Ninguna tarea terminó: " + "; ".join(t["reason"] for t in tasks if t["reason"])[:300])
             return
         verdict = ""
+        if stat and not self._packs_on_the_whole(run, tree, done):
+            return
         if stat and not run["reviewed"] and self.config["critic"]["mode"] == "final":
             self.store.update("runs", run_id, reviewed=1)
             if sum(_changed_lines(tree, run["base_sha"])) >= SMALL_DIFF:
@@ -874,10 +908,9 @@ class Engine:
                 if self.store.run(run_id)["status"] != "running":
                     return
                 if res["verdict"] == "FAIL":
-                    self._fix(run, "revision", "Corregir lo que encontró la revisión final", sender="reviewer",
-                              files=[i["file"] for i in res["issues"] if i["file"]],
+                    self._fix(run, "revision", "Corregir lo que encontró la revisión final", sender="reviewer", issues=res["issues"],
                               what="An independent review of the finished work found this. Fix what is right. If a finding is wrong, "
-                                   "leave the code as it is and say why in summary.\n" + gate.render(res))
+                                   "leave the code as it is and say why in summary.")
                     return
                 verdict = f"\nRevisión independiente: {res['summary']}"
         missing = [t for t in tasks if t["status"] != "done"]
@@ -888,6 +921,43 @@ class Engine:
             self._close_run(run, "done", summary)
         else:
             self._ask_merge(self.store.run(run_id))
+
+    def _packs_on_the_whole(self, run: dict, tree: Path, done: list[dict]) -> bool:
+        """Run pack checks on the finished product when a task could not do it alone: a page whose server was
+        another task, for example. Problems go to whoever did that part. False if there is something to fix."""
+        changed = git.changed_files(tree, run["base_sha"])
+        preview = next((t["preview"] for t in reversed(done) if t["preview"]), None)
+        for pack in self.packs:
+            owners = [t for t in done if pack.applies(t, git.out(
+                self.root, "diff", "--name-only", f"{run['base_sha']}...{t['branch']}").splitlines() if t["branch"] else [])]
+            specs = [s for s in pack.gates if s["stage"] == "runtime"]
+            seen = {g["gate"] for g in self.store.all("SELECT gate FROM gates WHERE run_id=? AND verdict='PASS'", run["id"])}
+            rounds = int(self.store.meta(f"whole:{run['id']}:{pack.id}") or 0)
+            if not owners or not specs or all(s["id"] in seen for s in specs) or rounds >= MAX_REVIEWS:
+                continue
+            self.store.meta(f"whole:{run['id']}:{pack.id}", str(rounds + 1))
+            self.store.event("review", f"Comprobando el resultado completo: {pack.manifest['title'].lower()}", run["id"])
+            logs = self._logs(run["id"], "final")
+            whole = {"key": "final", "title": run["title"], "what": run["goal"], "packs": [pack.id], "preview": preview}
+            values, results = gates.pack_values(whole, changed, logs), []
+            commands.setup(tree, self.config["verify"], logs)
+            for spec in specs:
+                results.append(pack.run_gate(spec, tree, values))
+            results += [r for r in self._pack_reviews(run, None, tree, [pack], results) if r]
+            git.run(tree, "clean", "-fdq")
+            for res in results:
+                self.store.insert("gates", ts=time.time(), run_id=run["id"], task_id=None, gate=res["gate"], verdict=res["verdict"], result=res)
+                self.store.event("gate", f"resultado completo: {res['gate']} {res['verdict']}"
+                                 + (f" · {res['skip_reason']}" if res["verdict"] == "SKIPPED" else f" · {res['summary']}"), run["id"])
+            if bad := [r for r in results if gate.blocks(r)]:
+                owner = next((t for t in reversed(owners) if pack.id in t["packs"]), owners[-1])
+                if preview:
+                    self.store.update("tasks", owner["id"], preview=preview)
+                mail.send(self.store, run_id=run["id"], sender="reviewer", to=owner["key"], type="feedback", task_id=owner["id"], text=(
+                    "Your part was checked inside the finished product, which is now in your folder. Fix this and finish:\n"
+                    + "\n".join(gate.render(r) for r in bad)))
+                return False
+        return True
 
     def _ask_merge(self, run: dict, problem: str = "") -> None:
         self.store.update("runs", run["id"], status="review")

@@ -179,6 +179,32 @@ class PackContract(TeamTest):
         self.assertEqual((self.on_branch("a.demo"), self.on_branch("GUIA.md")), ("bueno", "guia"))
 
 
+    def test_a_part_that_cannot_be_checked_alone_is_checked_in_the_whole(self):
+        from tests.helpers import plan, reply, task
+        folder = paths.user_home() / "packs" / "demo"
+        folder.mkdir(parents=True)
+        (folder / "pack.json").write_text(json.dumps({
+            "schema_version": 1, "id": "demo", "version": "1", "title": "Demo", "description": "d", "applies_to": ["*.demo"],
+            "variants": {"x": {"title": "X", "gates": ["demo:run"]}}, "default_variant": "x",
+            "gates": [{"id": "demo:run", "stage": "runtime", "command": ["{python}", "{pack}/p.py"]}]}))
+        (folder / "p.py").write_text(
+            "import pathlib\nfrom flock.common import gate\nserver = pathlib.Path('server.txt').exists()\n"
+            "bad = 'malo' in pathlib.Path('a.demo').read_text()\n"
+            "raise SystemExit(gate.emit(gate.result('demo:run', 'SKIPPED', skip_reason='no hay servidor') if not server else\n"
+            "    gate.result('demo:run', 'FAIL' if bad else 'PASS', issues=[gate.issue('r', 'se ve mal')] if bad else [])))\n")
+        config.update(paths.user_config(), {"packs": {"demo": "x"}})
+        self.session.config = config.load(self.repo)
+        self.agents(
+            {"match": "Task: web \\(continued.*se ve mal", "write": {"a.demo": "bueno"}, "reply": reply()},
+            {"match": "Task: web", "write": {"a.demo": "malo"}, "reply": reply()},
+            {"match": "Task: api", "write": {"server.txt": "1"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("web", scope=["a.demo"], packs=["demo"]), task("api", scope=["server.txt"], after=["web"])))
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(self.on_branch("a.demo"), "bueno")
+        self.assertTrue(any("no hay servidor" in e for e in self.events("skipped")))
+
+
 class Installed(unittest.TestCase):
     def test_the_wheel_carries_its_data(self):
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")

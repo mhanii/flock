@@ -17,11 +17,13 @@ commands. You do not relay messages, review logs or merge by hand.
    - You already know the split: write a plan file and run `flk run --plan plan.json --detach`. This saves the planning call.
    - One worker: `flk spawn KEY "what to do, and how to know it is done" --scope src/api --verify "npm test"`
 
-A plan file follows this shape. `verify` commands are argument lists without a shell, and parallel tasks need separate `scope`s:
+A plan file follows this shape. `kind` (frontend, backend, data, tests, docs, general) and `difficulty` (normal, advanced) decide
+which of the user's models does it, so do not choose models yourself unless they ask. `verify` commands are argument lists without a shell, and parallel tasks need separate `scope`s:
 
 ```json
 {"summary": "...", "questions": [], "tasks": [
-  {"key": "api", "title": "...", "what": "precise instructions and the interface others rely on", "acceptance": ["..."],
+  {"key": "api", "title": "...", "what": "precise instructions and the interface others rely on",
+   "kind": "backend", "difficulty": "normal", "acceptance": ["..."],
    "scope": ["src/api"], "depends_on": [], "verify": [["npm", "test"]], "role": null, "packs": [], "preview": null}]}
 ```
 

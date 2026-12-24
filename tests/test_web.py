@@ -44,6 +44,9 @@ class Web(TeamTest):
         self.assertEqual(self.call("/api/action", {"action": "start", "goal": "algo"})[0], 200)
         # The engine of this test may have finished before the run existed; the panel starts another one.
         question = self.question("plan")
+        self.assertEqual(self.call("/api/action", {"action": "change", "key": "a", "difficulty": "advanced"})[0], 200)
+        self.assertIn("general avanzado", self.question("plan")["text"])
+        self.assertEqual(self.call("/api/action", {"action": "change", "key": "a", "kind": "otro"})[0], 400)
         self.assertEqual(self.call("/api/action", {"action": "answer", "id": question["id"], "text": "aprobar"})[0], 200)
         self.question("merge")
         state = json.loads(self.call("/api/state")[1])

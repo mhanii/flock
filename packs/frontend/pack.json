@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "title": "Interfaces con acabado profesional",
   "description": "Elige una dirección visual propia para el proyecto y comprueba que la interfaz la respeta, sin aspecto de plantilla.",
-  "planner_hint": "Add this pack to every task that creates or changes what users see in a browser: pages, components, styles, charts or copy on screen. If the page needs a server, fill `preview` with a command argv that uses {port}, a url such as http://127.0.0.1:{port}, and the routes to check; plain static HTML does not need it.",
+  "planner_hint": "Add this pack to every task that creates or changes what users see in a browser: pages, components, styles, charts or copy on screen. If the page needs a server, fill `preview`, in the task that builds that server, with a command argv that uses {port}, a url such as http://127.0.0.1:{port}, and the routes to check; plain static HTML does not need it. Do not describe colors, fonts or style in the task unless the human asked for them: DESIGN.md decides.",
   "applies_to": [
     "**/*.html",
     "**/*.css",

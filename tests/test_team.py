@@ -153,6 +153,20 @@ class Checks(TeamTest):
         self.assertIn("y = 1", self.on_branch("a.py"))
         self.assertEqual(len(self.store.tasks(self.store.last_run()["id"])), 2)
 
+    def test_each_finding_goes_to_the_author_of_that_file(self):
+        self.session.config["critic"]["mode"] = "final"
+        both = {**self.REVISE, "issues": [*self.REVISE["issues"], {**self.REVISE["issues"][0], "file": "b.py", "message": "no define z"}]}
+        self.agents(
+            {"match": "You review a change", "reply": both},
+            {"match": "Task: a \\(continued(?!.*define z).*define y", "write": {"a.py": self.BODY + "y = 1\n"}, "reply": reply()},
+            {"match": "Task: b \\(continued(?!.*define y).*define z", "write": {"b.py": "z = 1\n"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.py": self.BODY}, "reply": reply()}, {"match": "Task: b", "write": {"b.py": "1\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", scope=["a.py"]), task("b", scope=["b.py"])))
+        self.start_engine()
+        self.question("merge")
+        self.assertIn("y = 1", self.on_branch("a.py"))
+        self.assertEqual(self.on_branch("b.py"), "z = 1\n")
+
     def test_an_author_may_reject_a_finding_without_another_turn(self):
         self.session.config["critic"]["mode"] = "final"
         self.agents(
@@ -232,6 +246,17 @@ class Mail(TeamTest):
         self.question("merge")
         self.assertEqual(self.on_branch("a.txt"), "HOLA")
 
+    def test_a_comment_can_name_the_task(self):
+        self.agents(
+            {"match": "Task: b \\(continued.*mas grande", "write": {"b.txt": "GRANDE"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.txt": "a"}, "reply": reply()}, {"match": "Task: b", "write": {"b.txt": "b"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", scope=["a.txt"]), task("b", scope=["b.txt"])))
+        self.start_engine()
+        self.question("merge")
+        self.session.answer("b: mas grande")
+        self.session.ensure_supervisor() if not self.store.supervisor_alive() else None
+        self.wait(lambda: git.run(self.repo, "show", f"{self.store.last_run()['branch']}:b.txt").stdout == "GRANDE")
+
     def test_timer_wakes_a_finished_worker(self):
         self.agents(
             {"match": "Task: a \\(continued.*revisa", "write": {"b.txt": "2"}, "reply": reply()},
@@ -240,6 +265,24 @@ class Mail(TeamTest):
         mail.add_timer(self.store, run_id=self.store.last_run()["id"], to="a", text="revisa", delay_s=3)
         self.start_engine()
         self.wait(lambda: git.ok(self.repo, "cat-file", "-e", f"{self.store.last_run()['branch']}:b.txt"))
+
+
+class Persistence(TeamTest):
+    def test_an_agent_that_stops_early_continues_while_it_makes_progress(self):
+        self.agents(
+            {"match": "Task: a \\(cont", "times": 1, "write": {"b.txt": "1"}, "reply": reply("blocked", summary="falta c")},
+            {"match": "Unfinished work is not a blocker", "write": {"c.txt": "1"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply("blocked", summary="falta la mitad")})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(len(self.events("nudge")), 2)
+
+    def test_a_real_blocker_reaches_the_human(self):
+        self.agents({"match": "Task: a", "reply": reply("blocked", summary="no hay red")})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.assertIn("no hay red", self.question("stalled")["text"])
 
 
 class Limits(TeamTest):

@@ -41,11 +41,15 @@ pending → ready → running → to_check → checking → approved → integra
                      ↕ waiting_mail (otro agente)   ↕ waiting_human (una persona)     failed · cancelled
 ```
 
+- Cada tarea tiene un tipo de trabajo (`kind`) y una dificultad (`difficulty`). Los pone el planificador y la persona puede
+  corregirlos antes de que empiece. El planificador no elige modelos.
 - Una tarea empieza cuando terminan las que necesita. Su carpeta parte de la rama de integración, así que ve su código.
 - Dos tareas en paralelo no pueden compartir archivos en `scope`. Si el plan lo incumple, el código las pone en orden.
 - Las carpetas de trabajo están en `~/.flock/worktrees`, fuera del repositorio.
 - Flock hace los commits, uno por tarea y después de las comprobaciones. Integra de una en una y repite las comprobaciones
   sobre el conjunto; si fallan, deshace la integración.
+- Las correcciones vuelven al autor de cada archivo, en su misma conversación.
+- Un agente que dice `blocked` sigue mientras sus archivos avancen; si no avanza, decide la persona.
 - La rama de la persona solo cambia cuando ella lo pide.
 
 ## 4. Mensajes
@@ -73,6 +77,7 @@ puede decidir o se repite, `3` regla de seguridad, `4` presupuesto, `5` falta un
 - `FAIL` vuelve al mismo agente, resumido, y el siguiente intento usa la ruta reforzada.
 - `ABORT` (credencial o contrato) no llega a Git y abre una alerta.
 - `ESCALATE` significa que falló el comprobador. Se anota, no aprueba nada y no culpa al agente.
+- Lo que un pack no puede comprobar en una tarea suelta, como una página sin su servidor, se comprueba en el conjunto terminado.
 - Los comandos son listas de argumentos. Nunca pasan por un shell.
 - Una revisión trabaja sobre copias en una carpeta temporal, sin acceso al proyecto. Una respuesta ilegible no es un aprobado.
 
@@ -87,7 +92,10 @@ puede decidir o se repite, `3` regla de seguridad, `4` presupuesto, `5` falta un
 
 - La cuota es de una cuenta y de un grupo de modelos, y se comparte entre proyectos.
 - `auto` lee la CLI, `manual` usa lo que escribe la persona menos lo gastado, e `hybrid` usa la segunda si la primera falla.
-- No se empieza un turno en una cuenta que ha llegado a su reserva (`reserve_pct`).
+- La persona decide el orden de cada tipo de trabajo en `[work]`, para lo normal y lo avanzado. Flock lo respeta y solo pasa al
+  siguiente por cuota, por una cuenta ocupada o que no responde, o por un fallo. Siempre dice por qué.
+- Al acabarse una lista sigue la general, salvo con `only`.
+- No se empieza un turno en una cuenta que ha llegado a su tope (`use_up_to`, o la reserva general `reserve_pct`).
 - Un límite del proveedor pausa ese grupo hasta la hora que indique, o 1, 2, 4... minutos si no la dice.
 - `max_budget_usd` solo cuenta cuentas de API. Al agotarse no empiezan turnos nuevos; las comprobaciones, que son gratis, siguen.
 

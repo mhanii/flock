@@ -38,15 +38,18 @@ def blocks(res: dict) -> bool:
     return res["verdict"] in ("FAIL", "ABORT")
 
 
+def issue_line(i: dict) -> str:
+    where = f"{i['file']}:{i['line']}" if i.get("file") and i.get("line") else i.get("file") or ""
+    line = f"- {i['severity']} {i['rule']}{' ' + where if where else ''}: {i['message']}"
+    return line + (f" Fix: {i['fix_hint']}" if i.get("fix_hint") else "")
+
+
 def render(res: dict, limit: int = 3000) -> str:
     """Compact text for a worker: the failure and how to fix it, nothing else."""
     lines = [f"[{res['gate']}] {res['verdict']}"]
     if res.get("summary"):
         lines.append(res["summary"])
-    for i in res.get("issues", []):
-        where = f"{i['file']}:{i['line']}" if i.get("file") and i.get("line") else i.get("file") or ""
-        line = f"- {i['severity']} {i['rule']}{' ' + where if where else ''}: {i['message']}"
-        lines.append(line + (f" Fix: {i['fix_hint']}" if i.get("fix_hint") else ""))
+    lines += map(issue_line, res.get("issues", []))
     text = "\n".join(lines)
     return text if len(text) <= limit else text[: limit - 15].rstrip() + "\n… (truncated)"
 
