@@ -1,0 +1,241 @@
+"""Rules that decide things without a model: scopes, plans, guards, logs, quota, routes and prompts."""
+from __future__ import annotations
+
+import ast
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import tomllib
+import unittest
+
+from flock.adapters import invoke, registry, streams
+from flock.budget import pricing
+from flock.budget.quota import Quota
+from flock.budget.routing import Router, parse
+from flock.common import config, io, paths, schema
+from flock.control import plan as plans
+from flock.guards import secrets
+from flock.verify import commands, compact, context, scope
+from tests.helpers import plan, task
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Scope(unittest.TestCase):
+    def test_allowed(self):
+        for path, patterns, expected in (
+                ("src/api/a.py", ["src/api"], True), ("src/api2/a.py", ["src/api"], False), ("a/b/c.ts", ["a/**/*.ts"], True),
+                ("a/c.ts", ["a/**/*.ts"], True), ("src/x.py", ["src/*.py"], True), ("src/y/x.py", ["src/*.py"], False),
+                ("package-lock.json", ["src"], True), ("x", [], True), ("README.md", ["./README.md"], True)):
+            self.assertEqual(scope.allowed(path, patterns), expected, (path, patterns))
+
+    def test_overlap(self):
+        for a, b, expected in (
+                (["src/api"], ["src/web"], False), (["src"], ["src/web/x.ts"], True), (["a.*"], ["b.*"], False),
+                (["src/*.py"], ["src/*.ts"], False), (["src/**"], ["src/web"], True), (["src/a"], ["src/ab/**"], False),
+                ([], ["x"], True), (["SRC/a.py"], ["src/a.py"], True), (["**/*.css"], ["web"], True)):
+            self.assertEqual(scope.overlap(a, b), expected, (a, b))
+            self.assertEqual(scope.overlap(b, a), expected, (b, a))
+
+
+class Plans(unittest.TestCase):
+    def check(self, *tasks):
+        return plans.check(plan(*tasks), roles={"qa"}, packs={"frontend"})
+
+    def test_overlapping_parallel_tasks_are_ordered(self):
+        fixed, errors, notes = self.check(task("a", scope=["src"]), task("b", scope=["src/x.py"]), task("c", scope=["docs"]))
+        self.assertEqual((errors, len(notes)), ([], 1))
+        self.assertEqual([t["depends_on"] for t in fixed["tasks"]], [[], ["a"], []])
+
+    def test_errors_and_repairs(self):
+        self.assertIn("cycle", self.check(task("a", after=["b"]), task("b", after=["a"]))[1][0])
+        self.assertIn("unknown", self.check(task("a", after=["z"]))[1][0])
+        self.assertIn("shell", self.check(task("a", verify=[["sh", "-c", "a && b"]]))[1][0])
+        self.assertIn("relative", self.check(task("a", scope=["../x"]))[1][0])
+        fixed = self.check(task("Mi Tarea", verify=[["bash", "-lc", "npm test"]], role="nadie", packs=["x"]))[0]["tasks"][0]
+        self.assertEqual((fixed["key"], fixed["verify"], fixed["role"], fixed["packs"]), ("mi-tarea", [["npm", "test"]], None, []))
+
+
+class Guards(unittest.TestCase):
+    def test_secrets(self):
+        fake = {"P0": ["sk-proj-" + "a" * 24, "ghp_" + "b" * 30, "AKIA" + "C" * 16, "-----BEGIN RSA " + "PRIVATE KEY-----"],
+                "P1": ["ana@" + "gmail.com", "ES91 2100 0418 4502 0005 1332"],
+                None: ["user@example.com", "sk-short", "ES00 2100 0418 4502 0005 1332", "logo@2x.png", "task-abcdefghijklmnopqrstuvwxyz"]}
+        for severity, lines in fake.items():
+            for line in lines:
+                hit = secrets.scan_line(line)
+                self.assertEqual(hit and hit[0], severity, line)
+
+    def test_line_numbers_and_no_leaks(self):
+        diff = "+++ b/x.py\n@@ -1,0 +5,2 @@\n+ok\n+k = 'ghp_" + "b" * 30 + "'\n"
+        self.assertEqual(secrets.scan_diff(diff), [{"severity": "P0", "label": "token de GitHub", "file": "x.py", "line": 6}])
+
+
+class Logs(unittest.TestCase):
+    def test_keeps_failures_within_budget(self):
+        raw = "\n".join([f"line {n}" for n in range(2000)] + ["E   AssertionError: boom"] + [f"tail {n}" for n in range(300)])
+        text = compact.compact(raw, max_lines=40, max_chars=2000)
+        self.assertIn("boom", text)
+        self.assertLessEqual(len(text), 2000)
+
+    def test_fingerprint_ignores_noise_but_not_the_error(self):
+        a = "FAILED test_a in 1.23s at 0xabc\nAssertionError: x"
+        self.assertEqual(compact.fingerprint(a), compact.fingerprint(a.replace("1.23s", "9.9s").replace("0xabc", "0xdef")))
+        self.assertNotEqual(compact.fingerprint(a), compact.fingerprint(a.replace("test_a", "test_b")))
+
+
+class Money(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        now = time.time()
+        self.config = config.merge(config.DEFAULTS, {
+            "accounts": {"a": {"tool": "codex"}, "b": {"tool": "agy"}, "m": {"tool": "mock", "quota": "manual", "windows": [
+                {"name": "semana", "hours": 168, "limit_tokens": 1000, "used_pct": 50, "resets_at": io.iso(now + 3600), "set_at": io.iso(now - 5)}]}},
+            "routes": {"default": ["a/luna@low", "b/gemini-helium-medium"], "escalated": ["b/gemini-4-neon-high"]},
+            "roles": {"qa": {"route": ["b/claude-x"]}}})
+        self.quota = Quota(self.config, Path(tmp.name) / "q.db")
+        self.addCleanup(self.quota.close)
+        self.router = Router(self.config, self.quota)
+
+    def test_pools_are_independent_and_the_reserve_holds(self):
+        later = time.time() + 999
+        self.quota.record_windows("b", [{"pool": "Gemini Models", "window": "5h", "used_pct": 91, "resets_at": later}])
+        self.assertFalse(self.quota.check("b", "Gemini Models")[0])
+        self.assertTrue(self.quota.check("b", "Claude and GPT models")[0])
+        self.assertTrue(self.quota.check("b", "Gemini Models", now=later + 1)[0], "a window that reset is empty again")
+
+    def test_manual_window_counts_usage_and_rolls_over(self):
+        self.quota.record_usage("m", "default", "mock", "p", 600, 300, 100, 0)
+        self.assertAlmostEqual(self.quota.windows("m")[0]["used_pct"], 90)
+        self.assertEqual(self.quota.windows("m", now=time.time() + 7200)[0]["used_pct"], 0)
+
+    def test_routes(self):
+        self.assertEqual(str(self.router.pick().route), "a/luna@low")
+        self.assertEqual(str(self.router.pick(escalated=True).route), "b/gemini-4-neon-high")
+        self.assertEqual(str(self.router.pick(role="qa").route), "b/claude-x")
+        self.assertEqual(self.router.pick(busy={"a": 2}).route.account, "b")
+        self.assertEqual(self.router.pick(avoid_tool="codex").route.account, "b")
+        self.quota.trip("a", "default", "429", 60)
+        self.assertEqual(self.router.pick().route.account, "b")
+        route = parse("a/org/model@high", self.config)
+        self.assertEqual((route.model, route.effort), ("org/model", "high"))
+
+    def test_prices(self):
+        usage = streams.Usage(1_000_000, 500_000, 100_000)
+        self.assertAlmostEqual(pricing.estimate("gpt-6-luna", usage), 0.25 + 0.025 + 0.2)
+        self.assertEqual(pricing.estimate("x", streams.Usage(cost_usd=1.5)), 1.5)
+
+
+class Adapters(unittest.TestCase):
+    """Recorded event shapes of each CLI."""
+
+    def parse(self, kind, *events):
+        parser = streams.PARSERS[kind]()
+        steps = [parser.feed(json.dumps(e)) for e in events]
+        return parser.finish(), [s for s in steps if s]
+
+    def test_codex(self):
+        out, steps = self.parse(
+            "codex", {"type": "thread.started", "thread_id": "t1"},
+            {"type": "item.started", "item": {"type": "command_execution", "command": '"C:\\\\p.exe" -Command "pytest -q"'}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": '{"a": 1}'}},
+            {"type": "turn.completed", "usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 2}})
+        self.assertEqual((out.session_id, out.text, out.usage.input_tokens, out.usage.cached_tokens), ("t1", '{"a": 1}', 10, 4))
+        self.assertEqual(steps, ["command execution: pytest -q"])
+
+    def test_agy_input_includes_cache(self):
+        out, _ = self.parse("agy", {"event": "result", "result": {
+            "conversation_id": "c", "status": "SUCCESS", "response": "ok", "structured_output": {"x": 1},
+            "usage": {"input_tokens": 5, "cache_read_tokens": 20, "output_tokens": 3}}})
+        self.assertEqual((out.usage.input_tokens, out.usage.cached_tokens, out.structured), (25, 20, {"x": 1}))
+
+    def test_claude_grok_and_opencode(self):
+        for kind in ("claude", "grok"):
+            out, steps = self.parse(
+                kind, {"type": "system", "subtype": "init", "session_id": "s"},
+                {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}},
+                {"type": "result", "result": "fin", "is_error": False, "total_cost_usd": 0.5,
+                 "usage": {"input_tokens": 1, "cache_read_input_tokens": 9, "output_tokens": 2}})
+            self.assertEqual((out.session_id, out.text, out.usage.input_tokens, out.usage.cost_usd, steps), ("s", "fin", 10, 0.5, ["Bash: ls"]))
+        out, _ = self.parse("opencode", {"type": "text", "sessionID": "o", "part": {"type": "text", "text": "hey"}})
+        self.assertEqual((out.session_id, out.text), ("o", "hey"))
+
+    def test_every_manifest_builds_a_command_without_leftovers(self):
+        for tool, manifest in registry.manifests().items():
+            for permission in ("read_only", "sandbox", "auto", "bypass"):
+                for session in ("", "s1"):
+                    argv = registry.build_argv(manifest, tool, permission=permission, images=["a.png"], values={
+                        "prompt": "hola {x}", "workspace": "/w", "workspace_json": '"/w"', "model": "m", "effort": "low",
+                        "session": session, "schema_file": "s.json", "schema_text": "{}"})
+                    slots = [a for a in argv if a.startswith("{") and a.endswith("}") and a != "{}" and '"' not in a]
+                    self.assertEqual(slots, [], (tool, permission))
+                    self.assertEqual("s1" in argv, bool(session) and manifest["capabilities"]["resume"], tool)
+
+    def test_errors(self):
+        self.assertEqual(invoke._classify("Error: You've hit your usage limit, try again in 3h 5m"), "quota")
+        self.assertEqual(invoke.retry_after("try again in 3h 5m"), 11100)
+        self.assertEqual(invoke._classify("Not logged in. Run login"), "auth")
+        self.assertEqual(invoke._classify("panic"), "unknown")
+
+
+class Contracts(unittest.TestCase):
+    def test_config_round_trip(self):
+        data = {"permissions": "auto", "accounts": {"a b": {"tool": "x", "env": {"H": "~/.x"}, "windows": [{"name": "s", "hours": 5}]}},
+                "roles": {"qa": {"route": ["a/b@low"]}}, "verify": {"commands": [["npm", "test"]]}, "pricing": {"gpt-6.1": {"input_per_1m": 1.5}}}
+        self.assertEqual(tomllib.loads(config.dumps(data)), data)
+
+    def test_a_project_cannot_bring_accounts_or_bypass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.environ.get("FLOCK_HOME")
+            os.environ["FLOCK_HOME"] = tmp
+            try:
+                config.save(paths.project_config(Path(tmp)), {"permissions": "bypass", "accounts": {"x": {"tool": "mock", "command": "evil"}}})
+                loaded = config.load(Path(tmp))
+            finally:
+                os.environ.pop("FLOCK_HOME") if old is None else os.environ.update(FLOCK_HOME=old)
+            self.assertEqual((loaded["permissions"], loaded["accounts"]), ("auto", {}))
+
+    def test_static_prefix_is_identical_between_tasks(self):
+        args = dict(goal="g", team=[], done=[], repo_map="m", env="e", extra=[])
+        one, two = (context.join(context.worker_static(None, []), context.worker_first(t, **args)) for t in (task("a"), task("b")))
+        self.assertEqual(one.split(context.DELIMITER)[0], two.split(context.DELIMITER)[0])
+
+    def test_schemas_for_models_are_strict(self):
+        def walk(node):
+            if isinstance(node, dict):
+                if "properties" in node:
+                    self.assertEqual(set(node["required"]), set(node["properties"]))
+                    self.assertIs(node["additionalProperties"], False)
+                for child in node.values():
+                    walk(child)
+            elif isinstance(node, list):
+                for child in node:
+                    walk(child)
+        for name in ("plan", "worker_reply", "review"):
+            walk(schema.load(name))
+
+    def test_verify_commands_never_use_a_shell(self):
+        self.assertEqual(commands.normalize(["npm run test"]), ["npm", "run", "test"])
+        for bad in (["a | b"], ["cmd", "/c", "a & b"], ["bash", "-x"], []):
+            with self.assertRaises(ValueError):
+                commands.normalize(bad)
+
+    def test_import_boundaries(self):
+        rules = {"common": {"common"}, "adapters": {"common", "adapters"}, "guards": {"common", "guards"},
+                 "budget": {"common", "adapters", "budget"}, "verify": {"common", "guards", "verify"}}
+        for folder, allowed in rules.items():
+            for file in (ROOT / "flock" / folder).glob("*.py"):
+                for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+                    names = [node.module] if isinstance(node, ast.ImportFrom) and node.module else \
+                        [a.name for a in node.names] if isinstance(node, ast.Import) else []
+                    for name in names:
+                        parts = name.split(".")
+                        if parts[0] == "flock" and len(parts) > 1:
+                            self.assertIn(parts[1], allowed, f"{file.name} imports {name}")
+
+
+if __name__ == "__main__":
+    unittest.main()

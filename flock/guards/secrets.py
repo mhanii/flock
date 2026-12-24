@@ -1,0 +1,63 @@
+"""Look for credentials and personal data in the lines a change adds. Patterns from teamwork (MIT, M Hani)."""
+from __future__ import annotations
+
+import re
+
+SECRETS = [
+    ("clave sk-", re.compile(r"(?<![\w-])sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}")),
+    ("token de GitHub", re.compile(r"(?<!\w)(?:gh[opusr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})")),
+    ("clave de Google", re.compile(r"(?<!\w)AIza[0-9A-Za-z_-]{35}")),
+    ("clave de xAI", re.compile(r"(?<![\w-])xai-[A-Za-z0-9_-]{20,}")),
+    ("clave de AWS", re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])")),
+    ("token de Slack", re.compile(r"(?<!\w)xox[abprs]-[A-Za-z0-9-]{20,}")),
+    ("clave privada", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+]
+_EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![\w-])")
+_IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])")
+_FAKE_DOMAIN = re.compile(r"(?:^|\.)(?:example|test|invalid|localhost|domain|email|acme)(?:\.|$)|noreply|\.(?:png|jpe?g|svg|webp)$", re.I)
+
+
+def _valid_iban(text: str) -> bool:
+    code = text.replace(" ", "")
+    if not 15 <= len(code) <= 34:
+        return False
+    digits = "".join(str(int(c, 36)) for c in code[4:] + code[:4])
+    return int(digits) % 97 == 1
+
+
+def scan_line(text: str) -> tuple[str, str] | None:
+    """(severity, label) of the worst finding. P0 is a credential; P1 is personal data worth a look."""
+    for label, pattern in SECRETS:
+        if pattern.search(text):
+            return "P0", label
+    if any(_valid_iban(m[0]) for m in _IBAN.finditer(text)):
+        return "P1", "IBAN"
+    if any(not _FAKE_DOMAIN.search(m[1]) for m in _EMAIL.finditer(text)):
+        return "P1", "correo electrónico"
+    return None
+
+
+def added_lines(diff: str):
+    """Yield (file, line number, text) for every added line of a unified diff."""
+    name, number = "", 0
+    for raw in diff.splitlines():
+        if raw.startswith("+++ "):
+            name = raw[6:] if raw.startswith("+++ b/") else raw[4:]
+        elif raw.startswith("@@ "):
+            match = re.search(r"\+(\d+)", raw)
+            number = int(match[1]) if match else 0
+        elif raw.startswith("+"):
+            yield name.rstrip("\t"), number, raw[1:]
+            number += 1
+        elif raw.startswith(" "):
+            number += 1
+
+
+def scan_diff(diff: str) -> list[dict]:
+    """Findings never include the matched text, so a secret does not travel into logs or prompts."""
+    out = []
+    for name, number, text in added_lines(diff):
+        hit = scan_line(text)
+        if hit:
+            out.append({"severity": hit[0], "label": hit[1], "file": name, "line": number})
+    return out

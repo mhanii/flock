@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "flock-agents"
+dynamic = ["version"]
+description = "Coordina agentes de programación de varios proveedores como un solo equipo, con verificación por código."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE.md"]
+dependencies = []
+
+[project.scripts]
+flk = "flock.cli:main"
+
+[tool.hatch.version]
+path = "flock/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["flock"]
+
+# Data lives at the repo root while developing and inside the package once installed.
+[tool.hatch.build.targets.wheel.force-include]
+"packs" = "flock/_data/packs"
+"roles" = "flock/_data/roles"
+"schemas" = "flock/_data/schemas"
+"dashboard" = "flock/_data/dashboard"
+"skills" = "flock/_data/skills"
+
+[tool.hatch.build]
+exclude = ["**/__pycache__", "**/node_modules"]

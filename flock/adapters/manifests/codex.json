@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "id": "codex",
+  "title": "Codex (OpenAI)",
+  "command": "codex",
+  "experimental": false,
+  "argv": [
+    "exec",
+    "--json",
+    "--skip-git-repo-check",
+    "{windows}",
+    "{permissions}",
+    "{model}",
+    "{effort}",
+    "{schema}",
+    "{images}",
+    "{cwd}",
+    "{resume}",
+    "-"
+  ],
+  "groups": {
+    "model": [
+      "--model",
+      "{model}"
+    ],
+    "windows": [
+      "-c",
+      "windows.sandbox='unelevated'"
+    ],
+    "effort": [
+      "--effort",
+      "{effort}"
+    ],
+    "schema": [
+      "--output-schema",
+      "{schema_file}"
+    ],
+    "images": [
+      "--image={image}"
+    ],
+    "cwd": [
+      "-C",
+      "{workspace}"
+    ],
+    "resume": [
+      "resume",
+      "{session}"
+    ]
+  },
+  "permission_modes": {
+    "read_only": [
+      "-s",
+      "read-only"
+    ],
+    "sandbox": [
+      "-s",
+      "workspace-write"
+    ],
+    "auto": [
+      "--approve-for-me",
+      "-c",
+      "sandbox_workspace_write.network_access=true"
+    ],
+    "bypass": [
+      "--dangerously-bypass-approvals-and-sandbox"
+    ]
+  },
+  "stream": "codex",
+  "home_env": "CODEX_HOME",
+  "home_glob": ".codex*",
+  "login_args": [
+    "login"
+  ],
+  "login_status_args": [
+    "login",
+    "status"
+  ],
+  "usage_probe": "codex_app_server",
+  "drop_store_aliases": true,
+  "capabilities": {
+    "resume": true,
+    "json_schema": true,
+    "image_input": "args",
+    "stdin_prompt": true
+  },
+  "pools": [],
+  "efforts": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "suggested_models": []
+}

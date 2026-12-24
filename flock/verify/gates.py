@@ -1,0 +1,94 @@
+"""The free part of the pyramid: guards, verify commands and pack gates, cheapest first."""
+from __future__ import annotations
+
+from pathlib import Path
+import time
+
+from flock.common import gate, git, io
+from flock.guards import hooks, secrets
+from flock.verify import commands, scope
+from flock.verify.packs import Pack
+
+MAX_FILE_BYTES = 5_000_000
+
+
+def guard(worktree: Path, base: str, task: dict, changed: list[str]) -> dict:
+    """Credentials, the shared contract, oversized files and scope. Takes well under a second."""
+    start, issues, verdict = time.monotonic(), [], "PASS"
+    for hit in secrets.scan_diff(git.snapshot_diff(worktree, base, context=0)):
+        if hit["severity"] == "P0":
+            verdict = "ABORT"
+        issues.append(gate.issue("guard.secret", f"posible {hit['label']}", severity=hit["severity"],
+                                 file=hit["file"], line=hit["line"], fix_hint="Usa una variable de entorno."))
+    for name in changed:
+        if name.lower() == hooks.CONTRACT:
+            verdict = "ABORT"
+            issues.append(gate.issue("guard.contract", "Solo un humano puede cambiar el contrato", file=name))
+        path = worktree / name
+        if path.is_file() and path.stat().st_size > MAX_FILE_BYTES:
+            verdict = verdict if verdict == "ABORT" else "FAIL"
+            issues.append(gate.issue("guard.large_file", f"{path.stat().st_size / 1e6:.0f} MB: no pertenece al repo",
+                                     file=name, fix_hint="Delete it or add it to .gitignore."))
+    outside = [f for f in changed if not scope.allowed(f, task.get("scope") or [])]
+    if outside:
+        verdict = verdict if verdict == "ABORT" else "FAIL"
+        issues += [gate.issue("guard.scope", "Fuera del scope de la tarea", file=f,
+                              fix_hint="Undo this change. If it is essential, ask the owner of the file with a "
+                                       "request message, or explain it in a question.") for f in outside]
+    return gate.result("guard", verdict, f"{len(changed)} archivo(s) cambiados", issues=issues,
+                       duration_s=time.monotonic() - start)
+
+
+def restore_protected(worktree: Path, base: str, task: dict, changed: list[str], packs: list[Pack]) -> None:
+    """Put back files a pack declares read-only, unless the task is about them. Cheaper than another turn."""
+    names = [f for f in changed if any(f in p.protected for p in packs)
+             and scope.normalize(f) not in map(scope.normalize, task.get("scope") or [])]
+    for name in names:
+        if git.ok(worktree, "cat-file", "-e", f"{base}:{name}"):
+            git.run(worktree, "checkout", base, "--", name)
+
+
+def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], logs: Path,
+        on_gate=lambda name: None) -> list[dict]:
+    """Stops at the first gate that does not pass."""
+    limits, results = config["context"], []
+    changed = git.changed_files(worktree, base)
+    restore_protected(worktree, base, task, changed, packs)
+    changed = git.changed_files(worktree, base)
+    on_gate("guard")
+    results.append(guard(worktree, base, task, changed))
+    if not gate.passed(results[-1]):
+        return results
+    on_gate("setup")
+    error = commands.setup(worktree, config["verify"], logs)
+    if error:
+        return [*results, gate.result("setup", "FAIL", f"No se pudieron instalar las dependencias.\n{error}",
+                                      issues=[gate.issue("setup.failed", "La instalación de dependencias falla")])]
+    on_gate("verify")
+    results.append(commands.verify([*config["verify"]["commands"], *(task.get("verify") or [])], worktree,
+                                   config["verify"], logs, limits=limits))
+    if not gate.passed(results[-1]):
+        return results
+    # Dependencies or builds may have added files. Packs look at the final state.
+    changed = git.changed_files(worktree, base)
+    values = pack_values(task, changed, logs)
+    for pack in packs:
+        if not pack.applies(task, changed):
+            continue
+        for spec in pack.gates:
+            if spec["stage"] == "llm":
+                continue
+            on_gate(spec["id"])
+            results.append(pack.run_gate(spec, worktree, values))
+            if not gate.passed(results[-1]):
+                return results
+    return results
+
+
+def pack_values(task: dict, changed: list[str], logs: Path) -> dict:
+    io.write_json(logs / "task.json", {k: task.get(k) for k in (
+        "key", "title", "what", "acceptance", "scope", "role", "packs", "preview")})
+    io.write_json(logs / "changed.json", changed)
+    artifacts = logs / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    return {"task_file": logs / "task.json", "changed_file": logs / "changed.json", "artifacts": artifacts}

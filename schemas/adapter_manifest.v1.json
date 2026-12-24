@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AdapterManifestV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "command",
+    "argv",
+    "groups",
+    "permission_modes",
+    "stream",
+    "capabilities"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]+$"
+    },
+    "title": {
+      "type": "string"
+    },
+    "command": {
+      "type": "string",
+      "minLength": 1
+    },
+    "experimental": {
+      "type": "boolean"
+    },
+    "argv": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "groups": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "permission_modes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "read_only",
+        "sandbox",
+        "auto",
+        "bypass"
+      ],
+      "properties": {
+        "read_only": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sandbox": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "auto": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bypass": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "stream": {
+      "enum": [
+        "codex",
+        "claude",
+        "agy",
+        "grok",
+        "opencode",
+        "text"
+      ]
+    },
+    "home_env": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "home_glob": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "login_args": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "login_status_args": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "usage_probe": {
+      "enum": [
+        "codex_app_server",
+        "agy_usage",
+        "claude_usage",
+        "grok_usage",
+        null
+      ]
+    },
+    "drop_store_aliases": {
+      "type": "boolean"
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resume",
+        "json_schema",
+        "image_input",
+        "stdin_prompt"
+      ],
+      "properties": {
+        "resume": {
+          "type": "boolean"
+        },
+        "json_schema": {
+          "type": "boolean"
+        },
+        "image_input": {
+          "enum": [
+            "args",
+            "files",
+            "none"
+          ]
+        },
+        "stdin_prompt": {
+          "type": "boolean"
+        }
+      }
+    },
+    "pools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "match"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "match": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "efforts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "suggested_models": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

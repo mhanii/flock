@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "mock",
+  "title": "Agente simulado (sin tokens)",
+  "command": "{python}",
+  "experimental": false,
+  "argv": [
+    "-m",
+    "flock.adapters.mock_cli",
+    "{model}",
+    "{schema}",
+    "{images}",
+    "{permissions}",
+    "{resume}"
+  ],
+  "groups": {
+    "model": [
+      "--model",
+      "{model}"
+    ],
+    "schema": [
+      "--schema",
+      "{schema_file}"
+    ],
+    "images": [
+      "--image={image}"
+    ],
+    "resume": [
+      "--resume",
+      "{session}"
+    ]
+  },
+  "permission_modes": {
+    "read_only": [
+      "--read-only"
+    ],
+    "sandbox": [],
+    "auto": [],
+    "bypass": []
+  },
+  "stream": "codex",
+  "home_env": null,
+  "home_glob": null,
+  "login_args": [],
+  "login_status_args": [],
+  "usage_probe": null,
+  "capabilities": {
+    "resume": true,
+    "json_schema": true,
+    "image_input": "args",
+    "stdin_prompt": true
+  },
+  "pools": [],
+  "efforts": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "suggested_models": [
+    "mock"
+  ]
+}

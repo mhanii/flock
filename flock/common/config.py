@@ -1,0 +1,146 @@
+"""Settings: defaults, then ~/.flock/config.toml, then the project's flock.toml. Later ones win."""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+import re
+import tomllib
+
+from flock.common import io, paths
+
+LEVELS = ("L0", "L1", "L2", "L3")
+PERMISSIONS = ("sandbox", "auto", "bypass")
+
+DEFAULTS: dict = {
+    "autonomy": {"level": "L1"},
+    "permissions": "auto",
+    "accounts": {},
+    "routes": {"default": [], "escalated": [], "planner": [], "critic": []},
+    "roles": {},
+    "packs": {},
+    "quota": {"reserve_pct": 10, "warn_pct": 90, "refresh_s": 300, "strategy": "priority"},
+    "limits": {"max_parallel": 3, "max_attempts": 4, "max_identical_errors": 3, "task_timeout_m": 30,
+               "max_budget_usd": 10.0, "max_run_m": 0, "max_echo": 2},
+    "critic": {"mode": "final"},
+    "verify": {"runner": "host", "image": "", "timeout_s": 300, "commands": [], "setup": []},
+    "context": {"repo_map_chars": 6000, "log_lines": 60, "log_chars": 4000},
+    "github": {"enabled": False, "poll_s": 45, "device": ""},
+    "pricing": {},
+}
+
+
+def merge(base: dict, extra: dict) -> dict:
+    out = copy.deepcopy(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def read(path: Path) -> dict:
+    try:
+        return tomllib.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{path} no es un TOML válido: {exc}") from exc
+
+
+def load(root: Path | None = None) -> dict:
+    config = merge(DEFAULTS, read(paths.user_config()))
+    if root is not None:
+        project = read(paths.project_config(root))
+        # A cloned repo must not be able to run a program of its choice as one of your accounts.
+        project.pop("accounts", None)
+        if project.get("permissions") == "bypass":
+            project.pop("permissions")
+        config = merge(config, project)
+    problems = validate(config)
+    if problems:
+        raise ValueError("Configuración no válida:\n- " + "\n- ".join(problems))
+    return config
+
+
+def validate(config: dict) -> list[str]:
+    out = []
+    if config["autonomy"].get("level") not in LEVELS:
+        out.append(f"autonomy.level debe ser uno de {', '.join(LEVELS)}")
+    if config["permissions"] not in PERMISSIONS:
+        out.append(f"permissions debe ser uno de {', '.join(PERMISSIONS)}")
+    if config["critic"].get("mode") not in ("off", "final", "task"):
+        out.append("critic.mode debe ser off, final o task")
+    if config["quota"].get("strategy") not in ("priority", "balance"):
+        out.append("quota.strategy debe ser priority o balance")
+    if config["verify"].get("runner") not in ("host", "docker"):
+        out.append("verify.runner debe ser host o docker")
+    for name in ("commands", "setup"):
+        value = config["verify"].get(name)
+        if not isinstance(value, list) or not all(
+                isinstance(c, list) and c and all(isinstance(a, str) for a in c) for c in value):
+            out.append(f'verify.{name} debe ser una lista de comandos, p. ej. [["npm", "test"]]')
+    for name, account in config["accounts"].items():
+        if not isinstance(account, dict) or not account.get("tool"):
+            out.append(f"accounts.{name} necesita 'tool'")
+        elif account.get("quota", "auto") not in ("auto", "manual", "hybrid"):
+            out.append(f"accounts.{name}.quota debe ser auto, manual o hybrid")
+    for where, routes in (*((f"routes.{k}", v) for k, v in config["routes"].items()),
+                          *((f"roles.{k}.route", v.get("route", [])) for k, v in config["roles"].items())):
+        for route in routes:
+            account = str(route).partition("/")[0]
+            if account not in config["accounts"]:
+                out.append(f"{where} usa la cuenta '{account}', que no existe")
+    return out
+
+
+# ------------------------------------------------------------------ writing
+_BARE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _key(name: str) -> str:
+    return name if _BARE.match(name) else json.dumps(name, ensure_ascii=False)
+
+
+def _value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, list):
+        return "[" + ", ".join(_value(i) for i in v) + "]"
+    if isinstance(v, dict):
+        return "{ " + ", ".join(f"{_key(k)} = {_value(i)}" for k, i in v.items()) + " }"
+    raise TypeError(f"No se puede escribir {type(v).__name__} en TOML")
+
+
+def dumps(data: dict, prefix: str = "") -> str:
+    lines, tables = [], []
+    for key, value in data.items():
+        if value is None:
+            continue
+        name = f"{prefix}.{_key(key)}" if prefix else _key(key)
+        if isinstance(value, dict) and key != "env":
+            tables.append(f"\n[{name}]\n{dumps(value, name)}" if any(
+                not isinstance(v, dict) for v in value.values()) or not value else dumps(value, name))
+        elif isinstance(value, list) and value and all(isinstance(i, dict) for i in value):
+            tables += [f"\n[[{name}]]\n{dumps(i, name)}" for i in value]
+        else:
+            lines.append(f"{_key(key)} = {_value(value)}")
+    return "\n".join([*lines, *(t.rstrip("\n") for t in tables)]) + "\n"
+
+
+def save(path: Path, data: dict, header: str = "") -> None:
+    text = dumps(data)
+    if tomllib.loads(text) != json.loads(json.dumps(data)):
+        raise ValueError("La configuración no se puede guardar sin pérdidas")
+    io.atomic_write_text(path, (f"# {header}\n" if header else "") + text.lstrip("\n"))
+
+
+def update(path: Path, changes: dict, header: str = "") -> dict:
+    data = merge(read(path), changes)
+    save(path, data, header)
+    return data

@@ -1,0 +1,74 @@
+"""Thin wrapper over the git CLI. No shell, no interactive prompts, stable output."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+
+
+class GitError(RuntimeError):
+    pass
+
+
+def run(cwd: Path, *args: str, check: bool = True, input: str | None = None) -> subprocess.CompletedProcess:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "GIT_EDITOR": "true"}
+    proc = subprocess.run(["git", "-c", "core.quotepath=off", "-c", "core.longpaths=true", *args],
+                          cwd=str(cwd), env=env, capture_output=True, input=(input or "").encode(),
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    proc.stdout = proc.stdout.decode("utf-8", errors="replace")
+    proc.stderr = proc.stderr.decode("utf-8", errors="replace")
+    if check and proc.returncode:
+        raise GitError(f"git {' '.join(args[:3])}: {(proc.stderr or proc.stdout).strip()[:400]}")
+    return proc
+
+
+def out(cwd: Path, *args: str) -> str:
+    return run(cwd, *args).stdout.strip()
+
+
+def ok(cwd: Path, *args: str) -> bool:
+    return run(cwd, *args, check=False).returncode == 0
+
+
+def toplevel(cwd: Path) -> Path | None:
+    """Main checkout of the repo, even when called from a linked worktree."""
+    proc = run(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+    if proc.returncode:
+        return None
+    common = Path(proc.stdout.strip())
+    return common.parent if common.name == ".git" else common
+
+
+def head(cwd: Path) -> str | None:
+    proc = run(cwd, "rev-parse", "--verify", "-q", "HEAD", check=False)
+    return proc.stdout.strip() or None
+
+
+def changed_files(cwd: Path, base: str) -> list[str]:
+    """Every path that differs from base, committed or not, including untracked files."""
+    tracked = run(cwd, "diff", "--name-only", "--no-renames", "-z", base).stdout.split("\0")
+    untracked = run(cwd, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
+    return sorted({p for p in (*tracked, *untracked) if p})
+
+
+def snapshot_diff(cwd: Path, base: str, *paths: str, context: int = 3) -> str:
+    """Diff against base with untracked files included. Only marks them as intent-to-add."""
+    run(cwd, "add", "--intent-to-add", "--all", check=False)
+    return run(cwd, "diff", f"-U{context}", "--no-color", "--no-ext-diff", base, "--", *(paths or ("."))).stdout
+
+
+def conflicts(cwd: Path) -> list[str]:
+    return [p for p in run(cwd, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if p]
+
+
+def commit_all(cwd: Path, message: str) -> str | None:
+    """Commit everything in the worktree. Returns the new sha, or None if there was nothing to commit."""
+    run(cwd, "add", "--all")
+    merging = ok(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+    if not merging and ok(cwd, "diff", "--cached", "--quiet"):
+        return None
+    identity = [] if ok(cwd, "config", "user.email") else [
+        "-c", "user.name=Flock", "-c", "user.email=flock@localhost"]
+    # Flock has already run the guards; user hooks may need tools the worktree does not have.
+    run(cwd, *identity, "commit", "--no-verify", "-q", "-F", "-", input=message)
+    return head(cwd)

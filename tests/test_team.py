@@ -1,0 +1,274 @@
+"""The team end to end, with fake agents: order, checks, mail, people, quota, crashes and conflicts."""
+from __future__ import annotations
+
+import time
+import unittest
+
+from flock.common import git
+from flock.control import mail
+from tests.helpers import TeamTest, plan, reply, task
+
+READ = ["python", "-c"]
+
+
+class HappyPath(TeamTest):
+    def test_plan_approval_dependency_and_merge(self):
+        self.agents(
+            {"match": "Goal:.*tienda", "reply": plan(
+                task("api", scope=["api.py"], verify=[[*READ, "import api"]]),
+                task("web", scope=["web.py"], after=["api"], verify=[[*READ, "import web; assert web.v == 2"]]))},
+            {"match": "Task: api", "write": {"api.py": "v = 1\n"}, "reply": reply(summary="api.v vale 1")},
+            {"match": "Task: web.*api: api.v vale 1", "write": {"web.py": "import api\nv = api.v + 1\n"}, "reply": reply()})
+        self.session.start("una tienda")
+        self.start_engine()
+        question = self.question("plan")
+        self.assertIn("web", question["text"])
+        self.assertEqual(self.store.all("SELECT * FROM turns WHERE kind='worker'"), [], "nobody works before approval")
+        self.session.answer("ok")
+        self.question("merge")
+        self.assertFalse((self.repo / "web.py").exists(), "main is untouched until the human merges")
+        self.session.merge()
+        self.assertEqual((self.repo / "web.py").read_text(), "import api\nv = api.v + 1\n")
+        self.assertEqual(self.store.last_run()["status"], "merged")
+        self.assertEqual(git.out(self.repo, "worktree", "list").count("\n"), 0, "worktrees are removed")
+
+    def test_rejected_plan_is_revised_with_notes(self):
+        self.agents(
+            {"match": "asked for these changes:\nmenos", "reply": plan(task("uno"))},
+            {"match": "Goal:", "reply": plan(task("uno", scope=["a"]), task("dos", scope=["b"]))})
+        self.session.start("algo")
+        self.start_engine()
+        self.question("plan")
+        self.session.answer("menos tareas")
+        self.wait(lambda: len(self.store.tasks(self.store.last_run()["id"])) == 1)
+        self.question("plan")
+
+    def test_invalid_plan_gets_one_repair(self):
+        self.agents(
+            {"match": "was rejected", "reply": plan(task("a"))},
+            {"match": "Goal:", "reply": plan(task("a", after=["b"]), task("b", after=["a"]))})
+        self.session.start("algo", level="L2")
+        self.start_engine()
+        self.question("merge")
+
+
+class Checks(TeamTest):
+    def test_failure_goes_back_to_the_same_session_with_a_stronger_model(self):
+        self.agents(
+            {"match": "did not pass.*boom", "write": {"a.py": "ok = True\n"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.py": "raise SystemExit('boom')\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", verify=[[*READ, "import a"]])))
+        self.start_engine()
+        self.question("merge")
+        turns = self.store.all("SELECT * FROM turns ORDER BY id")
+        self.assertEqual([t["escalated"] for t in turns], [0, 1])
+        self.assertEqual(turns[1]["effort"], "high")
+        self.assertEqual(turns[0]["account"], turns[1]["account"])
+
+    def test_same_error_three_times_stops_and_a_hint_resumes(self):
+        self.agents(
+            {"match": "from human: prueba otra cosa", "write": {"a.py": "ok = 1\n"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.py": "1/0\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", verify=[[*READ, "import a"]])))
+        self.start_engine()
+        self.assertIn("mismo error 3 veces", self.question("stalled")["text"])
+        self.assertEqual(len(self.store.all("SELECT * FROM turns")), 3)
+        self.session.answer("prueba otra cosa")
+        self.question("merge")
+
+    def test_secret_never_reaches_git_and_freezes_new_workers(self):
+        key = "sk-" + "a1B2" * 8
+        self.agents(
+            {"match": "Task: a \\(continued", "write": {"a.py": "import os\n"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.py": f"k = '{key}'\n"}, "reply": reply()},
+            {"match": "Task: b", "write": {"b.py": "1\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", scope=["a.py"]), task("b", scope=["b.py"], after=["a"])))
+        self.start_engine()
+        alert = self.question("alert")
+        self.assertNotIn(key, alert["text"])
+        self.assertEqual(git.run(self.repo, "log", "--all", "-S", key, "--oneline").stdout, "")
+        self.session.answer("visto")
+        self.question("merge")
+        self.assertEqual(self.on_branch("a.py"), "import os\n")
+
+    def test_out_of_scope_goes_back_to_the_worker(self):
+        self.agents(
+            {"match": "guard.scope README", "write": {"README.md": "hola\n"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.py": "1\n", "README.md": "otro\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", scope=["a.py"])))
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(self.on_branch("README.md"), "hola\n")
+
+    def test_merge_conflict_is_resolved_by_the_worker(self):
+        self.agents(
+            {"match": "Task: b \\(continued.*conflict markers", "write": {"a.py": "v = 1\n"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.py": "v = 1\n"}, "reply": reply()},
+            {"match": "Task: b", "sleep": 2, "write": {"b.py": "import a\n", "a.py": "v = 2\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", scope=["a.py"]), task("b", scope=["b.py"])))
+        self.store.execute("UPDATE tasks SET scope='[]' WHERE key='b'")  # So both can touch a.py.
+        self.start_engine()
+        self.question("merge")
+        self.assertTrue(self.events("conflict"))
+        self.assertEqual((self.on_branch("a.py"), self.on_branch("b.py")), ("v = 1\n", "import a\n"))
+
+    def test_work_that_breaks_the_rest_is_not_integrated(self):
+        check = [*READ, "import glob; assert len(glob.glob('*.cfg')) < 2"]
+        self.agents(
+            {"match": "Task: b \\(continued.*fails together", "delete": ["b.cfg"], "write": {"b.txt": "1"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.cfg": "1"}, "reply": reply()},
+            {"match": "Task: b", "sleep": 2, "write": {"b.cfg": "1"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", scope=["a.*"], verify=[check]), task("b", scope=["b.*"], verify=[check])))
+        self.start_engine()
+        self.question("merge")
+        self.assertIn("a.cfg", git.out(self.repo, "ls-tree", "--name-only", self.store.last_run()["branch"]))
+        self.assertNotIn("b.cfg", git.out(self.repo, "ls-tree", "--name-only", self.store.last_run()["branch"]))
+
+    def test_final_review_creates_a_fix_task(self):
+        self.session.config["critic"]["mode"] = "final"
+        body = "\n".join(f"x{n} = {n}" for n in range(30)) + "\n"
+        self.agents(
+            {"match": "You review a change", "reply": {"verdict": "REVISE", "summary": "falta y", "issues": [
+                {"severity": "P1", "file": "a.py", "line": 1, "rule": "bug", "message": "no define y", "fix_hint": None}]}},
+            {"match": "Task: revision.*no define y", "write": {"a.py": body + "y = 1\n"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.py": body}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("merge")
+        self.assertIn("y = 1", self.on_branch("a.py"))
+
+
+class Mail(TeamTest):
+    def test_worker_asks_another_and_waits_without_spending(self):
+        self.agents(
+            {"match": "Task: b \\(continued.*usa el puerto 81", "write": {"b.py": "p = 81\n"}, "reply": reply()},
+            {"match": "Task: a.*request from b: puerto", "reply": reply(messages=[{"to": "b", "type": "answer", "text": "usa el puerto 81"}])},
+            {"match": "Task: a", "write": {"a.py": "p = 81\n"}, "reply": reply()},
+            {"match": "Task: b", "sleep": 1, "reply": reply("waiting", messages=[{"to": "a", "type": "request", "text": "puerto?"}])})
+        self.session.start("x", plan=plan(task("a", scope=["a.py"]), task("b", scope=["b.py"])))
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(self.on_branch("b.py"), "p = 81\n")
+        self.assertEqual(len(self.store.all("SELECT * FROM turns")), 4)
+
+    def test_two_workers_waiting_for_each_other_do_not_hang(self):
+        self.agents(
+            {"match": "Nobody can answer", "write": {"r.py": "1\n"}, "reply": reply()},
+            {"match": "Task: a", "reply": reply("waiting")})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("merge")
+
+    def test_question_to_the_human(self):
+        self.agents(
+            {"match": "answer from human: azul", "write": {"c.txt": "azul"}, "reply": reply()},
+            {"match": "Task: a", "reply": reply("question", question={"text": "¿Color?", "options": ["azul", "rojo"]})})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.assertEqual(self.question("worker")["options"], ["azul", "rojo"])
+        time.sleep(1)
+        self.assertEqual(len(self.store.all("SELECT * FROM turns")), 1, "waiting spends nothing")
+        self.session.answer("1")
+        self.question("merge")
+        self.assertEqual(self.on_branch("c.txt"), "azul")
+
+    def test_urgent_interrupts_and_keeps_partial_work(self):
+        self.agents(
+            {"match": "Task: a \\(continued.*interrupted.*URGENT\\): para", "write": {"b.txt": "2"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.txt": "1"}, "sleep": 60, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.wait(lambda: self.store.find_task(self.store.last_run()["id"], "a")["session_id"])
+        time.sleep(0.5)
+        started = time.time()
+        self.session.send("a", "para y haz b", urgent=True)
+        self.question("merge")
+        self.assertLess(time.time() - started, 20)
+        self.assertEqual((self.on_branch("a.txt"), self.on_branch("b.txt")), ("1", "2"))
+
+    def test_comments_on_the_result_become_work(self):
+        self.agents(
+            {"match": "Task: ajustes.*en mayusculas", "write": {"a.txt": "HOLA"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.txt": "hola"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        eng = self.start_engine()
+        self.question("merge")
+        eng.end()
+        self.session.answer("en mayusculas")
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(self.on_branch("a.txt"), "HOLA")
+
+    def test_timer_wakes_a_finished_worker(self):
+        self.agents(
+            {"match": "Task: a \\(continued.*revisa", "write": {"b.txt": "2"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        mail.add_timer(self.store, run_id=self.store.last_run()["id"], to="a", text="revisa", delay_s=3)
+        self.start_engine()
+        self.wait(lambda: git.ok(self.repo, "cat-file", "-e", f"{self.store.last_run()['branch']}:b.txt"))
+
+
+class Limits(TeamTest):
+    def test_quota_error_moves_the_task_to_another_account(self):
+        self.agents(
+            {"match": "Another agent started this task", "write": {"b.txt": "2"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.txt": "1"}, "fail": "HTTP 429: rate limit, try again in 2h"})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual([t["account"] for t in self.store.all("SELECT * FROM turns ORDER BY id")], ["uno", "dos"])
+        self.assertEqual(self.on_branch("a.txt"), "1", "partial work survives the change of account")
+
+    def test_budget_pauses_until_extended(self):
+        for account in self.session.config["accounts"].values():
+            account["billing"] = "api"
+        self.session.config["pricing"]["mock"] = {"input_per_1m": 1e4, "cached_per_1m": 1e4, "output_per_1m": 1e4}
+        self.agents({"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()},
+                    {"match": "Task: b", "write": {"b.txt": "1"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", scope=["a.txt"]), task("b", scope=["b.txt"], after=["a"])), budget=5)
+        self.start_engine()
+        self.question("budget")
+        self.assertNotEqual(self.status("b"), "done")
+        self.session.answer("ampliar")
+        self.wait(lambda: self.status("b") == "done")
+
+    def test_l3_never_waits_for_a_person_until_the_merge(self):
+        self.agents(
+            {"match": "No human is available", "write": {"a.txt": "1"}, "reply": reply()},
+            {"match": "Task: a", "reply": reply("question", question={"text": "¿?", "options": ["x", "y"]})},
+            {"match": "Task: b", "reply": reply("blocked")})
+        self.session.start("x", level="L3", plan=plan(task("a", scope=["a.txt"]), task("b", scope=["b.txt"])))
+        self.start_engine()
+        self.assertIn("b: SIN TERMINAR", self.question("merge")["text"])
+
+
+class Recovery(TeamTest):
+    def test_supervisor_dies_and_another_continues(self):
+        self.agents(
+            {"match": "Task: a \\(continued.*Flock was restarted", "write": {"b.txt": "2"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.txt": "1"}, "sleep": 60, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        eng = self.start_engine()
+        run_id = self.store.last_run()["id"]
+        self.wait(lambda: self.store.find_task(run_id, "a")["session_id"])
+        time.sleep(0.5)
+        eng.end()
+        # As a crash leaves it: the row still says running.
+        self.store.execute("UPDATE tasks SET status='running'")
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual((self.on_branch("a.txt"), self.on_branch("b.txt")), ("1", "2"))
+
+    def test_stop_ends_agents_and_keeps_branches(self):
+        self.agents({"match": "Task: a", "sleep": 60, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        eng = self.start_engine()
+        self.wait(lambda: self.status("a") == "running")
+        self.session.stop()
+        self.wait(lambda: not eng.jobs, timeout=15)
+        self.assertEqual(self.status("a"), "cancelled")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "id": "claude",
+  "title": "Claude Code (Anthropic)",
+  "command": "claude",
+  "experimental": true,
+  "argv": [
+    "--print",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--strict-mcp-config",
+    "{permissions}",
+    "{model}",
+    "{schema}",
+    "{resume}"
+  ],
+  "groups": {
+    "model": [
+      "--model",
+      "{model}"
+    ],
+    "schema": [
+      "--json-schema",
+      "{schema_text}"
+    ],
+    "resume": [
+      "--resume",
+      "{session}"
+    ]
+  },
+  "permission_modes": {
+    "read_only": [
+      "--permission-mode",
+      "plan"
+    ],
+    "sandbox": [
+      "--permission-mode",
+      "acceptEdits"
+    ],
+    "auto": [
+      "--permission-mode",
+      "auto"
+    ],
+    "bypass": [
+      "--dangerously-skip-permissions"
+    ]
+  },
+  "stream": "claude",
+  "home_env": "CLAUDE_CONFIG_DIR",
+  "home_glob": ".claude*",
+  "login_args": [
+    "/login"
+  ],
+  "login_status_args": [],
+  "usage_probe": "claude_usage",
+  "capabilities": {
+    "resume": true,
+    "json_schema": true,
+    "image_input": "files",
+    "stdin_prompt": true
+  },
+  "pools": [],
+  "efforts": [],
+  "suggested_models": [
+    "sonnet",
+    "opus",
+    "haiku"
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "id": "agy",
+  "title": "Antigravity (Google)",
+  "command": "agy",
+  "experimental": false,
+  "argv": [
+    "--no-server",
+    "--disable-slash-commands",
+    "--output-format",
+    "stream-json",
+    "{permissions}",
+    "{model}",
+    "{effort}",
+    "{schema}",
+    "{resume}",
+    "--print",
+    "{prompt}"
+  ],
+  "groups": {
+    "model": [
+      "--model",
+      "{model}"
+    ],
+    "effort": [
+      "--effort",
+      "{effort}"
+    ],
+    "schema": [
+      "--json-schema",
+      "{schema_file}"
+    ],
+    "resume": [
+      "--conversation",
+      "{session}"
+    ]
+  },
+  "permission_modes": {
+    "read_only": [
+      "--settings",
+      "{\"trustedWorkspaces\":[{workspace_json}]}",
+      "--mode",
+      "plan"
+    ],
+    "sandbox": [
+      "--settings",
+      "{\"trustedWorkspaces\":[{workspace_json}],\"toolPermission\":\"always-proceed\",\"enableTerminalSandbox\":true}",
+      "--mode",
+      "accept-edits",
+      "--sandbox"
+    ],
+    "auto": [
+      "--settings",
+      "{\"trustedWorkspaces\":[{workspace_json}]}",
+      "--mode",
+      "auto"
+    ],
+    "bypass": [
+      "--dangerously-skip-permissions"
+    ]
+  },
+  "stream": "agy",
+  "home_env": null,
+  "home_glob": null,
+  "login_args": [
+    "login"
+  ],
+  "login_status_args": [
+    "login",
+    "--status"
+  ],
+  "usage_probe": "agy_usage",
+  "capabilities": {
+    "resume": true,
+    "json_schema": true,
+    "image_input": "files",
+    "stdin_prompt": false
+  },
+  "pools": [
+    {
+      "name": "Gemini Models",
+      "match": "^gemini"
+    },
+    {
+      "name": "Claude and GPT models",
+      "match": "^(claude|gpt)"
+    }
+  ],
+  "efforts": [],
+  "suggested_models": [
+    "gemini-helium-medium",
+    "gemini-4-neon-high"
+  ]
+}

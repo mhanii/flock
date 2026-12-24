@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "opencode",
+  "title": "OpenCode",
+  "command": "opencode",
+  "experimental": true,
+  "argv": [
+    "run",
+    "--standalone",
+    "--auto",
+    "--format",
+    "json",
+    "{model}",
+    "{resume}",
+    "{prompt}"
+  ],
+  "groups": {
+    "model": [
+      "--model",
+      "{model}"
+    ],
+    "resume": [
+      "--session",
+      "{session}"
+    ]
+  },
+  "permission_modes": {
+    "read_only": [],
+    "sandbox": [],
+    "auto": [],
+    "bypass": []
+  },
+  "stream": "opencode",
+  "home_env": null,
+  "home_glob": null,
+  "login_args": [
+    "auth",
+    "login"
+  ],
+  "login_status_args": [
+    "auth",
+    "list"
+  ],
+  "usage_probe": null,
+  "capabilities": {
+    "resume": true,
+    "json_schema": false,
+    "image_input": "none",
+    "stdin_prompt": false
+  },
+  "pools": [],
+  "efforts": [],
+  "suggested_models": []
+}

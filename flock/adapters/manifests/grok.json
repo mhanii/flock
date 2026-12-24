@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "grok",
+  "title": "Grok (xAI)",
+  "command": "grok",
+  "experimental": true,
+  "argv": [
+    "--trust",
+    "--output-format",
+    "stream-json",
+    "{permissions}",
+    "{model}",
+    "{resume}",
+    "--single",
+    "{prompt}"
+  ],
+  "groups": {
+    "model": [
+      "--model",
+      "{model}"
+    ],
+    "resume": [
+      "--resume",
+      "{session}"
+    ]
+  },
+  "permission_modes": {
+    "read_only": [
+      "--permission-mode",
+      "plan"
+    ],
+    "sandbox": [
+      "--permission-mode",
+      "auto"
+    ],
+    "auto": [
+      "--permission-mode",
+      "auto"
+    ],
+    "bypass": [
+      "--always-approve"
+    ]
+  },
+  "stream": "grok",
+  "home_env": null,
+  "home_glob": null,
+  "login_args": [
+    "login"
+  ],
+  "login_status_args": [],
+  "usage_probe": "grok_usage",
+  "capabilities": {
+    "resume": true,
+    "json_schema": false,
+    "image_input": "files",
+    "stdin_prompt": false
+  },
+  "pools": [],
+  "efforts": [],
+  "suggested_models": []
+}

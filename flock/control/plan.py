@@ -1,0 +1,94 @@
+"""Check a plan with code, and repair what does not need another model call."""
+from __future__ import annotations
+
+from flock.common import io, schema
+from flock.verify import commands, scope
+
+MAX_TASKS = 8
+
+
+def _cycle(tasks: list[dict]) -> bool:
+    left = {t["key"]: set(t["depends_on"]) for t in tasks}
+    while left:
+        free = [k for k, deps in left.items() if not deps & left.keys()]
+        if not free:
+            return True
+        for key in free:
+            del left[key]
+    return False
+
+
+def ancestors(tasks: list[dict], key: str) -> set[str]:
+    by_key, seen, stack = {t["key"]: t for t in tasks}, set(), [key]
+    while stack:
+        for dep in by_key[stack.pop()]["depends_on"]:
+            if dep in by_key and dep not in seen:
+                seen.add(dep)
+                stack.append(dep)
+    return seen
+
+
+def check(plan: dict | None, *, roles: set[str], packs: set[str]) -> tuple[dict | None, list[str], list[str]]:
+    """Returns (plan, errors for the planner, notes for the human)."""
+    if not plan:
+        return None, ["The answer was not a JSON object."], []
+    problems = schema.check(plan, "plan")
+    if problems:
+        return None, problems[:5], []
+    errors, notes, tasks = [], [], []
+    if len(plan["tasks"]) > MAX_TASKS:
+        errors.append(f"Too many tasks: at most {MAX_TASKS}.")
+    renamed = {t["key"]: io.slugify(t["key"]) for t in plan["tasks"]}
+    if len(set(renamed.values())) < len(plan["tasks"]):
+        errors.append("Task keys must be unique.")
+    for raw in plan["tasks"]:
+        task = {**raw, "key": renamed[raw["key"]], "depends_on": [renamed.get(d, d) for d in raw["depends_on"]]}
+        missing = [d for d in task["depends_on"] if d not in renamed.values() or d == task["key"]]
+        if missing:
+            errors.append(f"{task['key']}: depends_on has unknown keys: {', '.join(missing)}")
+        for pattern in task["scope"]:
+            if ".." in pattern.split("/") or ":" in pattern or pattern.startswith(("/", "\\")):
+                errors.append(f"{task['key']}: scope must be relative to the repo: {pattern}")
+        task["scope"] = [s for s in map(scope.normalize, task["scope"]) if s]
+        fixed = []
+        for argv in task["verify"]:
+            try:
+                fixed.append(commands.normalize(argv))
+            except ValueError as exc:
+                errors.append(f"{task['key']}: verify: {exc}")
+        task["verify"] = fixed
+        task["role"] = task["role"] if task["role"] in roles else None
+        task["packs"] = [p for p in task["packs"] if p in packs]
+        if task["preview"] and not task["preview"]["command"]:
+            task["preview"] = None
+        tasks.append(task)
+    if not errors and _cycle(tasks):
+        errors.append("depends_on has a cycle.")
+    if errors:
+        return None, errors, notes
+    # Two parallel tasks that may write the same file would end in a merge conflict: run them in order.
+    for i, later in enumerate(tasks):
+        for earlier in tasks[:i]:
+            related = earlier["key"] in ancestors(tasks, later["key"]) or later["key"] in ancestors(tasks, earlier["key"])
+            if not related and scope.overlap(earlier["scope"], later["scope"]):
+                later["depends_on"].append(earlier["key"])
+                notes.append(f"{later['key']} irá después de {earlier['key']}: tocan los mismos archivos")
+    return {**plan, "tasks": tasks}, [], notes
+
+
+def render(plan: dict, notes: list[str]) -> str:
+    """The plan as a person reads it before approving."""
+    lines = [plan["summary"], ""]
+    for number, t in enumerate(plan["tasks"], 1):
+        after = f" · después de {', '.join(t['depends_on'])}" if t["depends_on"] else ""
+        extras = [x for x in (t["role"] and f"rol {t['role']}", t["packs"] and f"pack {', '.join(t['packs'])}") if x]
+        lines.append(f"{number}. {t['key']}: {t['title']}{after}" + (f" · {' · '.join(extras)}" if extras else ""))
+        if t["scope"]:
+            lines.append(f"   archivos: {', '.join(t['scope'])}")
+        for argv in t["verify"]:
+            lines.append(f"   verifica: {' '.join(argv)}")
+    if notes:
+        lines += ["", *(f"Nota: {n}" for n in notes)]
+    if plan["questions"]:
+        lines += ["", "Preguntas del planificador:", *(f"- {q}" for q in plan["questions"])]
+    return "\n".join(lines)

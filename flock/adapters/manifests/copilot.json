@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "copilot",
+  "title": "GitHub Copilot CLI",
+  "command": "copilot",
+  "experimental": true,
+  "argv": [
+    "{permissions}",
+    "{model}",
+    "--prompt",
+    "{prompt}"
+  ],
+  "groups": {
+    "model": [
+      "--model",
+      "{model}"
+    ]
+  },
+  "permission_modes": {
+    "read_only": [],
+    "sandbox": [
+      "--allow-tool",
+      "write"
+    ],
+    "auto": [
+      "--allow-tool",
+      "shell",
+      "--allow-tool",
+      "write"
+    ],
+    "bypass": [
+      "--allow-tool",
+      "shell",
+      "--allow-tool",
+      "write"
+    ]
+  },
+  "stream": "text",
+  "home_env": null,
+  "home_glob": null,
+  "login_args": [
+    "login"
+  ],
+  "login_status_args": [],
+  "usage_probe": null,
+  "capabilities": {
+    "resume": false,
+    "json_schema": false,
+    "image_input": "none",
+    "stdin_prompt": false
+  },
+  "pools": [],
+  "efforts": [],
+  "suggested_models": []
+}

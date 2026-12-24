@@ -1,0 +1,75 @@
+"""Validator for the JSON Schema subset used in schemas/. Keeps the core free of dependencies."""
+from __future__ import annotations
+
+from functools import lru_cache
+import json
+import re
+
+from flock.common import paths
+
+_TYPES = {
+    "object": dict, "array": list, "string": str, "boolean": bool, "null": type(None),
+}
+
+
+def _is_type(value, name: str) -> bool:
+    if name == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if name == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, _TYPES[name])
+
+
+def errors(value, schema: dict, where: str = "$") -> list[str]:
+    out: list[str] = []
+    if "const" in schema and value != schema["const"]:
+        return [f"{where}: debe ser {schema['const']!r}"]
+    if "enum" in schema and value not in schema["enum"]:
+        return [f"{where}: {value!r} no está entre {schema['enum']}"]
+    kinds = schema.get("type")
+    if kinds:
+        kinds = [kinds] if isinstance(kinds, str) else kinds
+        if not any(_is_type(value, k) for k in kinds):
+            return [f"{where}: se esperaba {'/'.join(kinds)}"]
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        out += [f"{where}: falta '{key}'" for key in schema.get("required", []) if key not in value]
+        extra = schema.get("additionalProperties", True)
+        for key, item in value.items():
+            if key in props:
+                out += errors(item, props[key], f"{where}.{key}")
+            elif extra is False:
+                out.append(f"{where}: clave desconocida '{key}'")
+            elif isinstance(extra, dict):
+                out += errors(item, extra, f"{where}.{key}")
+    elif isinstance(value, list):
+        if len(value) > schema.get("maxItems", len(value)):
+            out.append(f"{where}: demasiados elementos (máximo {schema['maxItems']})")
+        if len(value) < schema.get("minItems", 0):
+            out.append(f"{where}: faltan elementos (mínimo {schema['minItems']})")
+        if "items" in schema:
+            for idx, item in enumerate(value):
+                out += errors(item, schema["items"], f"{where}[{idx}]")
+    elif isinstance(value, str):
+        if len(value) > schema.get("maxLength", len(value)):
+            out.append(f"{where}: texto demasiado largo (máximo {schema['maxLength']})")
+        if len(value) < schema.get("minLength", 0):
+            out.append(f"{where}: texto demasiado corto")
+        if "pattern" in schema and not re.search(schema["pattern"], value):
+            out.append(f"{where}: no cumple el patrón {schema['pattern']}")
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value < schema.get("minimum", value):
+            out.append(f"{where}: mínimo {schema['minimum']}")
+        if value > schema.get("maximum", value):
+            out.append(f"{where}: máximo {schema['maximum']}")
+    return out
+
+
+@lru_cache(maxsize=None)
+def load(name: str) -> dict:
+    return json.loads(paths.schema_path(name).read_text(encoding="utf-8"))
+
+
+def check(value, name: str) -> list[str]:
+    """Validate against schemas/<name>.v1.json. An empty list means valid."""
+    return errors(value, load(name))

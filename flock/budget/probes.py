@@ -1,0 +1,154 @@
+"""Ask each CLI for its remaining quota and its models. None of these calls spend tokens."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+import queue
+import re
+import subprocess
+import tempfile
+import threading
+import time
+
+from flock import __version__
+from flock.adapters import registry
+from flock.budget.quota import Quota
+from flock.common import io, proc
+
+
+class ProbeError(RuntimeError):
+    pass
+
+
+def _run(argv: list[str], env: dict, timeout: float = 45) -> str:
+    # Outside any repo, so project hooks and settings stay out of it.
+    done = proc.run(argv, cwd=tempfile.gettempdir(), timeout=timeout, env=env)
+    if done.code:
+        raise ProbeError(io.clip(done.output, 200) or f"exit {done.code}")
+    return done.output
+
+
+def _window_name(minutes: float) -> str:
+    hours = minutes / 60
+    return f"{hours / 24:.0f}d" if hours >= 24 else f"{hours:.0f}h"
+
+
+def _json(text: str) -> dict:
+    data = io.find_json_object(text)
+    if data is None:
+        raise ProbeError("respuesta sin JSON")
+    return data
+
+
+def codex_app_server(command: str, env: dict) -> tuple[list[dict], list[str]]:
+    child = proc.Child([command, "app-server"], cwd=tempfile.gettempdir(), env=env,
+                       stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    lines: queue.Queue = queue.Queue()
+
+    def pump() -> None:
+        for raw in child.popen.stdout:
+            lines.put(raw)
+        lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+
+    def send(**message) -> None:
+        child.popen.stdin.write((json.dumps(message) + "\n").encode())
+        child.popen.stdin.flush()
+
+    def call(number: int, method: str, params: dict | None = None) -> dict:
+        send(id=number, method=method, **({} if params is None else {"params": params}))
+        deadline = time.monotonic() + 25
+        while True:
+            raw = lines.get(timeout=max(0.1, deadline - time.monotonic()))
+            if raw is None:
+                raise ProbeError("app-server se cerró")
+            message = json.loads(raw)
+            if message.get("id") == number:
+                if "error" in message:
+                    raise ProbeError(io.clip(message["error"].get("message"), 160))
+                return message.get("result") or {}
+
+    try:
+        call(0, "initialize", {"clientInfo": {"name": "flock", "title": "Flock", "version": __version__}})
+        send(method="initialized")
+        limits = call(1, "account/rateLimits/read").get("rateLimits") or {}
+        models = [m["id"] for m in call(2, "model/list", {}).get("data", []) if m.get("id")]
+    except (queue.Empty, OSError, ValueError) as exc:
+        raise ProbeError(f"app-server no responde: {type(exc).__name__}") from exc
+    finally:
+        child.kill()
+        child.close()
+    rows = [{"pool": "default", "window": _window_name(w["windowDurationMins"] or 0),
+             "used_pct": float(w["usedPercent"]), "resets_at": w.get("resetsAt")}
+            for w in (limits.get("primary"), limits.get("secondary")) if w]
+    return rows, models
+
+
+def agy_usage(command: str, env: dict) -> tuple[list[dict], list[str]]:
+    data = (_json(_run([command, "usage", "--json"], env)).get("command") or {}).get("data") or {}
+    rows = []
+    for group in data.get("groups") or []:
+        for bucket in group.get("buckets") or []:
+            left = bucket.get("remaining_fraction")
+            if isinstance(left, (int, float)):  # 0 is a valid, exhausted bucket.
+                window = {"weekly": "7d"}.get(bucket.get("window"), bucket.get("window") or "?")
+                rows.append({"pool": group.get("name") or "default", "window": window,
+                             "used_pct": round(100 - 100 * left, 1),
+                             "resets_at": io.parse_iso(bucket.get("reset_time"))})
+    listed = _run([command, "models"], env)
+    return rows, re.findall(r"^([a-z0-9][\w.-]+)\t", listed, re.M)
+
+
+def claude_usage(command: str, env: dict) -> tuple[list[dict], list[str]]:
+    text = str(_json(_run([command, "-p", "/usage", "--strict-mcp-config", "--output-format", "json"], env)).get("result"))
+    rows = [{"pool": "default", "window": m[1], "used_pct": float(m[2]), "resets_at": None}
+            for m in re.finditer(r"^Current (.+?): (\d+)% used", text, re.M)]
+    return rows, []
+
+
+def grok_usage(command: str, env: dict) -> tuple[list[dict], list[str]]:
+    data = _json(_run([command, "usage", "--json"], env))
+    if not isinstance(data.get("usedPercent"), (int, float)):
+        return [], []
+    return [{"pool": "default", "window": data.get("period") or "?", "used_pct": float(data["usedPercent"]),
+             "resets_at": io.parse_iso(data.get("resetsAt"))}], []
+
+
+PROBES = {"codex_app_server": codex_app_server, "agy_usage": agy_usage, "claude_usage": claude_usage,
+          "grok_usage": grok_usage}
+
+
+def probe(account: dict) -> tuple[list[dict], list[str]]:
+    manifest = registry.get(account["tool"])
+    command = registry.find_command(account["tool"], account.get("command"))
+    if not command:
+        raise ProbeError("CLI no instalada")
+    kind = manifest.get("usage_probe")
+    if not kind:
+        return [], list(manifest.get("suggested_models") or [])
+    env = proc.clean_env(account.get("env"), drop_store_aliases=manifest.get("drop_store_aliases", False))
+    return PROBES[kind](command, env)
+
+
+def refresh(quota: Quota, *, max_age_s: float = 0, only: list[str] | None = None) -> dict[str, str]:
+    """Update every enabled account in parallel. Returns {account: error}, with '' for success."""
+    accounts = {name: a for name, a in quota.config["accounts"].items()
+                if a.get("enabled", True) and (not only or name in only) and quota.probe_age(name) >= max_age_s}
+
+    def one(item: tuple[str, dict]) -> tuple[str, str]:
+        name, account = item
+        try:
+            rows, models = probe(account)
+        except (ProbeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            quota.record_probe(name, io.clip(str(exc) or type(exc).__name__, 200))
+            return name, str(exc) or type(exc).__name__
+        if rows and account.get("quota", "auto") != "manual":
+            quota.record_windows(name, rows)
+        quota.record_probe(name, "", models)
+        return name, ""
+
+    if not accounts:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(6, len(accounts))) as pool:
+        return dict(pool.map(one, accounts.items()))

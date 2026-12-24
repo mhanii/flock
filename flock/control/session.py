@@ -1,0 +1,229 @@
+"""What the CLI and the dashboard do to a project: start work, talk to it, and look at it."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from flock.budget.quota import Quota
+from flock.common import config as cfg, git, io, paths, proc
+from flock.control import engine, mail, plan as plans
+from flock.control.store import ACTIVE_RUN, Store
+from flock.guards import hooks
+from flock.verify import packs
+
+
+class Session:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.config = cfg.load(self.root)
+        self.store = Store(self.root)
+
+    @classmethod
+    def here(cls, *, create: bool = False) -> "Session":
+        root = git.toplevel(Path.cwd())
+        if root is None:
+            if not create:
+                raise ValueError("Esta carpeta no es un repositorio Git. Ejecuta: flk init")
+            git.run(Path.cwd(), "init", "-q", "-b", "main")
+            root = Path.cwd()
+        if create and git.head(root) is None:
+            # Worktrees need a commit to start from. Existing files stay untouched and uncommitted.
+            identity = [] if git.ok(root, "config", "user.email") else ["-c", "user.name=Flock", "-c", "user.email=flock@localhost"]
+            git.run(root, *identity, "commit", "--allow-empty", "--no-verify", "-q", "-m", "chore: inicio del proyecto")
+        hooks.exclude_runtime_files(root)
+        return cls(root)
+
+    def close(self) -> None:
+        self.store.close()
+
+    # ---------------------------------------------------------------- starting work
+    def _new_run(self, kind: str, goal: str, status: str, level: str | None, budget: float | None) -> str:
+        if active := self.store.active_run():
+            raise ValueError(f"Ya hay un trabajo abierto: {io.clip(active['goal'], 70)}. Termínalo con 'flk merge' o 'flk stop'")
+        if not self.config["accounts"]:
+            raise ValueError("No hay ninguna cuenta configurada. Ejecuta: flk setup")
+        branch = git.out(self.root, "rev-parse", "--abbrev-ref", "HEAD")
+        if branch == "HEAD":
+            raise ValueError("Estás en un commit suelto. Cambia a una rama antes de empezar")
+        packs.enabled(self.config, self.root)  # Fail now, not inside the supervisor.
+        run_id = time.strftime("%m%d-%H%M-") + io.new_id()[:4]
+        minutes = float(self.config["limits"]["max_run_m"] or 0)
+        self.store.insert("runs", id=run_id, kind=kind, goal=goal, title=io.clip(goal, 120), status=status,
+                          level=level or self.config["autonomy"]["level"], base_branch=branch, base_sha=git.head(self.root),
+                          branch=f"flock/{run_id}/main", budget_usd=budget if budget is not None else self.config["limits"]["max_budget_usd"],
+                          created_at=time.time())
+        self.store.meta(f"deadline:{run_id}", str(time.time() + minutes * 60 if minutes else 0))
+        self.store.event("run", f"Nuevo trabajo: {goal}", run_id)
+        return run_id
+
+    def uncommitted(self) -> list[str]:
+        return git.changed_files(self.root, "HEAD")
+
+    def start(self, goal: str, *, level: str | None = None, budget: float | None = None, plan: dict | None = None,
+              single: dict | None = None) -> str:
+        """Plan with a model, use the caller's plan, or run the goal as a single task."""
+        if plan is not None:
+            from flock.verify import context
+            known = {p.id for p in packs.enabled(self.config, self.root)}
+            plan, errors, notes = plans.check(plan, roles=set(context.list_roles(self.root)), packs=known)
+            if errors:
+                raise ValueError("El plan no es válido:\n- " + "\n- ".join(errors))
+        run_id = self._new_run("planned" if single is None else "manual", goal, "planning" if plan is None and single is None else "running",
+                               level, budget)
+        if plan is not None:
+            for spec in plan["tasks"]:
+                self.store.add_task(run_id, spec)
+            self.store.meta(f"plan:{run_id}", plans.render(plan, notes))
+        elif single is not None:
+            self.store.add_task(run_id, single)
+        return run_id
+
+    def spawn(self, spec: dict, *, level: str | None = None) -> str:
+        """Add one worker by hand, to the open run or to a new one."""
+        spec = {**spec, "key": io.slugify(spec["key"]), "title": spec.get("title") or io.clip(spec["what"], 70)}
+        run = self.store.active_run()
+        if run is None:
+            return self.start(spec["what"], level=level, single=spec)
+        if run["status"] in ("planning", "awaiting_plan"):
+            raise ValueError("Espera a que el plan esté aprobado antes de añadir agentes")
+        if self.store.find_task(run["id"], spec["key"]):
+            raise ValueError(f"Ya existe '{spec['key']}'. Escríbele con: flk send {spec['key']} \"...\"")
+        with self.store.tx():
+            self.store.add_task(run["id"], spec)
+            if run["status"] == "review":
+                mail.cancel_questions(self.store, run["id"])
+                self.store.update("runs", run["id"], status="running")
+        return run["id"]
+
+    # ---------------------------------------------------------------- supervisor
+    def ensure_supervisor(self) -> bool:
+        """Start one in the background if none is alive. Returns whether it had to."""
+        if self.store.supervisor_alive():
+            return False
+        options: dict = {"start_new_session": True}
+        if proc.WINDOWS:
+            # Outside the caller's job, so closing the terminal does not end the team.
+            options = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP | 0x01000000}
+        env = {**proc.clean_env(), "PYTHONPATH": os.pathsep.join(filter(None, (
+            str(Path(__file__).resolve().parents[2]), os.environ.get("PYTHONPATH"))))}
+        log = open(paths.state_dir(self.root) / "supervisor.log", "ab")
+        argv = [sys.executable, "-m", "flock", "supervise"]
+        try:
+            subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
+        except PermissionError:  # The caller's job does not allow children to leave it.
+            options["creationflags"] &= ~0x01000000
+            subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
+        finally:
+            log.close()
+        deadline = time.time() + 15
+        while time.time() < deadline and not self.store.supervisor_alive():
+            time.sleep(0.1)
+        return True
+
+    def supervise(self) -> bool:
+        """Be the supervisor until the work needs nobody. False if there already is one."""
+        quota = Quota(self.config)
+        try:
+            while self.store.claim_supervisor():
+                eng = engine.Engine(self.root, self.config, self.store, quota)
+                bus = None
+                if self.config["github"]["enabled"]:
+                    from flock.control import github_bus
+                    bus = github_bus.start(self.store, self.root, self.config, eng.stopping)
+                try:
+                    eng.serve()
+                except KeyboardInterrupt:
+                    return True
+                finally:
+                    eng.stopping.set()
+                    if bus:
+                        bus.join(timeout=5)
+                if not self._work_left():  # Mail may have arrived just as it was closing.
+                    return True
+            return False
+        finally:
+            quota.close()
+
+    def _work_left(self) -> bool:
+        run = self.store.active_run()
+        if not run:
+            return False
+        return run["status"] != "review" or any(
+            mail.pending(self.store, run["id"], t["key"], waking_only=True) for t in self.store.tasks(run["id"]))
+
+    # ---------------------------------------------------------------- talking
+    def send(self, to: str, text: str, *, urgent: bool = False, sender: str = "human", type: str = "feedback") -> list[str]:
+        run = self.store.last_run()
+        if not run or run["status"] not in ACTIVE_RUN:
+            raise ValueError("No hay ningún trabajo abierto")
+        names = {t["key"] for t in self.store.tasks(run["id"])}
+        wanted = [n.strip().lstrip("@").lower() for n in to.split(",")]
+        if missing := [n for n in wanted if n not in names | {"all", "todos", "human"}]:
+            raise ValueError(f"No existe '{missing[0]}'. Agentes: {', '.join(sorted(names)) or 'ninguno'}")
+        return mail.send(self.store, run_id=run["id"], sender=sender, to=to, type=type, text=text, urgent=urgent)
+
+    def answer(self, text: str, message_id: str | None = None) -> dict:
+        questions = mail.open_questions(self.store)
+        if message_id is None:
+            if not questions:
+                raise ValueError("No hay nada pendiente de respuesta")
+            if len(questions) > 1:
+                listed = "\n".join(f"  {q['id']}  {io.clip(q['text'], 80)}" for q in questions)
+                raise ValueError(f"Hay varias preguntas abiertas. Indica cuál:\n{listed}")
+            message_id = questions[0]["id"]
+        question = next((q for q in questions if q["id"] in (message_id, f"m-{message_id}")), None)
+        if question and text.strip().isdigit() and 1 <= int(text) <= len(question["options"]):
+            text = question["options"][int(text) - 1]
+        return mail.close(self.store, message_id, text)
+
+    def stop(self) -> dict:
+        run = self.store.active_run()
+        if not run:
+            raise ValueError("No hay ningún trabajo abierto")
+        engine.close_run(self.store, run, "cancelled", "Cancelado por el usuario")
+        return run
+
+    def cancel_task(self, key: str) -> None:
+        run = self.store.active_run()
+        task = run and self.store.find_task(run["id"], key)
+        if not task:
+            raise ValueError(f"No existe '{key}' en el trabajo abierto")
+        self.store.update("tasks", task["id"], status="cancelled", reason="Cancelada por el usuario")
+        mail.cancel_questions(self.store, run["id"], task["id"])
+        self.store.event("cancel", f"{key} cancelada", run["id"], task["id"])
+
+    def merge(self) -> str:
+        run = self.store.active_run()
+        if not run or run["status"] != "review":
+            raise ValueError("No hay ningún trabajo listo para fusionar")
+        return engine.merge_run(self.store, self.root, run)
+
+    # ---------------------------------------------------------------- looking
+    def snapshot(self, run_id: str | None = None, events: int = 40) -> dict:
+        """Everything the dashboard and 'flk status --json' show."""
+        run = self.store.run(run_id) if run_id else self.store.last_run()
+        base = {"project": self.root.name, "path": str(self.root), "supervisor": self.store.supervisor_alive(),
+                "now": time.time(), "run": None, "tasks": [], "questions": mail.open_questions(self.store), "timers": [],
+                "events": [], "gates": {}, "spent": None}
+        if not run:
+            return base
+        tasks = self.store.tasks(run["id"])
+        usage = {r["task_id"]: r for r in self.store.all(
+            "SELECT task_id, COUNT(*) turns, SUM(input) input, SUM(cached) cached, SUM(output) output FROM turns "
+            "WHERE run_id=? GROUP BY task_id", run["id"])}
+        checks: dict[str, dict] = {}
+        for g in self.store.all("SELECT task_id, gate, verdict, result FROM gates WHERE run_id=? ORDER BY id", run["id"]):
+            checks.setdefault(g["task_id"] or "run", {})[g["gate"]] = {
+                "verdict": g["verdict"], "summary": io.clip(g["result"].get("summary"), 400),
+                "issues": len(g["result"].get("issues") or [])}
+        keep = ("id", "key", "title", "what", "role", "packs", "scope", "depends_on", "verify", "status", "reason", "attempt",
+                "escalated", "summary", "account", "model", "step", "step_at", "started_at", "branch", "wake_at")
+        return {**base, "run": run, "spent": self.store.spent(run["id"]),
+                "tasks": [{**{k: t[k] for k in keep}, "usage": usage.get(t["id"]), "gates": checks.get(t["id"], {})} for t in tasks],
+                "gates": checks.get("run", {}),
+                "timers": self.store.all("SELECT * FROM timers ORDER BY due_at"),
+                "events": self.store.all("SELECT * FROM (SELECT * FROM events WHERE run_id=? OR run_id IS NULL ORDER BY id DESC "
+                                         "LIMIT ?) ORDER BY id", run["id"], events)}
