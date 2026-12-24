@@ -62,7 +62,6 @@
     ]
   },
   "stream": "agy",
-  "home_env": null,
   "home_glob": null,
   "login_args": [
     "login"
@@ -93,5 +92,12 @@
     "gemini-4-neon-medium",
     "gemini-helium-medium"
   ],
-  "install": "mira https://antigravity.google/docs"
+  "install": "mira https://antigravity.google/docs",
+  "profile_env": {
+    "HOME": "{profile}",
+    "USERPROFILE": "{profile}",
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1",
+    "AGY_CLI_DISABLE_AUTO_UPDATE": "1",
+    "GIT_CONFIG_GLOBAL": "~/.gitconfig"
+  }
 }

@@ -303,9 +303,13 @@ def cmd_accounts(a) -> int:
         if a.name in found and not a.tool:
             accounts[a.name] = found[a.name]
         elif a.tool:
+            others = {n: x for n, x in accounts.items() if n != a.name}
             accounts[a.name] = detect.new_account(a.tool, a.name) if a.name != a.tool else {"tool": a.tool}
             if ui.interactive():
                 detect.login(accounts[a.name])
+                if twin := detect.same_login(accounts[a.name], others):
+                    detect.discard(a.name)
+                    raise ValueError(f"Es la misma cuenta que {twin}: comparten cuota. Repite y entra con otra")
         else:
             raise ValueError(f"Indica la herramienta: flk accounts add {a.name} --tool codex")
         if a.api:

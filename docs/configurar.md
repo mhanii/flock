@@ -24,13 +24,19 @@ Cada cambio se guarda al confirmarlo. Con esc vuelves atrás sin cambiar nada.
 `flk config cuentas`, "Añadir una cuenta", y eliges la herramienta. Se abre su propio inicio de sesión, Flock lee la cuota y
 pone la cuenta al final de tu orden general, para que empiece a trabajar.
 
-Puedes tener varias de Codex, Claude Code y Grok: cada una guarda su sesión en una carpeta aparte. Antigravity, OpenCode y
-Copilot solo admiten una por usuario del sistema.
+Puedes tener varias de Codex, Antigravity, Claude Code y Grok, y trabajar con todas a la vez. Cada cuenta añadida guarda su sesión
+en su propia carpeta, dentro de `~/.flock/accounts`; la que ya usabas no se toca. OpenCode y Copilot solo admiten una por usuario
+del sistema.
+
+Al añadir una segunda de Antigravity, entra en el navegador con **otra** cuenta de Google. Si eliges la misma, Flock lo detecta y no
+la añade, porque compartirían la cuota. Su sesión queda en un archivo de esa carpeta y no en el llavero del sistema: no la
+compartas ni la copies.
 
 Sin menú:
 
 ```bash
 flk accounts add codex-2 --tool codex
+flk accounts add agy-2 --tool agy
 flk accounts login codex-2
 flk accounts disable codex-2
 flk accounts remove codex-2

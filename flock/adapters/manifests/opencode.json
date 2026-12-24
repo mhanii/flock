@@ -48,7 +48,6 @@
     ]
   },
   "stream": "opencode",
-  "home_env": null,
   "home_glob": null,
   "login_args": [
     "auth",

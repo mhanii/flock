@@ -35,8 +35,18 @@ elif sys.argv[1] == "app-server":
             print(json.dumps({{"id": m["id"], "result": r}}), flush=True)
 '''
 AGY = '''#!{python}
-import json, sys
-if sys.argv[1] == "usage":
+import json, os, pathlib, sys
+token = pathlib.Path(os.environ["HOME"], ".gemini/antigravity-cli/antigravity-oauth-token")
+extra = os.environ.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "1"
+if sys.argv[1] == "login" and "--status" in sys.argv:
+    print("Signed in as", token.read_text() if extra else "uno@example.com")
+elif sys.argv[1] == "login":
+    assert extra, "an extra account must not touch the main login"
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text(pathlib.Path(os.environ["PATH"].split(":")[0], "next-login").read_text())
+elif extra and not token.exists():
+    sys.exit("not signed in")
+elif sys.argv[1] == "usage":
     buckets = [{{"window": "5h", "remaining_fraction": 0.9, "reset_time": "2099-01-01T00:00:00Z"}}]
     print(json.dumps({{"command": {{"data": {{"groups": [{{"name": "Gemini Models", "buckets": buckets}}]}}}}}}))
 else:
@@ -153,6 +163,29 @@ class Terminal(unittest.TestCase):
         after = self.config()
         self.assertEqual(after["work"]["general"]["normal"], [*general, "codex-2/gpt-6.2-sol@medium"])
         self.assertTrue((self.home / ".flock" / "accounts" / "codex-2" / "auth.json").is_file())
+
+    def test_a_second_antigravity_account(self):
+        self.open("config", "--yes", "--accounts", "agy")
+        self.assertEqual(self.close(), 0)
+        for login, answer in (("Uno@example.com", "Es la misma cuenta que agy"), ("dos@example.com", "agy-2 añadida")):
+            (self.home / "bin" / "next-login").write_text(login)
+            self.open("config", "cuentas")
+            self.expect("Añadir una cuenta")
+            self.press(UP, UP, ENTER)
+            self.expect("¿De qué herramienta?")
+            self.press(ENTER)
+            self.expect("Ponle un nombre corto [agy-2]")
+            self.press(ENTER)
+            self.expect(answer)
+            self.press(ESC)
+            self.assertEqual(self.close(), 0)
+            if "misma" in answer:
+                self.assertFalse((self.home / ".flock" / "accounts" / "agy-2").exists(), "a rejected login is not kept")
+        data = self.config()
+        self.assertEqual(data["accounts"]["agy-2"]["env"]["HOME"], "~/.flock/accounts/agy-2")
+        self.assertNotIn("env", data["accounts"]["agy"], "the first account keeps using the normal login")
+        self.assertEqual(data["work"]["general"]["normal"], ["agy/gemini-4-neon-medium", "agy-2/gemini-4-neon-medium"])
+        self.assertNotIn("example.com", json.dumps(data) + self.seen, "addresses are never stored or shown")
 
     def test_ctrl_c_leaves_the_terminal_usable(self):
         self.open("config")

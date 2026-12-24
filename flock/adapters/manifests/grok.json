@@ -53,7 +53,6 @@
     ]
   },
   "stream": "grok",
-  "home_env": "GROK_HOME",
   "home_glob": ".grok*",
   "login_args": [
     "login"
@@ -73,5 +72,8 @@
     "high"
   ],
   "suggested_models": [],
-  "install": "npm install -g @xai-official/grok"
+  "install": "npm install -g @xai-official/grok",
+  "profile_env": {
+    "GROK_HOME": "{profile}"
+  }
 }

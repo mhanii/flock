@@ -39,7 +39,6 @@
     "bypass": []
   },
   "stream": "codex",
-  "home_env": null,
   "home_glob": null,
   "login_args": [],
   "login_status_args": [],

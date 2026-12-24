@@ -22,6 +22,10 @@ cuenta".
 
 **"No puede trabajar" o "not logged in".** La sesión ha caducado. `flk accounts login` y el nombre de la cuenta.
 
+**Una segunda cuenta de Antigravity pide entrar otra vez, o muestra la cuota de la primera.** Flock separa las sesiones con un ajuste
+interno de `agy` que Google no documenta y que una actualización podría cambiar. Prueba `flk accounts login agy-2`; si sigue igual,
+desactívala con `flk accounts disable agy-2` y avísanos.
+
 **Una cuenta no se usa nunca.** Mira `flk quota` y `flk prefer`. Suele ser que ha llegado a su tope o que está al final de tu
 orden. Si no aparece en ninguna lista, añádela en `flk config preferencias`.
 

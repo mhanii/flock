@@ -266,7 +266,7 @@ class Menu:
             print(ui.paint(f"Instala antes {manifest['title']}" + (f": {manifest['install']}" if manifest.get("install") else "") + " y vuelve aquí.", "yellow"))
             return
         used = [n for n, a in self.data["accounts"].items() if a["tool"] == tool]
-        if used and not manifest.get("home_env"):
+        if used and not manifest.get("profile_env"):
             print(ui.paint(f"{manifest['title']} solo admite una cuenta por usuario del sistema, y ya tienes {used[0]}.", "yellow"))
             return
         taken = {*self.data["accounts"], *detect.accounts()}
@@ -275,11 +275,19 @@ class Menu:
         if name in self.data["accounts"]:
             print(ui.paint(f"Ya hay una cuenta llamada {name}.", "yellow"))
             return
-        account = {"tool": tool} if name == tool and not manifest.get("home_env") else detect.new_account(tool, name)
+        # The first account of a CLI without a known folder is the one it already uses for you.
+        first = name == tool and not (manifest.get("profile_env") and manifest.get("home_glob"))
+        account = {"tool": tool} if first else detect.new_account(tool, name)
         print(f"Se abre el inicio de sesión de {manifest['title']}. Flock no ve tus credenciales.")
         detect.login(account)
+        if twin := detect.same_login(account, self.data["accounts"]):
+            print(ui.paint(f"Es la misma cuenta que {twin}: comparten cuota, así que no la añado. Repite y entra con otra.", "yellow"))
+            detect.discard(name)
+            return
         self.status.pop(name, None)
         self.include(name, account)
+        if name not in self.data["accounts"]:
+            detect.discard(name)
 
     def account(self, name: str) -> None:
         cursor = 0

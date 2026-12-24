@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
+import shutil
 import subprocess
 
 from flock.adapters import registry
 from flock.common import io, paths, proc
 
-_SIGNED_IN = ("auth.json", ".credentials.json", ".claude.json")
+_AGY = ".gemini/antigravity-cli/antigravity-oauth-token"
+_SIGNED_IN = ("auth.json", ".credentials.json", ".claude.json", _AGY, _AGY + "-unified")
 
 
 def tools() -> dict[str, str | None]:
@@ -22,18 +25,20 @@ def accounts() -> dict[str, dict]:
         if not command:
             continue
         manifest = registry.get(tool)
-        glob, variable = manifest.get("home_glob"), manifest.get("home_env")
-        profiles = []
-        if glob and variable:
-            folders = [*sorted(Path.home().glob(glob)), *sorted((paths.user_home() / "accounts").glob(f"{tool}*"))]
-            profiles = [f for f in folders if f.is_dir() and any((f / s).is_file() for s in _SIGNED_IN)]
-        for folder in profiles:
-            name = io.slugify(folder.name)
-            env = {} if folder == Path.home() / f".{tool}" else {variable: _short(folder)}
-            found[name] = {"tool": tool, **({"env": env} if env else {})}
-        if not profiles and not (glob and variable):
+        extra, glob = manifest.get("profile_env"), manifest.get("home_glob")
+        if not (extra and glob):  # The CLI does not say where its main login is: offer it, and the probe will tell.
             found[tool] = {"tool": tool}
+        if extra:
+            folders = [*(sorted(Path.home().glob(glob)) if glob else []), *sorted((paths.user_home() / "accounts").glob(f"{tool}*"))]
+            for folder in folders:
+                if folder.is_dir() and any((folder / s).is_file() for s in _SIGNED_IN):
+                    main = folder == Path.home() / f".{tool}"
+                    found[io.slugify(folder.name)] = {"tool": tool, **({} if main else {"env": _profile(extra, folder)})}
     return found
+
+
+def _profile(variables: dict[str, str], folder: Path) -> dict[str, str]:
+    return {name: value.replace("{profile}", _short(folder)) for name, value in variables.items()}
 
 
 def _short(folder: Path) -> str:
@@ -46,11 +51,39 @@ def _short(folder: Path) -> str:
 def new_account(tool: str, name: str) -> dict:
     """A second account of the same CLI lives in its own profile folder."""
     manifest = registry.get(tool)
-    if not manifest.get("home_env"):
+    if not manifest.get("profile_env"):
         raise ValueError(f"{manifest['title']} solo admite una cuenta por usuario del sistema")
     folder = paths.user_home() / "accounts" / name
     folder.mkdir(parents=True, exist_ok=True)
-    return {"tool": tool, "env": {manifest["home_env"]: _short(folder)}}
+    folder.chmod(0o700)  # Some CLIs keep their login here as a plain file.
+    return {"tool": tool, "env": _profile(manifest["profile_env"], folder)}
+
+
+def discard(name: str) -> None:
+    """Forget the login of an account that was not added in the end."""
+    folder = (paths.user_home() / "accounts" / name).resolve()
+    if folder.parent == (paths.user_home() / "accounts").resolve():
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _environment(account: dict) -> dict:
+    return proc.clean_env(account.get("env"), drop_store_aliases=registry.get(account["tool"]).get("drop_store_aliases", False))
+
+
+def who(account: dict) -> str:
+    """The address that is signed in, if the CLI tells. Only for comparing: never print or store it."""
+    status, command = registry.get(account["tool"]).get("login_status_args"), registry.find_command(account["tool"], account.get("command"))
+    if not status or not command:
+        return ""
+    text = proc.run([command, *status], cwd=Path.home(), timeout=30, env=_environment(account)).output
+    match = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", text)
+    return match[0].casefold() if match else ""
+
+
+def same_login(account: dict, others: dict[str, dict]) -> str | None:
+    """Name of another account with the same login. Two of them would share one quota and double nothing."""
+    mine = who(account)
+    return next((n for n, a in others.items() if mine and a["tool"] == account["tool"] and who(a) == mine), None)
 
 
 def login(account: dict) -> int:
@@ -59,8 +92,7 @@ def login(account: dict) -> int:
     command = registry.find_command(account["tool"], account.get("command"))
     if not command:
         raise ValueError(f"{manifest['title']} no está instalado")
-    env = proc.clean_env(account.get("env"), drop_store_aliases=manifest.get("drop_store_aliases", False))
-    return subprocess.run([command, *manifest.get("login_args", [])], env=env).returncode
+    return subprocess.run([command, *manifest.get("login_args", [])], env=_environment(account)).returncode
 
 
 def best_model(tool: str, models: list[str]) -> str:

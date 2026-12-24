@@ -54,7 +54,6 @@
     ]
   },
   "stream": "claude",
-  "home_env": "CLAUDE_CONFIG_DIR",
   "home_glob": ".claude*",
   "login_args": [
     "auth",
@@ -82,5 +81,8 @@
     "opus",
     "haiku"
   ],
-  "install": "npm install -g @anthropic-ai/claude-code"
+  "install": "npm install -g @anthropic-ai/claude-code",
+  "profile_env": {
+    "CLAUDE_CONFIG_DIR": "{profile}"
+  }
 }

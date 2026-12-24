@@ -66,7 +66,6 @@
     ]
   },
   "stream": "codex",
-  "home_env": "CODEX_HOME",
   "home_glob": ".codex*",
   "login_args": [
     "login"
@@ -94,5 +93,8 @@
     "gpt-6.1-sol",
     "gpt-6-luna"
   ],
-  "install": "npm install -g @openai/codex"
+  "install": "npm install -g @openai/codex",
+  "profile_env": {
+    "CODEX_HOME": "{profile}"
+  }
 }

@@ -94,12 +94,6 @@
         "text"
       ]
     },
-    "home_env": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
     "home_glob": {
       "type": [
         "string",
@@ -200,6 +194,13 @@
     "not_in": {
       "type": "string",
       "description": "Ignore a program whose path contains this: it has the same name, but is not the CLI."
+    },
+    "profile_env": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Variables that give an extra account its own login. {profile} is its folder. Without this, the CLI allows one account per system user."
     }
   }
 }

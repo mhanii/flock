@@ -149,6 +149,27 @@ class Hook(TeamTest):
         self.assertEqual(hook.read_text(), "#!/bin/sh\nexit 0\n")
 
 
+class Profiles(TeamTest):
+    def test_two_accounts_never_share_a_login(self):
+        for tool in ("codex", "agy", "claude", "grok"):
+            one, two = (detect.new_account(tool, f"{tool}-{n}")["env"] for n in (2, 3))
+            self.assertNotEqual(one, two)
+        env = detect.new_account("agy", "agy-2")["env"]
+        self.assertEqual(env["HOME"], env["USERPROFILE"])
+        self.assertEqual(env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "1", "without it, Windows and desktop Linux share the keyring")
+        for tool in ("opencode", "copilot"):
+            with self.assertRaises(ValueError):
+                detect.new_account(tool, f"{tool}-2")
+
+    def test_a_signed_in_profile_is_found_again(self):
+        folder = paths.user_home() / "accounts" / "agy-2" / ".gemini" / "antigravity-cli"
+        folder.mkdir(parents=True)
+        with mock.patch.object(detect, "tools", lambda: {"agy": "x"}):
+            self.assertEqual(set(detect.accounts()), {"agy"})
+            (folder / "antigravity-oauth-token-unified").write_text("x")
+            self.assertEqual(set(detect.accounts()), {"agy", "agy-2"})
+
+
 class PackContract(TeamTest):
     """A made-up pack, so the contract is tested even without the bundled ones."""
 
