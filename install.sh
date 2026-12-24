@@ -24,6 +24,10 @@ rm -rf "$app"
 mv "$app.new" "$app"
 printf '#!/bin/sh\nexec "%s" "%s/flk.py" "$@"\n' "$python" "$app" > "$bin/flk"
 chmod +x "$bin/flk"
+case "$(uname -s)" in
+  MINGW*|MSYS*)  # Git Bash: PowerShell and cmd need their own command.
+    printf '@"%s" "%s\\flk.py" %%*\r\n' "$(cygpath -w "$python")" "$(cygpath -w "$app")" > "$bin/flk.cmd" ;;
+esac
 
 case ":$PATH:" in
   *":$bin:"*) ;;
