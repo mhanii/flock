@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# 1) Secret & PII scan on staged additions: runs for BOTH humans and agents.
+# 2) Contract rule: agents may not commit docs/CONTRACT.md, the interface shared between laptops. Humans may.
+set -eu
+
+# --- 1. Staged secret / PII scan (humans + agents) ---
+python3 - <<'PY' || exit 1
+import re, subprocess, sys
+
+PATTERNS = [
+    ("sk- API key", re.compile(r"(?<![A-Za-z0-9_-])sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}")),
+    ("GitHub token", re.compile(r"(?<![A-Za-z0-9_])(?:ghp|gho|ghu)_[A-Za-z0-9]{20,}")),
+    ("GitHub PAT", re.compile(r"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{20,}")),
+    ("Google API key", re.compile(r"(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}")),
+    ("xAI API key", re.compile(r"(?<![A-Za-z0-9_-])xai-[A-Za-z0-9_-]{20,}")),
+    ("AWS Access Key", re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])")),
+    ("Private key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("Raw email", re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9_-])")),
+    ("IBAN", re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])")),
+]
+
+p = subprocess.run(
+    ["git", "diff", "--cached", "-U0", "--no-color", "--", ".", ":(exclude)scripts/git-hooks/pre-commit"],
+    capture_output=True, text=True, errors="replace"
+)
+if p.returncode != 0:
+    sys.exit(0)
+
+cur_file, line_no = "", 0
+hits = []
+for raw in p.stdout.splitlines():
+    if raw.startswith("+++ b/"):
+        cur_file = raw[6:]
+        continue
+    if raw.startswith("@@ "):
+        m = re.search(r"\+(\d+)", raw)
+        line_no = int(m.group(1)) if m else 0
+        continue
+    if not raw.startswith("+") or raw.startswith("+++"):
+        continue
+    added = raw[1:]
+    for label, rx in PATTERNS:
+        m = rx.search(added)
+        if not m:
+            continue
+        if label == "IBAN":
+            compact = m.group(0).replace(" ", "")
+            if not (15 <= len(compact) <= 34 and sum(c.isdigit() for c in compact) >= 8):
+                continue
+        hits.append((cur_file, line_no, label))
+        break
+    line_no += 1
+
+if hits:
+    print("Blocked commit: possible secret or personal data in staged diff (never commit keys/PII):", file=sys.stderr)
+    for f, ln, label in hits[:15]:
+        print(f"  - {f}:{ln} ({label})", file=sys.stderr)
+    if len(hits) > 15:
+        print(f"  ... and {len(hits) - 15} more", file=sys.stderr)
+    sys.exit(1)
+PY
+
+# --- 2. Contract rule (agents only) ---
+# An agent is recognised by its environment (AGENT_MARKS in state.py) or by working in a linked worktree.
+[ -n "${AGENT_ALIAS:-}${AI_AGENT:-}${CLAUDECODE:-}${CODEX_THREAD_ID:-}${ANTIGRAVITY_AGENT:-}${GROK_AGENT:-}" ] \
+  || [ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ] || exit 0
+bad=""
+while IFS= read -r -d '' file; do
+  case "$(printf '%s' "$file" | tr '[:upper:]' '[:lower:]')" in # macOS ignores case in file names
+    docs/contract.md) ;;
+    *) continue ;;
+  esac
+  # While merging main, taking its version unchanged is fine.
+  if git rev-parse -q --verify MERGE_HEAD >/dev/null && git diff --cached --quiet MERGE_HEAD -- "$file"; then continue; fi
+  bad="$bad $file"
+done < <(git diff --cached --no-renames --name-only -z) # --no-renames: moving a file away must show its old name
+[ -n "$bad" ] || exit 0
+echo "Not yours to commit (raise a blocker or send a request, or let a human commit):$bad" >&2
+exit 1

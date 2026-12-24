@@ -74,4 +74,7 @@ usarlo con algo importante.
 python -m unittest discover -s tests -t .   # sin dependencias y sin tokens
 ```
 
+`scripts/`, `.claude/` y `AGENTS.md` son de [teamwork](https://github.com/mhanii/teamwork), que usamos para coordinarnos entre
+equipos mientras desarrollamos. Flock no los necesita.
+
 Avisos de terceros en [NOTICE.md](NOTICE.md). Licencia MIT.

@@ -7,3 +7,11 @@ node_modules/
 .flock/
 .env
 pip/
+
+# teamwork
+.inbox*
+dashboard/status.json
+dashboard/.tmp-*
+.env.*
+!.env.example
+/data

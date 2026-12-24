@@ -1,0 +1,865 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teamwork — Mission Control</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --surface: #121721;
+    --surface-2: #171e2b;
+    --border: #222b3d;
+    --ink: #e6edf3;
+    --muted: #8b96a8;
+    --ok: #3fb97a;
+    --warn: #e0a83e;
+    --danger: #e05d65;
+    --danger-bg: #2f1419;
+    --danger-border: #7d2c35;
+    --accent: #58a6ff;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code {
+    font-family: var(--mono);
+    font-size: 12px;
+    background: rgba(255, 255, 255, 0.06);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  /* Top Status Bar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding: 10px 18px;
+    background: rgba(18, 23, 33, 0.96);
+    border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(6px);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--muted);
+    flex: none;
+  }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(63, 185, 122, 0.5); }
+  .dot.warn { background: var(--warn); box-shadow: 0 0 8px rgba(224, 168, 62, 0.5); }
+  .dot.err { background: var(--danger); box-shadow: 0 0 8px rgba(224, 93, 101, 0.55); }
+
+  .meta-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    font-size: 12px;
+    color: var(--muted);
+    font-family: var(--mono);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+  .pill.ok { border-color: rgba(63, 185, 122, 0.4); color: var(--ok); }
+  .pill.warn { border-color: rgba(224, 168, 62, 0.5); color: var(--warn); }
+  .pill.err { border-color: rgba(224, 93, 101, 0.55); color: var(--danger); }
+
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  button {
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 10px;
+    cursor: pointer;
+  }
+  button:hover { border-color: #3a4863; background: #1d2536; }
+  button.active { border-color: var(--warn); color: var(--warn); }
+  button.danger-btn { border-color: var(--danger-border); background: rgba(224, 93, 101, 0.14); color: #ffb4b9; }
+  button.danger-btn:hover { background: rgba(224, 93, 101, 0.24); }
+
+  .router-err-bar {
+    display: none;
+    padding: 7px 18px;
+    background: rgba(224, 93, 101, 0.12);
+    border-bottom: 1px solid var(--danger-border);
+    color: #ffb4b9;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .router-err-bar.show { display: block; }
+
+  /* RED_ALERT Urgent Banner */
+  .alert-banner {
+    display: none;
+    margin: 14px 18px 0;
+    padding: 13px 16px;
+    border-radius: 8px;
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-border);
+    color: #ffd8db;
+  }
+  .alert-banner.show { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  .alert-main { display: flex; flex-direction: column; gap: 4px; min-width: 240px; flex: 1; }
+  .alert-title {
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    font-size: 12px;
+    text-transform: uppercase;
+    color: #ff8e95;
+  }
+  .alert-what { font-size: 15px; font-weight: 600; color: #fff; }
+  .alert-sub { font-size: 12px; color: #e8b8bc; font-family: var(--mono); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .alert-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+  .alert-ack-hint { font-family: var(--mono); font-size: 12px; color: #ffd8db; }
+
+  /* Main Layout */
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+    gap: 14px;
+    padding: 14px 18px 24px;
+    max-width: 1520px;
+    margin: 0 auto;
+  }
+  @media (max-width: 980px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .card.wide { grid-column: 1 / -1; }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .card-title {
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+  }
+  .card-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .card-body { padding: 12px 14px; overflow-x: auto; }
+
+  /* Agents Table */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  td {
+    padding: 8px;
+    border-bottom: 1px solid rgba(34, 43, 61, 0.6);
+    vertical-align: top;
+  }
+  tr:last-child td { border-bottom: none; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .muted { color: var(--muted); }
+  .tag {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .progress-cell { max-width: 360px; word-break: break-word; }
+  .progress-age { font-family: var(--mono); font-size: 11px; color: var(--ok); margin-right: 6px; }
+
+  /* Quotas */
+  .quota-list { display: flex; flex-direction: column; gap: 10px; }
+  .quota-row { display: flex; flex-direction: column; gap: 4px; }
+  .quota-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .quota-name { font-weight: 600; color: var(--ink); }
+  .quota-win { color: var(--muted); margin-left: 6px; font-weight: 400; }
+  .quota-pct { font-weight: 600; }
+  .quota-pct.low { color: var(--danger); }
+  .quota-pct.mid { color: var(--warn); }
+  .quota-pct.ok { color: var(--ok); }
+  .bar-track {
+    height: 7px;
+    border-radius: 999px;
+    background: #1d2535;
+    overflow: hidden;
+  }
+  .bar-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+  .bar-fill.ok { background: var(--ok); }
+  .bar-fill.mid { background: var(--warn); }
+  .bar-fill.low { background: var(--danger); }
+  .quota-sub { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+  .quota-err {
+    padding: 7px 10px;
+    border-radius: 6px;
+    background: rgba(224, 168, 62, 0.08);
+    border: 1px solid rgba(224, 168, 62, 0.28);
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--warn);
+  }
+
+  /* Event Feed & Undelivered */
+  .undelivered-box {
+    margin-bottom: 12px;
+    padding: 9px 11px;
+    border-radius: 6px;
+    background: rgba(224, 168, 62, 0.09);
+    border: 1px solid rgba(224, 168, 62, 0.35);
+  }
+  .undelivered-head {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--warn);
+    margin-bottom: 6px;
+  }
+  .feed { display: flex; flex-direction: column; gap: 8px; max-height: 460px; overflow-y: auto; }
+  .ev {
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 1px solid rgba(34, 43, 61, 0.85);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .ev-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+  .ev-time { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .ev-what { font-size: 13px; color: var(--ink); word-break: break-word; }
+  .ev-foot { display: flex; flex-wrap: wrap; gap: 10px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+  .badge {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 2px 6px;
+    border-radius: 4px;
+    letter-spacing: 0.04em;
+  }
+  .b-fyi { background: rgba(139, 150, 168, 0.16); color: #b6c0d0; }
+  .b-request { background: rgba(63, 185, 122, 0.16); color: #67d99b; }
+  .b-answer { background: rgba(88, 166, 255, 0.16); color: #7dbbff; }
+  .b-decision { background: rgba(224, 168, 62, 0.18); color: #f1c469; }
+  .b-handoff { background: rgba(179, 146, 240, 0.18); color: #c7aff7; }
+  .b-blocker { background: rgba(224, 93, 101, 0.22); color: #ff8e95; }
+
+  .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span id="status-dot" class="dot"></span>
+    <span>Teamwork Mission Control</span>
+  </div>
+  <div class="meta-strip">
+    <span class="pill">device: <strong id="top-device">—</strong></span>
+    <span id="top-poll-pill" class="pill">poll: <strong id="top-poll">—</strong></span>
+    <span id="top-undeliv-pill" class="pill">undelivered: <strong id="top-undeliv">0</strong></span>
+    <span class="pill">updated: <strong id="top-updated">—</strong></span>
+  </div>
+  <div class="controls">
+    <button id="btn-audio" type="button">Enable Audio / Test Alarm</button>
+    <button id="btn-mute" type="button">Mute: Off</button>
+  </div>
+</header>
+
+<div id="router-err-bar" class="router-err-bar"></div>
+
+<section id="alert-banner" class="alert-banner" role="alert">
+  <div class="alert-main">
+    <div class="alert-title">RED ALERT — HUMAN ACTION REQUIRED</div>
+    <div id="alert-what" class="alert-what"></div>
+    <div id="alert-sub" class="alert-sub"></div>
+  </div>
+  <div class="alert-actions">
+    <div class="alert-ack-hint">Run <code>scripts/agentctl.sh ack</code> in your terminal</div>
+    <button id="btn-silence" class="danger-btn" type="button">Silence Alarm</button>
+  </div>
+</section>
+
+<main class="grid">
+  <section class="card wide">
+    <div class="card-head">
+      <span class="card-title">Active Agents</span>
+      <span id="agents-meta" class="card-meta">0 registered</span>
+    </div>
+    <div class="card-body" id="agents-body"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <span class="card-title">Event Feed</span>
+      <span id="events-meta" class="card-meta">0 events</span>
+    </div>
+    <div class="card-body" id="events-body"></div>
+  </section>
+
+  <div style="display:flex; flex-direction:column; gap:14px;">
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Tool Quotas</span>
+        <span id="usage-meta" class="card-meta">—</span>
+      </div>
+      <div class="card-body" id="usage-body"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var POLL_MS = 5000;
+  var ALARM_REPEAT_MS = 25000;
+  var STALE_SEC = 90;
+
+  var audioCtx = null;
+  var audioUnlocked = false;
+  var muted = false;
+  var silencedIds = {};
+  var activeAlertKey = null;
+  var lastAlarmAt = 0;
+
+  try {
+    muted = localStorage.getItem("teamwork_muted") === "1";
+    var savedSilenced = JSON.parse(localStorage.getItem("teamwork_silenced") || "[]");
+    if (Array.isArray(savedSilenced)) {
+      savedSilenced.forEach(function (k) { silencedIds[String(k)] = true; });
+    }
+  } catch (_) {}
+
+  function savePrefs() {
+    try {
+      localStorage.setItem("teamwork_muted", muted ? "1" : "0");
+      localStorage.setItem("teamwork_silenced", JSON.stringify(Object.keys(silencedIds).slice(-50)));
+    } catch (_) {}
+  }
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function clear(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function safeUrl(raw) {
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    try {
+      var u = new URL(raw.trim());
+      if (u.protocol === "http:" || u.protocol === "https:") return u.href;
+    } catch (_) {}
+    return null;
+  }
+
+  function makeLink(raw, label) {
+    var href = safeUrl(raw);
+    if (!href) return el("span", "muted", label || raw || "");
+    var a = document.createElement("a");
+    a.href = href;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = label || href;
+    return a;
+  }
+
+  function parseIsoMs(iso) {
+    if (typeof iso !== "string" || !iso) return NaN;
+    var ms = Date.parse(iso);
+    return isNaN(ms) ? NaN : ms;
+  }
+
+  function formatAge(sec) {
+    if (!isFinite(sec) || sec < 0) return "0s";
+    var s = Math.floor(sec);
+    if (s < 60) return s + "s";
+    var m = Math.floor(s / 60);
+    var r = s % 60;
+    if (m < 60) return m + "m" + (r ? " " + r + "s" : "");
+    var h = Math.floor(m / 60);
+    return h + "h " + (m % 60) + "m";
+  }
+
+  function formatTimeShort(iso) {
+    var ms = parseIsoMs(iso);
+    if (isNaN(ms)) return iso || "—";
+    try {
+      return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    } catch (_) {
+      return iso;
+    }
+  }
+
+  /* Web Audio API double-tone chime: 520 Hz -> 680 Hz, ~180 ms each, gain 0.15 */
+  function ensureAudio() {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!audioCtx) audioCtx = new AC();
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume().catch(function () {});
+    }
+    return audioCtx;
+  }
+
+  function unlockAudio() {
+    audioUnlocked = true;
+    var ctx = ensureAudio();
+    if (ctx && ctx.state === "running") {
+      document.getElementById("btn-audio").textContent = "Test Alarm (Audio Ready)";
+    }
+  }
+
+  window.addEventListener("pointerdown", unlockAudio, { once: true, passive: true });
+  window.addEventListener("keydown", unlockAudio, { once: true, passive: true });
+
+  function playChime(force) {
+    if (muted && !force) return false;
+    if (!force && !audioUnlocked) return false;
+    var ctx = ensureAudio();
+    if (!ctx || ctx.state !== "running") return false;
+    try {
+      var t0 = ctx.currentTime + 0.02;
+      [
+        { freq: 520, start: t0, dur: 0.18 },
+        { freq: 680, start: t0 + 0.25, dur: 0.18 }
+      ].forEach(function (tone) {
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(tone.freq, tone.start);
+        gain.gain.setValueAtTime(0.0001, tone.start);
+        gain.gain.linearRampToValueAtTime(0.15, tone.start + 0.015);
+        gain.gain.setValueAtTime(0.15, tone.start + tone.dur - 0.025);
+        gain.gain.linearRampToValueAtTime(0.0001, tone.start + tone.dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.onended = function () {
+          try { osc.disconnect(); gain.disconnect(); } catch (_) {}
+        };
+        osc.start(tone.start);
+        osc.stop(tone.start + tone.dur + 0.01);
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function updateAudioButtons() {
+    var muteBtn = document.getElementById("btn-mute");
+    muteBtn.textContent = muted ? "Mute: On" : "Mute: Off";
+    muteBtn.classList.toggle("active", muted);
+  }
+
+  document.getElementById("btn-audio").addEventListener("click", function () {
+    audioUnlocked = true;
+    var ctx = ensureAudio();
+    if (ctx && ctx.state === "suspended") {
+      ctx.resume().then(function () {
+        document.getElementById("btn-audio").textContent = "Test Alarm (Audio Ready)";
+        playChime(true);
+      }).catch(function () {});
+    } else {
+      if (ctx) document.getElementById("btn-audio").textContent = "Test Alarm (Audio Ready)";
+      playChime(true);
+    }
+  });
+
+  document.getElementById("btn-mute").addEventListener("click", function () {
+    muted = !muted;
+    savePrefs();
+    updateAudioButtons();
+  });
+
+  document.getElementById("btn-silence").addEventListener("click", function () {
+    if (activeAlertKey) {
+      silencedIds[activeAlertKey] = true;
+      savePrefs();
+      var btn = document.getElementById("btn-silence");
+      btn.textContent = "Alarm Silenced";
+      btn.disabled = true;
+    }
+  });
+
+  updateAudioButtons();
+
+  function renderTopBar(data, fetchErr) {
+    var nowMs = Date.now();
+    var router = (data && typeof data.router === "object" && data.router) ? data.router : {};
+    var undeliv = Array.isArray(router.undelivered) ? router.undelivered : [];
+    var pollMs = parseIsoMs(router.last_poll);
+    var pollAgeSec = isNaN(pollMs) ? NaN : (nowMs - pollMs) / 1000;
+    var stale = !isNaN(pollAgeSec) && pollAgeSec > STALE_SEC;
+    var hasErr = Boolean(fetchErr || router.error);
+
+    document.getElementById("top-device").textContent = router.device || "—";
+    document.getElementById("top-poll").textContent = isNaN(pollAgeSec) ? "no poll" : formatAge(pollAgeSec) + " ago";
+    document.getElementById("top-undeliv").textContent = String(undeliv.length);
+    document.getElementById("top-updated").textContent = data && data.updated_at ? formatTimeShort(data.updated_at) : "—";
+
+    var dot = document.getElementById("status-dot");
+    var pollPill = document.getElementById("top-poll-pill");
+    var undelivPill = document.getElementById("top-undeliv-pill");
+
+    dot.className = "dot " + (hasErr ? "err" : (stale || isNaN(pollAgeSec) ? "warn" : "ok"));
+    pollPill.className = "pill " + (hasErr ? "err" : (stale ? "warn" : (isNaN(pollAgeSec) ? "" : "ok")));
+    undelivPill.className = "pill" + (undeliv.length > 0 ? " warn" : "");
+
+    var errBar = document.getElementById("router-err-bar");
+    var errText = fetchErr ? ("status.json fetch error: " + fetchErr) : (router.error ? ("router error: " + router.error) : "");
+    errBar.textContent = errText;
+    errBar.classList.toggle("show", Boolean(errText));
+  }
+
+  function renderRedAlert(data) {
+    var banner = document.getElementById("alert-banner");
+    var alert = (data && typeof data.RED_ALERT === "object") ? data.RED_ALERT : null;
+    if (!alert || alert.acknowledged !== false) {
+      banner.classList.remove("show");
+      activeAlertKey = null;
+      return;
+    }
+
+    var key = String(alert.id || ((alert.what || "") + "|" + (alert.url || "")));
+    var isNewAlert = key !== activeAlertKey;
+    activeAlertKey = key;
+
+    document.getElementById("alert-what").textContent = alert.what || "(no description)";
+    var sub = document.getElementById("alert-sub");
+    clear(sub);
+    var who = (alert.from || "unknown") + (alert.device ? "@" + alert.device : "");
+    sub.appendChild(el("span", "", "from " + who));
+    if (alert.artifact) sub.appendChild(el("span", "", "artifact: " + alert.artifact));
+    if (alert.url) sub.appendChild(makeLink(alert.url, alert.url));
+
+    var btn = document.getElementById("btn-silence");
+    var isSilenced = Boolean(silencedIds[key]);
+    btn.textContent = isSilenced ? "Alarm Silenced" : "Silence Alarm";
+    btn.disabled = isSilenced;
+
+    banner.classList.add("show");
+
+    if (!isSilenced && !muted) {
+      var now = Date.now();
+      if (isNewAlert || now - lastAlarmAt >= ALARM_REPEAT_MS) {
+        if (playChime(false)) {
+          lastAlarmAt = now;
+        }
+      }
+    }
+  }
+
+  function renderAgents(data) {
+    var body = document.getElementById("agents-body");
+    var meta = document.getElementById("agents-meta");
+    var agents = (data && Array.isArray(data.agents)) ? data.agents : [];
+    meta.textContent = agents.length + " registered";
+    clear(body);
+
+    if (!agents.length) {
+      body.appendChild(el("div", "empty", "No active agents registered."));
+      return;
+    }
+
+    var nowSec = Date.now() / 1000;
+    var table = document.createElement("table");
+    var thead = document.createElement("thead");
+    var hr = document.createElement("tr");
+    ["Alias", "Role", "Tool / Model", "Parent", "Branch", "Elapsed", "Live Progress"].forEach(function (h) {
+      hr.appendChild(el("th", "", h));
+    });
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    var tbody = document.createElement("tbody");
+    agents.forEach(function (a) {
+      if (!a || typeof a !== "object") return;
+      var tr = document.createElement("tr");
+
+      var tdAlias = el("td", "mono");
+      tdAlias.appendChild(el("strong", "", a.alias || "?"));
+      if (a.external) tdAlias.appendChild(el("span", "tag", "external"));
+      tr.appendChild(tdAlias);
+
+      tr.appendChild(el("td", "", a.role || "—"));
+
+      var tm = (a.tool || "—") + (a.model ? ":" + a.model : "");
+      tr.appendChild(el("td", "mono", tm));
+
+      tr.appendChild(el("td", "mono muted", a.parent || "—"));
+      tr.appendChild(el("td", "mono muted", a.branch || "—"));
+
+      var elapsed = typeof a.created === "number" ? formatAge(nowSec - a.created) : "—";
+      tr.appendChild(el("td", "mono", elapsed));
+
+      var tdProg = el("td", "progress-cell");
+      if (a.progress) {
+        var pMs = parseIsoMs(a.progress_at);
+        if (!isNaN(pMs)) {
+          tdProg.appendChild(el("span", "progress-age", formatAge((Date.now() - pMs) / 1000) + " ago"));
+        }
+        tdProg.appendChild(el("span", "mono", a.progress));
+      } else {
+        tdProg.appendChild(el("span", "muted", "idle"));
+      }
+      tr.appendChild(tdProg);
+
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    body.appendChild(table);
+  }
+
+  function renderUsage(data) {
+    var body = document.getElementById("usage-body");
+    var usage = (data && typeof data.usage === "object" && data.usage) ? data.usage : null;
+    var tools = (usage && Array.isArray(usage.tools)) ? usage.tools : [];
+    clear(body);
+    updateUsageMeta(data);
+
+    if (!tools.length) {
+      body.appendChild(el("div", "empty", "No tool quota data collected yet."));
+      return;
+    }
+
+    var list = el("div", "quota-list");
+    tools.forEach(function (t) {
+      if (!t || typeof t !== "object") return;
+      if (t.error) {
+        list.appendChild(el("div", "quota-err", (t.tool || "tool") + " — unavailable: " + t.error));
+        return;
+      }
+      var pct = Number(t.used_percent);
+      var clamped = isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
+      var cls = (t.low || clamped >= 90) ? "low" : (clamped >= 75 ? "mid" : "ok");
+
+      var row = el("div", "quota-row");
+      var top = el("div", "quota-top");
+      var left = el("div");
+      left.appendChild(el("span", "quota-name", t.tool || "tool"));
+      if (t.window) left.appendChild(el("span", "quota-win", t.window));
+      top.appendChild(left);
+      top.appendChild(el("span", "quota-pct " + cls, (isFinite(pct) ? pct : "?") + "%"));
+      row.appendChild(top);
+
+      var track = el("div", "bar-track");
+      var fill = el("div", "bar-fill " + cls);
+      fill.style.width = clamped + "%";
+      track.appendChild(fill);
+      row.appendChild(track);
+
+      if (t.resets) {
+        row.appendChild(el("div", "quota-sub", "resets: " + t.resets));
+      }
+      list.appendChild(row);
+    });
+    body.appendChild(list);
+  }
+
+  function renderEvents(data) {
+    var body = document.getElementById("events-body");
+    var meta = document.getElementById("events-meta");
+    var events = (data && Array.isArray(data.events)) ? data.events : [];
+    var router = (data && typeof data.router === "object" && data.router) ? data.router : {};
+    var undeliv = Array.isArray(router.undelivered) ? router.undelivered : [];
+    meta.textContent = events.length + " events";
+    clear(body);
+
+    if (undeliv.length) {
+      var ubox = el("div", "undelivered-box");
+      ubox.appendChild(el("div", "undelivered-head", "Undelivered (" + undeliv.length + ") — waiting for recipient"));
+      undeliv.forEach(function (m) {
+        if (!m || typeof m !== "object") return;
+        var item = el("div", "ev");
+        var head = el("div", "ev-head");
+        head.appendChild(el("span", "badge b-decision", "waiting"));
+        head.appendChild(el("span", "mono", "#" + (m.issue || "?") + " -> " + (m.to || "?")));
+        if (m.url) head.appendChild(makeLink(m.url, "open"));
+        item.appendChild(head);
+        item.appendChild(el("div", "ev-what", m.what || ""));
+        ubox.appendChild(item);
+      });
+      body.appendChild(ubox);
+    }
+
+    if (!events.length) {
+      body.appendChild(el("div", "empty", "No GitHub bus events recorded yet."));
+      return;
+    }
+
+    var feed = el("div", "feed");
+    var validBadges = { fyi: 1, request: 1, answer: 1, decision: 1, handoff: 1, blocker: 1 };
+    for (var i = events.length - 1; i >= 0; i--) {
+      var e = events[i];
+      if (!e || typeof e !== "object") continue;
+      var kind = String(e.type || "fyi").toLowerCase();
+      var badgeCls = validBadges[kind] ? ("badge b-" + kind) : "badge b-fyi";
+
+      var card = el("div", "ev");
+      var head = el("div", "ev-head");
+      head.appendChild(el("span", badgeCls, kind));
+      var route = (e.from || "?") + (e.device ? "@" + e.device : "") + " -> " + (e.to || "?");
+      head.appendChild(el("span", "mono", route));
+      if (e.issue) head.appendChild(el("span", "mono muted", "#" + e.issue));
+      head.appendChild(el("span", "ev-time", formatTimeShort(e.at)));
+      card.appendChild(head);
+
+      card.appendChild(el("div", "ev-what", e.what || ""));
+
+      var foot = el("div", "ev-foot");
+      if (e.artifact) foot.appendChild(el("span", "", "artifact: " + e.artifact));
+      if (Array.isArray(e.delivered_to) && e.delivered_to.length) {
+        foot.appendChild(el("span", "", "delivered: " + e.delivered_to.join(", ")));
+      }
+      if (e.url) foot.appendChild(makeLink(e.url, "GitHub"));
+      if (foot.childNodes.length) card.appendChild(foot);
+
+      feed.appendChild(card);
+    }
+    body.appendChild(feed);
+  }
+
+  var pollInFlight = false;
+  var lastRaw = null;
+  var lastData = null;
+  var lastUsageKey = null;
+  var lastEventsKey = null;
+
+  function updateUsageMeta(data) {
+    var meta = document.getElementById("usage-meta");
+    var usage = (data && typeof data.usage === "object" && data.usage) ? data.usage : null;
+    if (usage && usage.at) {
+      var uMs = parseIsoMs(usage.at);
+      meta.textContent = isNaN(uMs) ? usage.at : "checked " + formatAge((Date.now() - uMs) / 1000) + " ago";
+    } else {
+      meta.textContent = "no sample yet";
+    }
+  }
+
+  function poll() {
+    if (pollInFlight) return;
+    pollInFlight = true;
+    fetch("./status.json", { cache: "no-store" })
+      .then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.text();
+      })
+      .then(function (raw) {
+        var changed = raw !== lastRaw;
+        if (changed) {
+          lastData = JSON.parse(raw);
+          lastRaw = raw;
+        }
+        var data = lastData;
+        renderTopBar(data, null);
+        renderRedAlert(data);
+        renderAgents(data);
+        if (changed) {
+          var usageKey = JSON.stringify(data && data.usage ? data.usage : null);
+          if (usageKey !== lastUsageKey) {
+            renderUsage(data);
+            lastUsageKey = usageKey;
+          } else {
+            updateUsageMeta(data);
+          }
+          var evKey = JSON.stringify({
+            e: data && data.events ? data.events : [],
+            u: data && data.router && data.router.undelivered ? data.router.undelivered : []
+          });
+          if (evKey !== lastEventsKey) {
+            renderEvents(data);
+            lastEventsKey = evKey;
+          }
+        } else {
+          updateUsageMeta(data);
+        }
+      })
+      .catch(function (err) {
+        renderTopBar(null, err && err.message ? err.message : "unavailable");
+      })
+      .then(function () {
+        pollInFlight = false;
+      });
+  }
+
+  poll();
+  setInterval(poll, POLL_MS);
+})();
+</script>
+</body>
+</html>
