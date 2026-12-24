@@ -63,3 +63,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Inspiración del pack de frontend
+
+Algunas reglas y recetas se inspiran en estos trabajos. Sus licencias están sin comprobar: revísalas antes de publicar.
+
+pbakaus/impeccable, heydamir/unslop, emilkowalski/skills, Leonxlnx/taste-skill, VoltAgent/awesome-design-md,
+transitions.dev, design.mhanii.com, Evil Charts, BoardUI, affectUI, Kobra, img2threejs y HorizonX.
+
+Las fuentes del panel, Schibsted Grotesk y JetBrains Mono, incluyen su licencia en `dashboard/fonts`.
