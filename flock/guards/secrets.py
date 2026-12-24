@@ -53,6 +53,15 @@ def added_lines(diff: str):
             number += 1
 
 
+# UTF-8 text read as Windows-1252 and saved again. Windows PowerShell 5.1 does it by default.
+_MOJIBAKE = re.compile("\u00c3[\u0080-\u00bf]|\u00c2[\u00a0-\u00bf]|\u00e2[\u20ac\u201a\u0080-\u00bf]|\u00ef\u00bf\u00bd|\ufffd")
+
+
+def broken_text(diff: str) -> list[tuple[str, int]]:
+    """(file, line) of added lines with damaged accents."""
+    return [(name, number) for name, number, text in added_lines(diff) if _MOJIBAKE.search(text)]
+
+
 def scan_diff(diff: str) -> list[dict]:
     """Findings never include the matched text, so a secret does not travel into logs or prompts."""
     out = []

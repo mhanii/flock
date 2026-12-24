@@ -65,6 +65,18 @@ class Checks(TeamTest):
         self.assertEqual(turns[1]["effort"], "high")
         self.assertEqual(turns[0]["account"], turns[1]["account"])
 
+    def test_one_commit_per_task(self):
+        self.session.config["critic"]["mode"] = "task"
+        self.agents(
+            {"match": "You review a change", "times": 1, "reply": self.REVISE},
+            {"match": "Task: a \\(continued", "write": {"a.py": "y = 1\n"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.py": "x = 1\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(git.out(self.repo, "rev-list", "--count", "--no-merges", f"main..{self.store.last_run()['branch']}"), "1")
+        self.assertEqual(self.on_branch("a.py"), "y = 1\n")
+
     def test_same_error_three_times_stops_and_a_hint_resumes(self):
         self.agents(
             {"match": "from human: prueba otra cosa", "write": {"a.py": "ok = 1\n"}, "reply": reply()},
@@ -124,18 +136,39 @@ class Checks(TeamTest):
         self.assertIn("a.cfg", git.out(self.repo, "ls-tree", "--name-only", self.store.last_run()["branch"]))
         self.assertNotIn("b.cfg", git.out(self.repo, "ls-tree", "--name-only", self.store.last_run()["branch"]))
 
-    def test_final_review_creates_a_fix_task(self):
+    BODY = "".join(f"x{n} = {n}\n" for n in range(30))
+    REVISE = {"verdict": "REVISE", "summary": "falta y", "issues": [
+        {"severity": "P1", "file": "a.py", "line": 1, "rule": "bug", "message": "no define y", "fix_hint": None}]}
+
+    def test_final_review_goes_back_to_the_author_in_the_same_session(self):
         self.session.config["critic"]["mode"] = "final"
-        body = "\n".join(f"x{n} = {n}" for n in range(30)) + "\n"
         self.agents(
-            {"match": "You review a change", "reply": {"verdict": "REVISE", "summary": "falta y", "issues": [
-                {"severity": "P1", "file": "a.py", "line": 1, "rule": "bug", "message": "no define y", "fix_hint": None}]}},
-            {"match": "Task: revision.*no define y", "write": {"a.py": body + "y = 1\n"}, "reply": reply()},
-            {"match": "Task: a", "write": {"a.py": body}, "reply": reply()})
-        self.session.start("x", plan=plan(task("a")))
+            {"match": "You review a change", "reply": self.REVISE},
+            {"match": "Task: a \\(continued.*no define y", "write": {"a.py": self.BODY + "y = 1\n"}, "reply": reply()},
+            {"match": "Task: ([ab])", "times": 1, "write": {"a.py": self.BODY}, "reply": reply()},
+            {"match": "Task: b", "write": {"b.py": "1\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", scope=["a.py"]), task("b", scope=["b.py"], after=["a"])))
         self.start_engine()
         self.question("merge")
         self.assertIn("y = 1", self.on_branch("a.py"))
+        self.assertEqual(len(self.store.tasks(self.store.last_run()["id"])), 2)
+
+    def test_an_author_may_reject_a_finding_without_another_turn(self):
+        self.session.config["critic"]["mode"] = "final"
+        self.agents(
+            {"match": "You review a change", "reply": self.REVISE},
+            {"match": "Task: a \\(continued", "reply": reply(summary="y no hace falta")},
+            {"match": "Task: a", "write": {"a.py": self.BODY}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.assertIn("y no hace falta", self.question("merge")["text"])
+        self.assertEqual(len(self.store.all("SELECT * FROM turns WHERE kind='worker'")), 2)
+
+    def test_planner_questions_are_asked_even_in_l2(self):
+        self.agents({"match": "Goal:", "reply": {**plan(task("a")), "questions": ["¿Con o sin IVA?"]}})
+        self.session.start("algo", level="L2")
+        self.start_engine()
+        self.assertIn("IVA", self.question("plan")["text"])
 
 
 class Mail(TeamTest):
@@ -188,7 +221,7 @@ class Mail(TeamTest):
 
     def test_comments_on_the_result_become_work(self):
         self.agents(
-            {"match": "Task: ajustes.*en mayusculas", "write": {"a.txt": "HOLA"}, "reply": reply()},
+            {"match": "Task: a \\(continued.*en mayusculas", "write": {"a.txt": "HOLA"}, "reply": reply()},
             {"match": "Task: a", "write": {"a.txt": "hola"}, "reply": reply()})
         self.session.start("x", plan=plan(task("a")))
         eng = self.start_engine()

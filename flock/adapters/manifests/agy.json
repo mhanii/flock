@@ -6,7 +6,6 @@
   "experimental": false,
   "argv": [
     "--no-server",
-    "--disable-slash-commands",
     "--output-format",
     "stream-json",
     "{permissions}",
@@ -43,6 +42,7 @@
       "plan"
     ],
     "sandbox": [
+      "--disable-slash-commands",
       "--settings",
       "{\"trustedWorkspaces\":[{workspace_json}],\"toolPermission\":\"always-proceed\",\"enableTerminalSandbox\":true}",
       "--mode",
@@ -50,12 +50,14 @@
       "--sandbox"
     ],
     "auto": [
+      "--disable-slash-commands",
       "--settings",
       "{\"trustedWorkspaces\":[{workspace_json}]}",
       "--mode",
       "auto"
     ],
     "bypass": [
+      "--disable-slash-commands",
       "--dangerously-skip-permissions"
     ]
   },

@@ -10,7 +10,7 @@ Score each criterion from 1 to 5:
 2. **anti_slop**: faithful to the palette, type and direction of `DESIGN.md`. Penalize purple or cyan gradients, gradient text, nested cards, a pill above every heading, rows of identical icon cards, emojis as icons, raw JSON, and layouts that could belong to any product.
 3. **rhythm**: spacing, density and motion follow the `Dials:` line; edges align; heading and body sizes differ clearly; on mobile nothing is clipped, overlapped or cramped.
 4. **legibility**: text is easy to read over its background, lines are not too long, labels are not tiny, the fonts of `DESIGN.md` are really loaded.
-5. **credibility**: data, names and copy are specific and believable, in the user's language, with no filler or invented claims.
+5. **credibility**: data, names and copy look specific and believable, in the user's language, with no filler. Do not check facts.
 
 ## Verdict
 - `PASS` when every score is 4 or 5, or when what is left is a matter of taste. `issues` must be `[]`.

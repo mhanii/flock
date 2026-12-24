@@ -21,7 +21,7 @@ from flock.budget.routing import Choice, Route, Router
 from flock.common import gate, git, io, paths, proc
 from flock.control import mail, plan as plans, worktrees
 from flock.control.store import CLOSED, Store
-from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review
+from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
 
 TICK = 0.25
 MAX_REVIEWS = 2       # Per task and reviewer. A third opinion costs more than it finds.
@@ -199,20 +199,30 @@ class Engine:
             except (git.GitError, ValueError) as exc:
                 self._ask_merge(run, f"No se pudo fusionar: {exc}")
             return
-        self.add_followup(run, answer)
+        self._fix(run, "ajustes", io.clip(answer, 60), answer, sender="human")
 
-    def add_followup(self, run: dict, notes: str) -> str:
-        """Turn the person's comments on the result into one more task."""
-        used = {t["key"] for t in self.store.tasks(run["id"])}
-        key = next(k for k in (f"ajustes-{n}" if n > 1 else "ajustes" for n in range(1, 100)) if k not in used)
-        done = [t for t in self.store.tasks(run["id"]) if t["status"] == "done"]
-        task_id = self.store.add_task(run["id"], {
-            "key": key, "title": io.clip(notes, 60), "what": notes, "acceptance": [], "scope": [], "depends_on": [],
-            "verify": _dedupe(c for t in done for c in t["verify"]), "role": None,
-            "packs": sorted({p for t in done for p in t["packs"]}),
-            "preview": next((t["preview"] for t in reversed(done) if t["preview"]), None)})
+    def _owner(self, run: dict, files: list[str]) -> dict | None:
+        """The one finished task that all these files belong to. Its session already knows the code, so
+        reopening it costs far less than explaining everything to a new agent."""
+        done = [t for t in self.store.tasks(run["id"]) if t["status"] == "done" and t["session_id"]]
+        if len(done) > 1:
+            done = [t for t in done if files and t["scope"] and all(scope.allowed(f, t["scope"]) for f in files)]
+        return done[0] if len(done) == 1 else None
+
+    def _fix(self, run: dict, key: str, title: str, what: str, *, sender: str, files: list[str] = ()) -> None:
+        """Send corrections on the finished work to its author, or to one new task if it has several."""
+        if owner := self._owner(run, list(files)):
+            mail.send(self.store, run_id=run["id"], sender=sender, to=owner["key"], type="feedback", text=what, task_id=owner["id"])
+        else:
+            tasks = self.store.tasks(run["id"])
+            used, done = {t["key"] for t in tasks}, [t for t in tasks if t["status"] == "done"]
+            key = next(k for k in (f"{key}-{n}" if n > 1 else key for n in range(1, 100)) if k not in used)
+            task_id = self.store.add_task(run["id"], {
+                "key": key, "title": title, "what": what, "verify": _dedupe(c for t in done for c in t["verify"]),
+                "packs": sorted({p for t in done for p in t["packs"]}),
+                "preview": next((t["preview"] for t in reversed(done) if t["preview"]), None)})
+            self.store.meta(f"optional:{task_id}", "1")
         self.store.update("runs", run["id"], status="running")
-        return task_id
 
     def _answer_budget(self, run: dict, answer: str) -> None:
         if intent(answer) != "yes":
@@ -467,7 +477,8 @@ class Engine:
             for spec in plan["tasks"]:
                 self.store.add_task(run["id"], spec)
             self.store.meta(f"plan:{run['id']}", text)
-            ask = self.store.run(run["id"])["level"] in ("L0", "L1")
+            level = self.store.run(run["id"])["level"]
+            ask = level in ("L0", "L1") or level == "L2" and bool(plan["questions"])
             self.store.update("runs", run["id"], status="awaiting_plan" if ask else "running", title=io.clip(plan["summary"], 120))
         self.store.event("plan", f"Plan listo: {len(plan['tasks'])} tarea(s). " + ", ".join(t["key"] for t in plan["tasks"]), run["id"])
         if ask:
@@ -670,9 +681,9 @@ class Engine:
             self._gate_failed(task, gate.result("merge", "FAIL", "Quedan conflictos sin resolver", issues=[
                 gate.issue("merge.markers", "The file still has conflict markers", file=f) for f in left]))
             return
-        integrated = self.store.meta(f"merged:{task_id}") == "1"
         if not git.changed_files(tree, base):
-            if integrated or task["attempt"]:
+            may_be_empty = "1" in (self.store.meta(f"merged:{task_id}"), self.store.meta(f"optional:{task_id}"))
+            if may_be_empty or task["attempt"]:
                 self._done(task)  # It only had to answer, or it insists that nothing is missing.
             else:
                 self._gate_failed(task, gate.result("changes", "FAIL", "You reported done but no file changed. If nothing is "
@@ -700,10 +711,11 @@ class Engine:
             self._set(task, status="approved")
 
     def _commit(self, task: dict, tree: Path) -> None:
-        """One clean commit per task, even if the agent committed on its own."""
-        head = git.head(tree)
-        if head != task["head_sha"] and not git.out(tree, "rev-list", "--merges", f"{task['head_sha']}..{head}"):
-            git.run(tree, "reset", "--soft", task["head_sha"])
+        """One clean commit per task, whatever the number of attempts and even if the agent committed on its own."""
+        base, merging = task["base_sha"], git.ok(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+        if not merging and git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD") \
+                and not git.out(tree, "rev-list", "--merges", f"{base}..HEAD"):
+            git.run(tree, "reset", "--soft", base)
         git.commit_all(tree, f"{task['title']}\n\nFlock-Task: {task['key']}")
         self.store.update("tasks", task["id"], head_sha=git.head(tree))
 
@@ -723,7 +735,7 @@ class Engine:
             if self._times(task, spec["id"]) >= MAX_REVIEWS:
                 continue
             design = next((tree / f for f in pack.protected if (tree / f).is_file()), None)
-            prompt = review.visual_prompt((pack.path / spec["rubric"]).read_text(encoding="utf-8"), task["what"],
+            prompt = review.visual_prompt((pack.path / spec["rubric"]).read_text(encoding="utf-8"), run["goal"],
                                           design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""))
             yield self._review(run, task, spec["id"], prompt, tree, [], images)
         if mode == "task" and self._times(task, "critic") < MAX_REVIEWS:
@@ -852,18 +864,18 @@ class Engine:
             self.store.update("runs", run_id, reviewed=1)
             if sum(_changed_lines(tree, run["base_sha"])) >= SMALL_DIFF:
                 self.store.event("review", "Revisión final del conjunto", run_id)
-                prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]])
+                prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]],
+                                                   notes=[t["summary"] for t in done])
                 res = self._review(run, None, "critic", prompt, tree, names, [])
                 self.store.insert("gates", ts=time.time(), run_id=run_id, task_id=None, gate="critic", verdict=res["verdict"], result=res)
                 self.store.event("gate", f"revisión final: {res['verdict']} · {res['summary']}", run_id)
                 if self.store.run(run_id)["status"] != "running":
                     return
                 if res["verdict"] == "FAIL":
-                    self.store.add_task(run_id, {
-                        "key": "revision", "title": "Corregir lo que encontró la revisión final",
-                        "what": "Fix these review findings. If one is wrong, leave the code as it is and say why in summary.\n"
-                                + gate.render(res), "verify": _dedupe(c for t in done for c in t["verify"]),
-                        "packs": sorted({p for t in done for p in t["packs"]})})
+                    self._fix(run, "revision", "Corregir lo que encontró la revisión final", sender="reviewer",
+                              files=[i["file"] for i in res["issues"] if i["file"]],
+                              what="An independent review of the finished work found this. Fix what is right. If a finding is wrong, "
+                                   "leave the code as it is and say why in summary.\n" + gate.render(res))
                     return
                 verdict = f"\nRevisión independiente: {res['summary']}"
         missing = [t for t in tasks if t["status"] != "done"]
@@ -921,7 +933,7 @@ def merge_run(store: Store, root: Path, run: dict) -> str:
     touched = set(git.out(root, "diff", "--name-only", f"{run['base_sha']}...{run['branch']}").splitlines())
     if clash := sorted(dirty & touched):
         raise ValueError(f"Tienes cambios sin guardar en archivos que se van a fusionar: {', '.join(clash[:5])}")
-    files = worktrees.merge(root, run["branch"], f"{run['title'] or 'Flock'}\n\nFlock-Run: {run['id']}")
+    files = worktrees.merge(root, run["branch"], f"{io.clip(run['title'] or 'Flock', 72)}\n\nFlock-Run: {run['id']}")
     if files:
         raise ValueError(f"Conflicto con cambios nuevos en {run['base_branch']}: {', '.join(files[:5])}. No se ha cambiado nada")
     sha = git.head(root)

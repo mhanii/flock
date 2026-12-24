@@ -14,6 +14,8 @@ con código antes de enseñártelo.
 - **Interfaces con identidad.** Un pack opcional elige una dirección visual para cada proyecto y rechaza el aspecto de
   plantilla.
 
+![Panel de Flock: una pregunta pendiente, los carriles de cuatro agentes y la cuota de cada cuenta](docs/panel.png)
+
 ## Instalar
 
 Necesitas Git, Python 3.11 o posterior y al menos una de las CLIs con la sesión iniciada.
@@ -117,7 +119,7 @@ tipografía y el ritmo del proyecto. Es tuyo: edítalo, o escribe uno antes de e
 
 De lo más barato a lo más caro, y para al primer fallo:
 
-1. Credenciales, datos personales, archivos enormes, `docs/CONTRACT.md` y archivos fuera del alcance de la tarea.
+1. Credenciales, datos personales, acentos rotos, archivos enormes, `docs/CONTRACT.md` y archivos fuera del alcance de la tarea.
 2. Los comandos de verificación, con la salida resumida antes de que la lea un modelo.
 3. Los packs activos.
 4. La integración con el trabajo terminado de los demás.

@@ -73,6 +73,14 @@ class Guards(unittest.TestCase):
         self.assertEqual(secrets.scan_diff(diff), [{"severity": "P0", "label": "token de GitHub", "file": "x.py", "line": 6}])
 
 
+    def test_broken_accents(self):
+        good = "+++ b/a.py\n@@ -0,0 +1,2 @@\n+número, ¿qué?, São Paulo, 25 °C\n+AÇÃO «sí» 10 €\n"
+        self.assertEqual(secrets.broken_text(good), [])
+        for word in ("número", "año", "¿qué?", "«sí»", "10 €"):
+            bad = f"+++ b/a.py\n@@ -0,0 +1 @@\n+{word.encode('utf-8').decode('cp1252', 'replace')}\n"
+            self.assertEqual(secrets.broken_text(bad), [("a.py", 1)], word)
+
+
 class Logs(unittest.TestCase):
     def test_keeps_failures_within_budget(self):
         raw = "\n".join([f"line {n}" for n in range(2000)] + ["E   AssertionError: boom"] + [f"tail {n}" for n in range(300)])
@@ -173,6 +181,11 @@ class Adapters(unittest.TestCase):
                     slots = [a for a in argv if a.startswith("{") and a.endswith("}") and a != "{}" and '"' not in a]
                     self.assertEqual(slots, [], (tool, permission))
                     self.assertEqual("s1" in argv, bool(session) and manifest["capabilities"]["resume"], tool)
+
+    def test_agy_read_only_is_really_read_only(self):
+        # Seen with agy 1.6.4: --disable-slash-commands silently turns plan mode off.
+        manifest = registry.get("agy")
+        self.assertNotIn("--disable-slash-commands", manifest["argv"] + manifest["permission_modes"]["read_only"])
 
     def test_errors(self):
         self.assertEqual(invoke._classify("Error: You've hit your usage limit, try again in 3h 5m"), "quota")

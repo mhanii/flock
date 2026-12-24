@@ -13,9 +13,14 @@ MAX_FILE_BYTES = 5_000_000
 
 
 def guard(worktree: Path, base: str, task: dict, changed: list[str]) -> dict:
-    """Credentials, the shared contract, oversized files and scope. Takes well under a second."""
+    """Credentials, damaged accents, the shared contract, oversized files and scope. Takes well under a second."""
     start, issues, verdict = time.monotonic(), [], "PASS"
-    for hit in secrets.scan_diff(git.snapshot_diff(worktree, base, context=0)):
+    diff = git.snapshot_diff(worktree, base, context=0)
+    for name, line in secrets.broken_text(diff)[:5]:
+        verdict = "FAIL"
+        issues.append(gate.issue("guard.encoding", "Accents were saved with the wrong encoding", file=name, line=line, fix_hint=(
+            "Rewrite the damaged text as UTF-8. In PowerShell pass -Encoding utf8 when reading and writing.")))
+    for hit in secrets.scan_diff(diff):
         if hit["severity"] == "P0":
             verdict = "ABORT"
         issues.append(gate.issue("guard.secret", f"posible {hit['label']}", severity=hit["severity"],
