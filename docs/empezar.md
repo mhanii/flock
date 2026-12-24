@@ -10,7 +10,10 @@ Flock no trae modelos: usa las CLIs de los que ya pagas.
 |---|---|---|
 | Codex | `npm install -g @openai/codex`, o la aplicación de escritorio en Windows | `codex login` |
 | Antigravity | desde su web oficial | `agy login` |
-| Claude Code, Grok, OpenCode, Copilot | sus instrucciones oficiales | experimentales en Flock |
+| Claude Code (experimental) | `npm install -g @anthropic-ai/claude-code` | `claude auth login` |
+| Grok (experimental) | `npm install -g @xai-official/grok` | `grok login` |
+| OpenCode (experimental) | `npm install -g opencode-ai` | `opencode auth login`, o sus modelos gratuitos |
+| GitHub Copilot (experimental) | `npm install -g @github/copilot` | `copilot login` |
 
 Con uno basta. Con dos de proveedores distintos, uno puede revisar lo que hace el otro.
 
@@ -26,7 +29,7 @@ Necesitas Git y Python 3.11 o posterior.
 ./install.sh
 ```
 
-El primero es para Windows y el segundo para Linux y macOS. Ninguno pide permisos de administrador. Al terminar abren la
+El primero es para Windows y el segundo para Linux o WSL. Ninguno pide permisos de administrador. Al terminar abren la
 configuración.
 
 ## 3. Responde a cuatro preguntas

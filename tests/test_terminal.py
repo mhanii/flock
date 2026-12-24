@@ -57,6 +57,7 @@ class Terminal(unittest.TestCase):
             file = self.home / "bin" / name
             file.write_text(text.format(python=sys.executable))
             file.chmod(0o755)
+        (self.home / "bin" / "git").symlink_to(shutil.which("git"))
 
     def open(self, *args):
         import fcntl
@@ -66,7 +67,7 @@ class Terminal(unittest.TestCase):
         pid, self.fd = pty.fork()
         if pid == 0:
             os.chdir(self.home)
-            env = {"HOME": str(self.home), "PATH": f"{self.home / 'bin'}:/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8"}
+            env = {"HOME": str(self.home), "PATH": str(self.home / "bin"), "TERM": "xterm-256color", "LANG": "C.UTF-8"}
             os.execve(sys.executable, [sys.executable, str(ROOT / "flk.py"), *args], env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
         self.pid, self.seen = pid, ""

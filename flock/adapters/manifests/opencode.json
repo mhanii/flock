@@ -6,18 +6,30 @@
   "experimental": true,
   "argv": [
     "run",
-    "--standalone",
-    "--auto",
+    "--print-logs",
+    "--log-level",
+    "ERROR",
     "--format",
     "json",
+    "--dir",
+    "{workspace}",
+    "{permissions}",
     "{model}",
-    "{resume}",
-    "{prompt}"
+    "{effort}",
+    "{images}",
+    "{resume}"
   ],
   "groups": {
     "model": [
       "--model",
       "{model}"
+    ],
+    "effort": [
+      "--variant",
+      "{effort}"
+    ],
+    "images": [
+      "--file={image}"
     ],
     "resume": [
       "--session",
@@ -25,10 +37,15 @@
     ]
   },
   "permission_modes": {
-    "read_only": [],
+    "read_only": [
+      "--agent",
+      "plan"
+    ],
     "sandbox": [],
     "auto": [],
-    "bypass": []
+    "bypass": [
+      "--auto"
+    ]
   },
   "stream": "opencode",
   "home_env": null,
@@ -41,15 +58,16 @@
     "auth",
     "list"
   ],
-  "usage_probe": null,
+  "usage_probe": "opencode_models",
   "capabilities": {
     "resume": true,
     "json_schema": false,
-    "image_input": "none",
-    "stdin_prompt": false
+    "image_input": "args",
+    "stdin_prompt": true
   },
   "pools": [],
   "efforts": [],
   "suggested_models": [],
-  "install": "npm install -g opencode-ai"
+  "install": "npm install -g opencode-ai",
+  "quota_in_log": true
 }

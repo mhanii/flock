@@ -24,7 +24,7 @@ Cada cambio se guarda al confirmarlo. Con esc vuelves atrás sin cambiar nada.
 `flk config cuentas`, "Añadir una cuenta", y eliges la herramienta. Se abre su propio inicio de sesión, Flock lee la cuota y
 pone la cuenta al final de tu orden general, para que empiece a trabajar.
 
-Puedes tener varias de Codex y de Claude Code: cada una guarda su sesión en una carpeta aparte. Antigravity, Grok, OpenCode y
+Puedes tener varias de Codex, Claude Code y Grok: cada una guarda su sesión en una carpeta aparte. Antigravity, OpenCode y
 Copilot solo admiten una por usuario del sistema.
 
 Sin menú:
@@ -108,7 +108,7 @@ flk prefer documentación --clear
 ```
 
 `flk prefer` a secas muestra la tabla completa, y `flk models` los modelos de cada cuenta. Un modelo se escribe
-`cuenta/modelo@esfuerzo`; el esfuerzo solo existe en Codex.
+`cuenta/modelo@esfuerzo`. El esfuerzo existe en Codex, Claude Code y Grok; en Antigravity va en el nombre del modelo.
 
 Para una única tarea, sin tocar tus preferencias:
 
@@ -191,5 +191,13 @@ setup = [["npm", "ci"]]     # si no se pone, Flock instala las dependencias de N
 ```
 
 Ese archivo no puede añadir cuentas ni quitar los permisos: clonar un repositorio ajeno no le da acceso a nada.
+
+### Qué hace cada permiso
+
+| Permiso | Codex y Antigravity | Claude Code y Grok | Copilot | OpenCode |
+|---|---|---|---|---|
+| `auto` | Su revisión automática | Su revisión automática | Escribe en su carpeta; un juez revisa los comandos | Sin revisión: ejecuta comandos en su carpeta |
+| `sandbox` | Aislado por la CLI | Claude solo edita; Grok, aislado | Comandos aislados | Igual que `auto` |
+| `bypass` | Todo permitido | Todo permitido | Todo permitido | Todo permitido |
 
 Sin terminal interactiva, por ejemplo en un script: `flk config --yes` acepta lo que detecte.

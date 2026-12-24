@@ -23,7 +23,7 @@ Necesitas Git, Python 3.11 o posterior y al menos una CLI de agentes con la sesi
 ```
 
 ```bash
-./install.sh       # Linux y macOS
+./install.sh       # Linux o WSL
 ```
 
 Cuatro preguntas después:
@@ -56,8 +56,11 @@ de las capturas encontró un error que rompía el catálogo y que las pruebas no
 ## Estado
 
 Versión 0.1. Codex y Antigravity están probados de verdad en Windows 11. En Ubuntu 24.04 sobre WSL2 están probados la
-instalación, el menú, el navegador y toda la suite, pero todavía no con agentes reales. macOS no se ha probado. Claude Code, Grok,
-OpenCode y Copilot son experimentales: solo se han probado con salidas grabadas.
+instalación, el menú, el navegador y toda la suite, pero todavía no con agentes reales. macOS no está soportado.
+
+Claude Code, Grok, OpenCode y Copilot son experimentales. Sus programas auténticos pasan las pruebas en Windows y Ubuntu con un
+modelo de imitación: escriben, reanudan la conversación, respetan el modo de solo lectura e informan del uso. Falta verlos con un
+modelo de verdad.
 
 El bus entre ordenadores por GitHub Issues existe, está apagado (`github.enabled`) y necesita `gh`. Úsalo solo con un
 repositorio privado.

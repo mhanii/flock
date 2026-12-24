@@ -10,8 +10,11 @@
     "stream-json",
     "--verbose",
     "--strict-mcp-config",
+    "--permission-prompts",
+    "none",
     "{permissions}",
     "{model}",
+    "{effort}",
     "{schema}",
     "{resume}"
   ],
@@ -19,6 +22,10 @@
     "model": [
       "--model",
       "{model}"
+    ],
+    "effort": [
+      "--effort",
+      "{effort}"
     ],
     "schema": [
       "--json-schema",
@@ -31,8 +38,8 @@
   },
   "permission_modes": {
     "read_only": [
-      "--permission-mode",
-      "plan"
+      "--tools",
+      "Read,Grep,Glob"
     ],
     "sandbox": [
       "--permission-mode",
@@ -50,9 +57,13 @@
   "home_env": "CLAUDE_CONFIG_DIR",
   "home_glob": ".claude*",
   "login_args": [
-    "/login"
+    "auth",
+    "login"
   ],
-  "login_status_args": [],
+  "login_status_args": [
+    "auth",
+    "status"
+  ],
   "usage_probe": "claude_usage",
   "capabilities": {
     "resume": true,
@@ -61,7 +72,11 @@
     "stdin_prompt": true
   },
   "pools": [],
-  "efforts": [],
+  "efforts": [
+    "low",
+    "medium",
+    "high"
+  ],
   "suggested_models": [
     "sonnet",
     "opus",

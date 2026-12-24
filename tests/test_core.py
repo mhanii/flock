@@ -211,15 +211,22 @@ class Adapters(unittest.TestCase):
                 for session in ("", "s1"):
                     argv = registry.build_argv(manifest, tool, permission=permission, images=["a.png"], values={
                         "prompt": "hola {x}", "workspace": "/w", "workspace_json": '"/w"', "model": "m", "effort": "low",
-                        "session": session, "schema_file": "s.json", "schema_text": "{}"})
+                        "session": session, "schema_file": "s.json", "schema_text": "{}", "prompt_file": "p", "usage_file": "u"})
                     slots = [a for a in argv if a.startswith("{") and a.endswith("}") and a != "{}" and '"' not in a]
                     self.assertEqual(slots, [], (tool, permission))
-                    self.assertEqual("s1" in argv, bool(session) and manifest["capabilities"]["resume"], tool)
+                    self.assertEqual(any("s1" in a for a in argv), bool(session) and manifest["capabilities"]["resume"], tool)
 
     def test_agy_read_only_is_really_read_only(self):
         # Seen with agy 1.6.4: --disable-slash-commands silently turns plan mode off.
         manifest = registry.get("agy")
         self.assertNotIn("--disable-slash-commands", manifest["argv"] + manifest["permission_modes"]["read_only"])
+
+    def test_copilot(self):
+        out, steps = self.parse(
+            "copilot", {"type": "session.start", "data": {"sessionId": "s"}},
+            {"type": "tool.execution_start", "data": {"toolName": "bash", "arguments": {"command": "ls"}}},
+            {"type": "assistant.message", "data": {"content": "fin", "outputTokens": 7}})
+        self.assertEqual((out.session_id, out.text, out.usage.output_tokens, steps), ("s", "fin", 7, ["bash: ls"]))
 
     def test_errors(self):
         self.assertEqual(invoke._classify("Error: You've hit your usage limit, try again in 3h 5m"), "quota")

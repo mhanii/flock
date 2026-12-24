@@ -62,12 +62,15 @@ def find_command(tool: str, override: str | None = None) -> str | None:
     command = override or get(tool)["command"]
     if command == "{python}":
         return sys.executable
-    found = proc.which(os.path.expanduser(command))
+    path, unwanted = os.environ.get("PATH", ""), get(tool).get("not_in")
+    if unwanted:
+        path = os.pathsep.join(p for p in path.split(os.pathsep) if unwanted not in p.lower())
+    found = proc.which(os.path.expanduser(command), path)
     if found:
         return found
     home = Path.home()
     for folder in (home / ".local/bin", home / f".{tool}/bin", home / "AppData/Roaming/npm",
-                   home / f"AppData/Local/{tool}/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
+                   home / f"AppData/Local/{tool}/bin"):
         found = shutil.which(command, path=str(folder)) if folder.is_dir() else None
         if found:
             return found

@@ -5,37 +5,51 @@
   "command": "copilot",
   "experimental": true,
   "argv": [
+    "--output-format",
+    "json",
+    "--no-ask-user",
+    "--no-color",
+    "--usage-output-file",
+    "{usage_file}",
     "{permissions}",
     "{model}",
-    "--prompt",
-    "{prompt}"
+    "{effort}",
+    "{images}",
+    "{resume}"
   ],
   "groups": {
     "model": [
       "--model",
       "{model}"
+    ],
+    "effort": [
+      "--effort",
+      "{effort}"
+    ],
+    "images": [
+      "--attachment={image}"
+    ],
+    "resume": [
+      "--resume={session}"
     ]
   },
   "permission_modes": {
-    "read_only": [],
+    "read_only": [
+      "--available-tools=view,grep,glob"
+    ],
     "sandbox": [
-      "--allow-tool",
-      "write"
+      "--sandbox",
+      "--allow-all-tools"
     ],
     "auto": [
-      "--allow-tool",
-      "shell",
-      "--allow-tool",
-      "write"
+      "--assisted-approval",
+      "--allow-tool=write"
     ],
     "bypass": [
-      "--allow-tool",
-      "shell",
-      "--allow-tool",
-      "write"
+      "--yolo"
     ]
   },
-  "stream": "text",
+  "stream": "copilot",
   "home_env": null,
   "home_glob": null,
   "login_args": [
@@ -44,13 +58,16 @@
   "login_status_args": [],
   "usage_probe": null,
   "capabilities": {
-    "resume": false,
+    "resume": true,
     "json_schema": false,
-    "image_input": "none",
-    "stdin_prompt": false
+    "image_input": "args",
+    "stdin_prompt": true
   },
   "pools": [],
   "efforts": [],
-  "suggested_models": [],
-  "install": "npm install -g @github/copilot"
+  "suggested_models": [
+    "auto"
+  ],
+  "install": "npm install -g @github/copilot",
+  "not_in": "copilot-shim"
 }

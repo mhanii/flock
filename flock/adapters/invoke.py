@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -27,6 +28,9 @@ _AUTH = re.compile(
 _RETRY = re.compile(
     r"(?:retry[-_\s]*after\s*[:=]?\s*|try\s+again\s+in\s+|resets?\s+in\s+)((?:\d+(?:\.\d+)?\s*[a-z]*\s*)+)", re.I)
 _PART = re.compile(r"(\d+(?:\.\d+)?)\s*(d|h|m|s)?", re.I)
+
+
+_USED_UP = re.compile(r"usage limit reached|quota (?:exceeded|exhausted)|insufficient[\s_-]*(?:quota|balance|credits)", re.I)
 
 
 def retry_after(text: str) -> float | None:
@@ -89,8 +93,12 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
     if turn.schema and not schema_file:
         prompt += ("\n\nAnswer with one JSON object and nothing else, matching this JSON Schema:\n"
                    + json.dumps(_plain_schema(turn.schema), separators=(",", ":")))
+    # Outside the workspace: these files are ours, not part of the work.
+    scratch = Path(tempfile.mkdtemp(prefix="flock-turn-"))
+    if "{prompt_file}" in manifest["argv"]:
+        (scratch / "prompt.md").write_text(prompt, encoding="utf-8")
     spill = None
-    if not caps["stdin_prompt"] and len(prompt) > _ARG_LIMIT:
+    if not caps["stdin_prompt"] and "{prompt_file}" not in manifest["argv"] and len(prompt) > _ARG_LIMIT:
         spill = workspace / PROMPT_FILE
         spill.write_text(prompt, encoding="utf-8")
         prompt = f"Your full instructions are in the file {PROMPT_FILE} in this folder. Read all of it and follow it."
@@ -99,21 +107,24 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         manifest, executable, permission=turn.permission, images=images if caps["image_input"] == "args" else [],
         values={"prompt": prompt, "workspace": str(workspace), "workspace_json": json.dumps(str(workspace)),
                 "model": turn.model, "effort": turn.effort, "session": turn.session_id if caps["resume"] else "",
-                "schema_file": schema_file,
+                "schema_file": schema_file, "prompt_file": str(scratch / "prompt.md"), "usage_file": str(scratch / "usage.json"),
                 "schema_text": json.dumps(_plain_schema(turn.schema)) if schema_file else ""})
     child_env = proc.clean_env(env, drop_store_aliases=manifest.get("drop_store_aliases", False))
     child_env["FLOCK_WORKER"] = "1"
+    child_env["PWD"] = str(workspace)  # OpenCode trusts it over the real folder, and would edit the caller's project.
     if tool == "mock":
         child_env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
 
     parser = streams.PARSERS[manifest["stream"]]()
     start, error_kind = time.monotonic(), "none"
     log = open(turn.log_path, "ab") if turn.log_path else None
-    with tempfile.TemporaryFile() as err_file:
+    log_name = scratch / "stderr.log"
+    with open(log_name, "w+b") as err_file:
         try:
             child = proc.Child(argv, cwd=workspace, env=child_env, stderr=err_file,
                                stdin=subprocess.PIPE if caps["stdin_prompt"] else subprocess.DEVNULL)
         except OSError as exc:
+            shutil.rmtree(scratch, ignore_errors=True)
             return TurnResult(False, exit_code=126, error_kind="cli_missing", error=str(exc))
         on_start(child.pid)
 
@@ -138,7 +149,16 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
                 child.popen.stdin.close()
             except OSError:
                 pass  # The CLI exited early; its own error explains why.
+        checked = start
         while child.popen.poll() is None:
+            if manifest.get("quota_in_log") and time.monotonic() - checked > 2:
+                checked = time.monotonic()
+                log_text = Path(log_name).read_text(encoding="utf-8", errors="replace")
+                if used_up := _USED_UP.search(log_text):
+                    error_kind = "quota"
+                    parser.out.error = io.clip(log_text[max(0, used_up.start() - 20): used_up.end() + 160], 240)
+                    child.kill()
+                    break
             if stop is not None and stop.wait(0.1):
                 error_kind = "interrupted"
             elif time.monotonic() - start > turn.timeout_s:
@@ -162,6 +182,10 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         log.close()
     if spill:
         spill.unlink(missing_ok=True)
+
+    if hasattr(parser, "usage_file") and (used := io.read_json(scratch / "usage.json")):
+        parser.usage_file(used)
+    shutil.rmtree(scratch, ignore_errors=True)
 
     parsed = parser.finish()
     error = parsed.error

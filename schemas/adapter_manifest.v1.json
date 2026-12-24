@@ -90,6 +90,7 @@
         "agy",
         "grok",
         "opencode",
+        "copilot",
         "text"
       ]
     },
@@ -123,6 +124,7 @@
         "agy_usage",
         "claude_usage",
         "grok_usage",
+        "opencode_models",
         null
       ]
     },
@@ -190,6 +192,14 @@
     },
     "install": {
       "type": "string"
+    },
+    "quota_in_log": {
+      "type": "boolean",
+      "description": "The CLI hides a used-up quota in its log and retries for ever."
+    },
+    "not_in": {
+      "type": "string",
+      "description": "Ignore a program whose path contains this: it has the same name, but is not the CLI."
     }
   }
 }

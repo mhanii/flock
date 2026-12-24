@@ -107,16 +107,26 @@ def claude_usage(command: str, env: dict) -> tuple[list[dict], list[str]]:
     return rows, []
 
 
+def _listed(text: str) -> list[str]:
+    """Model ids from a printed list: one per line, maybe with a bullet, a mark or a description."""
+    return list(dict.fromkeys(re.findall(r"^[\s*•>-]*([a-z0-9][\w./:-]*[\d./-][\w./:-]*)(?:\s|$)", text, re.M)))
+
+
+def opencode_models(command: str, env: dict) -> tuple[list[dict], list[str]]:
+    return [], [m for m in _listed(_run([command, "models"], env)) if "/" in m]
+
+
 def grok_usage(command: str, env: dict) -> tuple[list[dict], list[str]]:
+    models = [m for m in _listed(_run([command, "models"], env)) if m.startswith("grok")]
     data = _json(_run([command, "usage", "--json"], env))
     if not isinstance(data.get("usedPercent"), (int, float)):
-        return [], []
+        return [], models
     return [{"pool": "default", "window": data.get("period") or "?", "used_pct": float(data["usedPercent"]),
-             "resets_at": io.parse_iso(data.get("resetsAt"))}], []
+             "resets_at": io.parse_iso(data.get("resetsAt"))}], models
 
 
 PROBES = {"codex_app_server": codex_app_server, "agy_usage": agy_usage, "claude_usage": claude_usage,
-          "grok_usage": grok_usage}
+          "grok_usage": grok_usage, "opencode_models": opencode_models}
 
 
 def probe(account: dict) -> tuple[list[dict], list[str]]:

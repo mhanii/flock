@@ -160,7 +160,7 @@ class Claude(Stream):
             u = e.get("usage") or {}
             read, wrote = u.get("cache_read_input_tokens") or 0, u.get("cache_creation_input_tokens") or 0
             self.out.usage.add((u.get("input_tokens") or 0) + read + wrote, read, u.get("output_tokens"))
-            if e.get("total_cost_usd") is not None:
+            if e.get("total_cost_usd"):  # Grok says 0 when it does not know.
                 self.out.usage.cost_usd = float(e["total_cost_usd"])
             if e.get("is_error"):
                 self.out.error = str(e.get("errors") or e.get("result") or e.get("subtype") or "turn failed")
@@ -188,4 +188,30 @@ class OpenCode(Stream):
         return None
 
 
-PARSERS = {"codex": Codex, "agy": Agy, "claude": Claude, "grok": Claude, "opencode": OpenCode, "text": Stream}
+class Copilot(Stream):
+    def event(self, e):
+        kind, data = e.get("type", ""), e.get("data") or {}
+        if kind == "session.start":
+            self.out.session_id = data.get("sessionId")
+        elif kind == "assistant.message":
+            if data.get("content"):
+                self.out.text = data["content"]
+            self.out.usage.add(output_tokens=data.get("outputTokens"))
+        elif kind == "tool.execution_start":
+            return f"{data.get('toolName') or 'tool'}: {_detail(data.get('arguments'))}"
+        elif kind == "session.error":
+            self.out.error = str(data.get("message") or "copilot failed")
+        elif kind == "result":
+            self.out.session_id = e.get("sessionId") or self.out.session_id
+        return None
+
+    def usage_file(self, data: dict) -> None:
+        """The stream only has output tokens; the file it writes at the end has the rest, per model."""
+        found = [m.get("usage") or {} for m in (data.get("modelMetrics") or {}).values() if isinstance(m, dict)]
+        if found:
+            self.out.usage = Usage()
+            for u in found:
+                self.out.usage.add(u.get("inputTokens"), u.get("cacheReadTokens"), u.get("outputTokens"))
+
+
+PARSERS = {"codex": Codex, "copilot": Copilot, "agy": Agy, "claude": Claude, "grok": Claude, "opencode": OpenCode, "text": Stream}

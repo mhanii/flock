@@ -5,19 +5,28 @@
   "command": "grok",
   "experimental": true,
   "argv": [
-    "--trust",
     "--output-format",
-    "stream-json",
+    "streaming-messages-json",
     "{permissions}",
     "{model}",
+    "{effort}",
+    "{schema}",
     "{resume}",
-    "--single",
-    "{prompt}"
+    "--prompt-file",
+    "{prompt_file}"
   ],
   "groups": {
     "model": [
       "--model",
       "{model}"
+    ],
+    "effort": [
+      "--effort",
+      "{effort}"
+    ],
+    "schema": [
+      "--json-schema",
+      "{schema_text}"
     ],
     "resume": [
       "--resume",
@@ -26,12 +35,14 @@
   },
   "permission_modes": {
     "read_only": [
-      "--permission-mode",
-      "plan"
+      "--tools",
+      "read_file,grep,list_dir"
     ],
     "sandbox": [
       "--permission-mode",
-      "auto"
+      "auto",
+      "--sandbox",
+      "enabled"
     ],
     "auto": [
       "--permission-mode",
@@ -42,8 +53,8 @@
     ]
   },
   "stream": "grok",
-  "home_env": null,
-  "home_glob": null,
+  "home_env": "GROK_HOME",
+  "home_glob": ".grok*",
   "login_args": [
     "login"
   ],
@@ -51,11 +62,16 @@
   "usage_probe": "grok_usage",
   "capabilities": {
     "resume": true,
-    "json_schema": false,
+    "json_schema": true,
     "image_input": "files",
     "stdin_prompt": false
   },
   "pools": [],
-  "efforts": [],
-  "suggested_models": []
+  "efforts": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "suggested_models": [],
+  "install": "npm install -g @xai-official/grok"
 }
