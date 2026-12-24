@@ -55,10 +55,10 @@ de las capturas encontró un error que rompía el catálogo y que las pruebas no
 
 ## Estado
 
-Versión 0.1. Codex y Antigravity están probados de verdad en Windows 11. En Ubuntu 24.04 sobre WSL2 están probados la
+Versión 0.1. Codex y Antigravity están probados de verdad en Windows 11, y Claude Code en Fedora 43. En Ubuntu 24.04 sobre WSL2 están probados la
 instalación, el menú, el navegador y toda la suite, pero todavía no con agentes reales. macOS no está soportado.
 
-Claude Code, Grok, OpenCode y Copilot son experimentales. Sus programas auténticos pasan las pruebas en Windows y Ubuntu con un
+Grok, OpenCode y Copilot son experimentales. Sus programas auténticos pasan las pruebas en Windows y Ubuntu con un
 modelo de imitación: escriben, reanudan la conversación, respetan el modo de solo lectura e informan del uso. Falta verlos con un
 modelo de verdad.
 

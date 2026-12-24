@@ -21,16 +21,13 @@ _ARG_LIMIT = 24_000  # Windows allows 32,767 characters for the whole command li
 _QUOTA = re.compile(
     r"\bHTTP\s*429\b|\bstatus[:\s]+429\b|\b429\s+too\s+many|error_code[\"'\s:=]+429|resource[\s_-]*exhausted|"
     r"rate[\s_-]*limit|quota[\s_-]*(?:exceeded|reached|exhausted)|usage[\s_-]*(?:cap|limit)|too\s+many\s+requests|"
-    r"insufficient[\s_-]*quota|credits?\s+exhausted|out\s+of\s+credits", re.I)
+    r"insufficient[\s_-]*quota|provider\.quota|credits?\s+exhausted|out\s+of\s+credits", re.I)
 _AUTH = re.compile(
     r"not\s+logged\s+in|please\s+(?:log|sign)\s*in|login\s+required|unauthori[sz]ed|\b401\b|authentication[\s_-]*"
     r"(?:failed|error|required)|invalid\s+api\s+key|token\s+(?:has\s+)?expired", re.I)
 _RETRY = re.compile(
     r"(?:retry[-_\s]*after\s*[:=]?\s*|try\s+again\s+in\s+|resets?\s+in\s+)((?:\d+(?:\.\d+)?\s*[a-z]*\s*)+)", re.I)
 _PART = re.compile(r"(\d+(?:\.\d+)?)\s*(d|h|m|s)?", re.I)
-
-
-_USED_UP = re.compile(r"usage limit reached|quota (?:exceeded|exhausted)|insufficient[\s_-]*(?:quota|balance|credits)", re.I)
 
 
 def retry_after(text: str) -> float | None:
@@ -118,8 +115,7 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
     parser = streams.PARSERS[manifest["stream"]]()
     start, error_kind = time.monotonic(), "none"
     log = open(turn.log_path, "ab") if turn.log_path else None
-    log_name = scratch / "stderr.log"
-    with open(log_name, "w+b") as err_file:
+    with tempfile.TemporaryFile() as err_file:
         try:
             child = proc.Child(argv, cwd=workspace, env=child_env, stderr=err_file,
                                stdin=subprocess.PIPE if caps["stdin_prompt"] else subprocess.DEVNULL)
@@ -149,16 +145,7 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
                 child.popen.stdin.close()
             except OSError:
                 pass  # The CLI exited early; its own error explains why.
-        checked = start
         while child.popen.poll() is None:
-            if manifest.get("quota_in_log") and time.monotonic() - checked > 2:
-                checked = time.monotonic()
-                log_text = Path(log_name).read_text(encoding="utf-8", errors="replace")
-                if used_up := _USED_UP.search(log_text):
-                    error_kind = "quota"
-                    parser.out.error = io.clip(log_text[max(0, used_up.start() - 20): used_up.end() + 160], 240)
-                    child.kill()
-                    break
             if stop is not None and stop.wait(0.1):
                 error_kind = "interrupted"
             elif time.monotonic() - start > turn.timeout_s:

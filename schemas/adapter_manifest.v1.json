@@ -187,10 +187,6 @@
     "install": {
       "type": "string"
     },
-    "quota_in_log": {
-      "type": "boolean",
-      "description": "The CLI hides a used-up quota in its log and retries for ever."
-    },
     "not_in": {
       "type": "string",
       "description": "Ignore a program whose path contains this: it has the same name, but is not the CLI."
@@ -201,6 +197,10 @@
         "type": "string"
       },
       "description": "Variables that give an extra account its own login. {profile} is its folder. Without this, the CLI allows one account per system user."
+    },
+    "min_version": {
+      "type": "string",
+      "description": "Older versions of the CLI have other flags."
     }
   }
 }

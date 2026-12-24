@@ -10,9 +10,9 @@ Flock no trae modelos: usa las CLIs de los que ya pagas.
 |---|---|---|
 | Codex | `npm install -g @openai/codex`, o la aplicación de escritorio en Windows | `codex login` |
 | Antigravity | desde su web oficial | `agy login` |
-| Claude Code (experimental) | `npm install -g @anthropic-ai/claude-code` | `claude auth login` |
+| Claude Code | `npm install -g @anthropic-ai/claude-code` | `claude auth login` |
 | Grok (experimental) | `npm install -g @xai-official/grok` | `grok login` |
-| OpenCode (experimental) | `npm install -g opencode-ai` | `opencode auth login`, o sus modelos gratuitos |
+| OpenCode (experimental) | `npm install -g @opencode/cli` (versión 2 o posterior) | `opencode auth login`, o sus modelos gratuitos |
 | GitHub Copilot (experimental) | `npm install -g @github/copilot` | `copilot login` |
 
 Con uno basta. Con dos de proveedores distintos, uno puede revisar lo que hace el otro.

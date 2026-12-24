@@ -253,6 +253,18 @@ class Adapters(unittest.TestCase):
         manifest = registry.get("agy")
         self.assertNotIn("--disable-slash-commands", manifest["argv"] + manifest["permission_modes"]["read_only"])
 
+    def test_old_versions_say_how_to_update(self):
+        with mock.patch.object(probes.registry, "find_command", lambda *a: "opencode"), \
+                mock.patch.object(probes.proc, "run", return_value=proc.Done(0, "1.19.6", False, 0.0)):
+            with self.assertRaisesRegex(probes.ProbeError, "1.19.6.*npm install -g @opencode/cli"):
+                probes.probe({"tool": "opencode"})
+
+    def test_a_claude_token_in_the_environment_is_kept_but_not_shared(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "x", "CLAUDE_CODE_SESSION_ID": "y", "CLAUDECODE": "1"}):
+            main, extra = proc.clean_env(), proc.clean_env({"CLAUDE_CONFIG_DIR": "~/otra"})
+        self.assertEqual([k for k in main if k.startswith("CLAUDE")], ["CLAUDE_CODE_OAUTH_TOKEN"])
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", extra)
+
     def test_copilot(self):
         out, steps = self.parse(
             "copilot", {"type": "session.start", "data": {"sessionId": "s"}},

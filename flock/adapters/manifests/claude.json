@@ -3,7 +3,7 @@
   "id": "claude",
   "title": "Claude Code (Anthropic)",
   "command": "claude",
-  "experimental": true,
+  "experimental": false,
   "argv": [
     "--print",
     "--output-format",
@@ -12,6 +12,8 @@
     "--strict-mcp-config",
     "--permission-prompts",
     "none",
+    "--disallowedTools",
+    "SendMessage,ListAgents,RemoteTrigger,CronCreate,CronDelete,CronList,ScheduleWakeup,PushNotification,EnterWorktree,ExitWorktree",
     "{permissions}",
     "{model}",
     "{effort}",

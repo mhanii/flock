@@ -6,16 +6,11 @@
   "experimental": true,
   "argv": [
     "run",
-    "--print-logs",
-    "--log-level",
-    "ERROR",
+    "--standalone",
     "--format",
     "json",
-    "--dir",
-    "{workspace}",
     "{permissions}",
     "{model}",
-    "{effort}",
     "{images}",
     "{resume}"
   ],
@@ -23,10 +18,6 @@
     "model": [
       "--model",
       "{model}"
-    ],
-    "effort": [
-      "--variant",
-      "{effort}"
     ],
     "images": [
       "--file={image}"
@@ -67,6 +58,6 @@
   "pools": [],
   "efforts": [],
   "suggested_models": [],
-  "install": "npm install -g opencode-ai",
-  "quota_in_log": true
+  "install": "npm install -g @opencode/cli",
+  "min_version": "2.0"
 }

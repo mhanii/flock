@@ -162,10 +162,14 @@ def probe(account: dict) -> tuple[list[dict], list[str]]:
     command = registry.find_command(account["tool"], account.get("command"))
     if not command:
         raise ProbeError("CLI no instalada")
+    env = proc.clean_env(account.get("env"), drop_store_aliases=manifest.get("drop_store_aliases", False))
+    if need := manifest.get("min_version"):
+        found = re.search(r"\d+(?:\.\d+)+", _run([command, "--version"], env))
+        if found and tuple(map(int, found[0].split(".")[:2])) < tuple(map(int, need.split("."))):
+            raise ProbeError(f"versión {found[0]}, hace falta la {need} o posterior: {manifest.get('install', 'actualízala')}")
     kind = manifest.get("usage_probe")
     if not kind:
         return [], list(manifest.get("suggested_models") or [])
-    env = proc.clean_env(account.get("env"), drop_store_aliases=manifest.get("drop_store_aliases", False))
     return PROBES[kind](command, env)
 
 

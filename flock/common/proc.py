@@ -23,6 +23,8 @@ _SESSION_VARS = {
     "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "CODEX_THREAD_ID", "ANTIGRAVITY_AGENT",
     "GROK_AGENT", "AGENT_ALIAS", "TMUX", "TMUX_PANE", "CODEX_WINDOWS_REGISTERED_CORE",
 }
+# How some people sign in to Claude Code. An account with its own folder must not inherit another login.
+_SIGN_IN = {"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
 _SESSION_PREFIXES = ("CLAUDE_CODE_", "CURSOR_AGENT", "FLOCK_TASK")
 
 
@@ -43,7 +45,8 @@ def which(name: str, path: str | None = None) -> str | None:
 
 def clean_env(extra: dict | None = None, *, drop_store_aliases: bool = False) -> dict:
     env = {k: v for k, v in os.environ.items()
-           if k.upper() not in _SESSION_VARS and not k.upper().startswith(_SESSION_PREFIXES)}
+           if k.upper() not in _SESSION_VARS and not k.upper().startswith(_SESSION_PREFIXES)
+           or k.upper() in _SIGN_IN and "CLAUDE_CONFIG_DIR" not in (extra or {})}
     env["PYTHONUTF8"] = "1"
     if "PATH" in env:
         env["PATH"] = usable_path(env["PATH"])

@@ -91,6 +91,12 @@ class Copilot(RealCli, unittest.TestCase):
 class Claude(RealCli, unittest.TestCase):
     tool, model = "claude", "sonnet"
 
+    def test_it_has_no_tools_that_leave_its_task(self):
+        self.turn(f"REPLY {self.REPLY}")
+        names = {t["name"] for r in self.fake.requests for t in r["body"].get("tools") or []}
+        self.assertIn("Edit", names)
+        self.assertFalse(names & {"SendMessage", "CronCreate", "EnterWorktree", "RemoteTrigger", "ScheduleWakeup"}, names)
+
     def env(self):
         return {"CLAUDE_CONFIG_DIR": str(self.home), "ANTHROPIC_BASE_URL": self.fake.url, "ANTHROPIC_API_KEY": KEY}
 
@@ -103,10 +109,10 @@ class OpenCode(RealCli, unittest.TestCase):
         folder.mkdir(exist_ok=True)
         (folder / "opencode.json").write_text(json.dumps({"provider": {"fake": {
             "npm": "@ai-sdk/openai-compatible", "options": {"baseURL": f"{self.fake.url}/v1", "apiKey": KEY}, "models": {"fake": {}}}}}))
-        return {"XDG_CONFIG_HOME": str(self.home), "XDG_DATA_HOME": str(self.home / "data")}
+        return {"XDG_CONFIG_HOME": str(self.home), "XDG_DATA_HOME": str(self.home / "data"),
+                "XDG_STATE_HOME": str(self.home / "state"), "XDG_CACHE_HOME": str(self.home / "cache")}
 
     def test_a_used_up_quota_is_noticed_at_once(self):
-        # OpenCode only writes it to its log, and keeps trying.
         self.fake.refuse = "Free usage limit reached"
         result = invoke.invoke("opencode", invoke.Turn("hola", self.work, model=self.model, timeout_s=80), env=self.env())
         self.assertEqual(result.error_kind, "quota")
