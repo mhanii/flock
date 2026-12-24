@@ -322,7 +322,7 @@ class Limits(TeamTest):
 class Recovery(TeamTest):
     def test_supervisor_dies_and_another_continues(self):
         self.agents(
-            {"match": "Task: a \\(continued.*Flock was restarted", "write": {"b.txt": "2"}, "reply": reply()},
+            {"match": "Task: a \\(continued.*cut off by a restart", "write": {"b.txt": "2"}, "reply": reply()},
             {"match": "Task: a", "write": {"a.txt": "1"}, "sleep": 60, "reply": reply()})
         self.session.start("x", plan=plan(task("a")))
         eng = self.start_engine()
