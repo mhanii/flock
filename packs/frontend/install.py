@@ -4,13 +4,14 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
-import shutil
 import sys
 
 from flock.common import paths, proc
 
-PROBE = ("const p = require('playwright').chromium.executablePath();"
-         "process.exit(require('fs').existsSync(p) ? 0 : 3)")
+# Open it for real: on Linux the browser can be downloaded and still lack system libraries.
+PROBE = ("require('playwright').chromium.launch().then(b => b.close()).then(() => process.exit(0), "
+         "e => { console.error(String(e).slice(0, 4000)); process.exit(3) })")
+MIN_NODE = 20
 
 
 def node_home() -> Path:
@@ -22,10 +23,19 @@ def node_env(modules: Path) -> dict:
 
 
 def ready(modules: Path) -> bool:
-    """True when this node_modules has Playwright and the Chromium build it expects."""
-    if not (modules / "playwright").is_dir():
-        return False
-    return proc.run(["node", "-e", PROBE], cwd=modules, timeout=30, env=node_env(modules)).code == 0
+    """True when this node_modules has Playwright and its Chromium opens."""
+    return (modules / "playwright").is_dir() and _open(modules).code == 0
+
+
+def _open(modules: Path) -> proc.Done:
+    return proc.run(["node", "-e", PROBE], cwd=modules, timeout=60, env=node_env(modules))
+
+
+def _node_version() -> int:
+    if not proc.which("node") or not proc.which("npm"):
+        return 0
+    text = proc.run(["node", "--version"], cwd=Path.cwd(), timeout=20).output.strip().lstrip("v")
+    return int(text.split(".")[0]) if text.split(".")[0].isdigit() else 0
 
 
 def _step(title: str, argv: list[str], timeout: float) -> bool:
@@ -40,8 +50,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Only report whether it is installed")
     args = parser.parse_args()
-    if not shutil.which("node") or not shutil.which("npm"):
-        print("Falta Node.js. Instálalo desde https://nodejs.org y repite el comando.")
+    version = _node_version()
+    if version < MIN_NODE:
+        print((f"Tu Node.js es el {version} y hace falta el {MIN_NODE} o posterior." if version else "Falta Node.js.")
+              + " Instálalo desde https://nodejs.org y repite el comando.")
         return 1
     home = node_home()
     if ready(home / "node_modules"):
@@ -55,8 +67,13 @@ def main() -> int:
                                                "playwright", "@axe-core/playwright"], 600)
           and _step("Descargando Chromium (unos 150 MB la primera vez)",
                     ["npx", "--prefix", str(home), "playwright", "install", "chromium"], 1200))
-    if not ok or not ready(home / "node_modules"):
-        print("La instalación no se ha completado.")
+    opened = _open(home / "node_modules") if ok else None
+    if opened is None or opened.code:
+        if opened and sys.platform == "linux":
+            print("Chromium está descargado, pero a tu sistema le faltan librerías para abrirlo. Instálalas y repite el comando:\n"
+                  f"  sudo npx --prefix {home} playwright install-deps chromium")
+        else:
+            print("La instalación no se ha completado." + (f"\n{opened.output[-600:]}" if opened else ""))
         return 1
     print(f"Listo. La revisión visual está instalada en {home}.")
     return 0

@@ -5,6 +5,7 @@ Every answer is saved as soon as it is confirmed. Esc leaves a menu without chan
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
 import time
 import unicodedata
@@ -37,8 +38,14 @@ KEEP_ORDER = "Flock sigue tu orden. Pasa al siguiente si no queda cuota, si la c
 def describe_windows(entry: dict) -> str:
     if entry["error"]:
         return entry["error"][:70]
-    return ", ".join(f"{'' if w['pool'] == 'default' else w['pool'] + ' '}{w['window']} {w['used_pct']:.0f}% usado"
-                     for w in entry["windows"]) or "sin datos de cuota"
+    pools: dict[str, list[dict]] = {}
+    for w in entry["windows"]:
+        pools.setdefault(w["pool"], []).append(w)
+    # The fullest limit first: it is the one that decides, and long lines get cut.
+    parts = [("" if name == "default" else re.sub(r" models$", "", name, flags=re.I) + " ")
+             + ", ".join(f"{w['window']} {w['used_pct']:.0f}%" for w in rows)
+             for name, rows in sorted(pools.items(), key=lambda p: -max(w["used_pct"] for w in p[1]))]
+    return "usado " + " · ".join(parts) if parts else "sin datos de cuota"
 
 
 def _plain(text: str) -> str:

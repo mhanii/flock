@@ -1,6 +1,7 @@
 """Terminal output and menus with arrow keys. Without a terminal, menus fall back to numbered input."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 import re
 import shutil
@@ -47,6 +48,23 @@ def bar(used: float, width: int = 16) -> str:
 
 
 # ------------------------------------------------------------------ keys
+@contextmanager
+def _keys():
+    """Receive each key as it is pressed, for as long as a menu is open. Nothing typed ahead is lost."""
+    if os.name == "nt" or not sys.stdin.isatty():
+        yield
+        return
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd, termios.TCSADRAIN)
+        yield
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
 def _key() -> str:
     """Read one key: up, down, space, enter, back, or the character itself."""
     if os.name == "nt":
@@ -55,35 +73,31 @@ def _key() -> str:
         if ch in ("\x00", "\xe0"):
             return {"H": "up", "P": "down", "K": "back", "M": "enter"}.get(msvcrt.getwch(), "")
     else:
-        import termios
-        import tty
+        import select
         fd = sys.stdin.fileno()
-        old = termios.tcgetattr(fd)
-        try:
-            tty.setcbreak(fd)
-            ch = os.read(fd, 1).decode(errors="replace")
-            if ch == "\x1b":
-                import select
-                rest = os.read(fd, 2).decode(errors="replace") if select.select([fd], [], [], 0.05)[0] else ""
-                return {"": "back", "[A": "up", "[B": "down", "[D": "back", "[C": "enter",
-                        "OA": "up", "OB": "down", "OD": "back", "OC": "enter"}.get(rest, "")
-        finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        ch = os.read(fd, 1).decode(errors="replace")
+        if ch == "\x1b":
+            rest = os.read(fd, 2).decode(errors="replace") if select.select([fd], [], [], 0.05)[0] else ""
+            return {"": "back", "[A": "up", "[B": "down", "[D": "back", "[C": "enter",
+                    "OA": "up", "OB": "down", "OD": "back", "OC": "enter"}.get(rest, "")
     if ch == "\x03":
         raise KeyboardInterrupt
     return {"\r": "enter", "\n": "enter", " ": "space", "\x1b": "back", "k": "up", "j": "down", "q": "back"}.get(ch, ch)
+
+
+def _menu(title: str, options: list[tuple[str, str]], **how) -> list[int] | None:
+    """Draw a menu, wait for a choice and erase it. Returns the chosen positions, or None to go back."""
+    with _keys():
+        return _draw(title, options, **how)
 
 
 _HELP = {"one": "↑↓ mover · intro elegir", "many": "↑↓ mover · espacio marcar · intro continuar",
          "order": "↑↓ mover · espacio añadir o quitar · el número es la prioridad · intro continuar"}
 
 
-def _menu(title: str, options: list[tuple[str, str]], *, mode: str = "one", chosen: list[int] = (), cursor: int = 0,
+def _draw(title: str, options: list[tuple[str, str]], *, mode: str = "one", chosen: list[int] = (), cursor: int = 0,
           note: list[str] = (), back: bool = False, actions: set[int] = frozenset()) -> list[int] | None:
-    """Draw a menu, wait for a choice and erase it. Returns the chosen positions, or None to go back.
-
-    Choosing one of `actions` in a list returns [that position] at once, whatever was marked.
-    """
+    """Choosing one of `actions` returns [that position] at once, whatever was marked."""
     chosen = list(chosen)
     size = shutil.get_terminal_size()
     width, height = max(30, size.columns - 2), max(3, min(len(options), size.lines - len(note) - 5))
