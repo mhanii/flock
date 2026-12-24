@@ -26,7 +26,7 @@ def reply(summary, status="done", question=None, messages=()):
 
 def task(key, title, what, scope, after=()):
     return {"key": key, "title": title, "what": what, "acceptance": [], "scope": scope, "depends_on": list(after),
-            "verify": [["python", "-c", f"import {key}"]], "role": None, "packs": [], "preview": None}
+            "verify": [["python", "-c", f"import {key}"]], "kind": "general", "difficulty": "normal", "role": None, "packs": [], "preview": None}
 
 
 PLAN = {"summary": "Reservas de pistas de pádel para el club", "questions": [], "tasks": [
@@ -65,7 +65,7 @@ def main() -> int:
     config.save(paths.user_config(), {
         "accounts": {"codex": {"tool": "mock", "env": env, "quota": "manual", "windows": [window("5h", 38, 5), window("7d", 21, 168)]},
                      "antigravity": {"tool": "mock", "env": env, "quota": "manual", "windows": [window("5h", 92, 5), window("7d", 55, 168)]}},
-        "routes": {"default": ["codex/mock@medium", "antigravity/mock@medium"]}, "limits": {"max_parallel": 3}})
+        "work": {"general": {"normal": ["codex/mock@medium", "antigravity/mock@medium"]}}, "limits": {"max_parallel": 3}})
     config.update(paths.user_config(), {"accounts": {"codex": {"max_parallel": 3}}})
     os.chdir(root)
     git.run(root, "init", "-q", "-b", "main")

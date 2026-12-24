@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 
-from flock.common import config as cfg, paths
+from flock.common import config as cfg, paths, proc
 from flock.verify import packs
 
 
@@ -33,13 +32,12 @@ def install(name: str, variant: str | None = None, *, project: Path | None = Non
     """Install the variant's requirements and enable it, for the user or only for one project."""
     pack = _pack(name, variant)
     spec = pack.manifest["variants"][pack.variant]
-    missing = [r for r in spec.get("requires", []) if not shutil.which(r)]
+    missing = [r for r in spec.get("requires", []) if not proc.which(r)]
     if missing:
         raise ValueError(f"La variante '{pack.variant}' necesita {', '.join(missing)}. Instálalo o usa otra variante")
     if spec.get("install") and not ready(name, pack.variant):
         argv = [a.replace("{python}", sys.executable).replace("{pack}", str(pack.path)) for a in spec["install"]]
         root = str(Path(__file__).resolve().parents[2])
-        from flock.common import proc
         env = proc.clean_env({"PYTHONPATH": root, "FLOCK_HOME": str(paths.user_home())})
         if subprocess.run(argv, env=env).returncode:
             raise ValueError(f"No se pudo instalar '{name}'")

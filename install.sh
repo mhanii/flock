@@ -29,4 +29,4 @@ case ":$PATH:" in
   *) echo "Anade esta linea a tu ~/.profile o ~/.zshrc:  export PATH=\"$bin:\$PATH\"" ;;
 esac
 "$bin/flk" --version
-[ "${1:-}" = "--no-setup" ] || "$bin/flk" setup
+[ "${1:-}" = "--no-setup" ] || "$bin/flk" config

@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -25,10 +26,27 @@ _SESSION_VARS = {
 _SESSION_PREFIXES = ("CLAUDE_CODE_", "CURSOR_AGENT", "FLOCK_TASK")
 
 
+def _is_wsl() -> bool:
+    return sys.platform == "linux" and "microsoft" in os.uname().release.lower()
+
+
+def usable_path(path: str) -> str:
+    """WSL adds the Windows PATH, and a Windows npm or python cannot work on Linux files."""
+    if not _is_wsl():
+        return path
+    return os.pathsep.join(p for p in path.split(os.pathsep) if not re.match(r"/mnt/[a-z](/|$)", p))
+
+
+def which(name: str, path: str | None = None) -> str | None:
+    return shutil.which(name, path=usable_path(path if path is not None else os.environ.get("PATH", "")))
+
+
 def clean_env(extra: dict | None = None, *, drop_store_aliases: bool = False) -> dict:
     env = {k: v for k, v in os.environ.items()
            if k.upper() not in _SESSION_VARS and not k.upper().startswith(_SESSION_PREFIXES)}
     env["PYTHONUTF8"] = "1"
+    if "PATH" in env:
+        env["PATH"] = usable_path(env["PATH"])
     if drop_store_aliases and WINDOWS:
         # Codex's sandbox cannot start the Microsoft Store builds of pwsh or python.
         key = next((k for k in env if k.upper() == "PATH"), "PATH")
@@ -178,7 +196,7 @@ def project_python(cwd: Path, path: str | None = None) -> str:
             if exe.is_file():
                 return str(exe)
     own = Path(sys.prefix).resolve()
-    for folder in (path or os.environ.get("PATH", "")).split(os.pathsep):
+    for folder in usable_path(path or os.environ.get("PATH", "")).split(os.pathsep):
         if not folder or "windowsapps" in folder.lower():
             continue  # The Store alias only opens the Store.
         for name in ("python3", "python"):
@@ -196,7 +214,7 @@ def resolve(argv: list[str], env: dict | None = None, cwd: Path = Path(".")) -> 
     name = argv[0]
     if name in ("python", "python3"):
         return [project_python(cwd, path), *argv[1:]]
-    return [shutil.which(name, path=path) or name, *argv[1:]]
+    return [which(name, path) or name, *argv[1:]]
 
 
 def run(argv: list[str], *, cwd: Path, timeout: float, env: dict | None = None) -> Done:

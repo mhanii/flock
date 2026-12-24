@@ -16,7 +16,7 @@ from flock.common import config as cfg, exit_codes, git, io, paths, ui
 
 EPILOG = """\
 Lo habitual:
-  flk setup                      cuentas, cuotas, modelos, roles y packs
+  flk config                     cuentas, quién hace qué, autonomía y packs
   flk run "una API de notas"     planifica, te pide permiso y construye
   flk status · flk dashboard     cómo va
   flk send api "usa SQLite"      habla con un agente (--urgent para interrumpirlo)
@@ -43,9 +43,9 @@ def cmd_run(a) -> int:
     from flock.control import console
     if not paths.user_config().is_file():
         if not ui.interactive():
-            raise ValueError("Falta la configuración inicial: flk setup")
-        from flock.setup import wizard
-        wizard.run()
+            raise ValueError("Falta la configuración inicial: flk config")
+        from flock.setup import menu
+        menu.first_time()
     s = _session(create=True)
     goal = _text(a.goal) if a.goal else ""
     if not goal and a.plan is None:
@@ -56,7 +56,7 @@ def cmd_run(a) -> int:
     single = None
     if a.single:
         single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": [shlex.split(v) for v in a.verify],
-                  "role": a.role, "packs": a.pack}
+                  "role": a.role, "packs": a.pack, "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}
     since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
     s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single)
     s.ensure_supervisor()
@@ -69,7 +69,8 @@ def cmd_run(a) -> int:
 def cmd_spawn(a) -> int:
     s = _session(create=True)
     s.spawn({"key": a.key, "what": _text(a.what), "role": a.role, "packs": a.pack, "scope": a.scope,
-             "verify": [shlex.split(v) for v in a.verify], "depends_on": a.after, "route": a.route}, level=a.level)
+             "verify": [shlex.split(v) for v in a.verify], "depends_on": a.after, "route": a.route,
+             "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}, level=a.level)
     s.ensure_supervisor()
     print(f"{io.slugify(a.key)} en marcha. Síguelo con: flk watch")
     return exit_codes.PASS
@@ -253,7 +254,7 @@ def cmd_quota(a) -> int:
             rows.append([*head, pool + w["window"], f"{ui.bar(w['used_pct'])} {w['used_pct']:>3.0f}%" + (" (antiguo)" if w["stale"] else ""), left])
         for b in e["breakers"]:
             rows.append(["", "", b["pool"], ui.paint("pausada por el proveedor", "red"), f"en {io.human_duration(b['cooldown_until'] - time.time())}"])
-    print(ui.table(rows, ["CUENTA", "MODO", "LÍMITE", "USADO", "SE REINICIA"]) if rows else "No hay cuentas activas. Ejecuta: flk setup")
+    print(ui.table(rows, ["CUENTA", "MODO", "LÍMITE", "USADO", "SE REINICIA"]) if rows else "No hay cuentas activas. Ejecuta: flk config")
     return exit_codes.PASS
 
 
@@ -275,7 +276,7 @@ def _quota_set(a) -> int:
         new["limit_tokens"] = a.limit_tokens
     account["windows"] = [*windows, new]
     account["quota"] = a.mode or ("hybrid" if account.get("quota", "auto") != "manual" else "manual")
-    from flock.setup.wizard import HEADER
+    from flock.setup.menu import HEADER
     cfg.save(paths.user_config(), data, HEADER)
     print(f"{a.account}: {a.window} al {new.get('used_pct', 0)}%, modo {account['quota']}")
     return exit_codes.PASS
@@ -283,14 +284,14 @@ def _quota_set(a) -> int:
 
 def cmd_accounts(a) -> int:
     from flock.adapters import registry
-    from flock.setup import detect
-    from flock.setup.wizard import HEADER
+    from flock.setup import detect, menu
+    from flock.setup.menu import HEADER
     data = cfg.read(paths.user_config())
     accounts = data.setdefault("accounts", {})
     if a.action == "list":
         rows = [[n, registry.get(x["tool"])["title"], "activa" if x.get("enabled", True) else "desactivada", x.get("quota", "auto"),
                  x.get("billing", "subscription")] for n, x in accounts.items()]
-        print(ui.table(rows, ["CUENTA", "HERRAMIENTA", "ESTADO", "CUOTA", "PAGO"]) if rows else "No hay cuentas. Ejecuta: flk setup")
+        print(ui.table(rows, ["CUENTA", "HERRAMIENTA", "ESTADO", "CUOTA", "PAGO"]) if rows else "No hay cuentas. Ejecuta: flk config")
         found = [n for n in detect.accounts() if n not in accounts]
         if found:
             print(f"Detectadas sin añadir: {', '.join(found)}. Añádelas con: flk accounts add NOMBRE")
@@ -309,17 +310,20 @@ def cmd_accounts(a) -> int:
             raise ValueError(f"Indica la herramienta: flk accounts add {a.name} --tool codex")
         if a.api:
             accounts[a.name]["billing"] = "api"
+        entry = menu.snapshot({a.name: accounts[a.name]})[a.name]
+        print(f"{a.name}: {menu.describe_windows(entry)}")
+        order = menu.join_general(data, a.name, {a.name: entry["models"]})
+        print(f"Orden general: {' → '.join(order)}. Cámbialo con: flk config preferencias")
     elif a.name not in accounts:
         raise ValueError(f"No existe la cuenta '{a.name}'")
     elif a.action == "login":
         return detect.login(accounts[a.name])
     elif a.action == "remove":
         del accounts[a.name]
-        routes = data.get("routes", {})
-        for table in (*([routes] if routes else []), *data.get("roles", {}).values()):
-            for key, value in table.items():
-                if isinstance(value, list):
-                    table[key] = [r for r in value if r.partition("/")[0] != a.name]
+        for prefs in data.get("work", {}).values():
+            for level in cfg.DIFFICULTY:
+                if level in prefs:
+                    prefs[level] = [r for r in prefs[level] if r.partition("/")[0].partition("@")[0] != a.name]
     else:
         accounts[a.name]["enabled"] = a.action == "enable"
     cfg.save(paths.user_config(), data, HEADER)
@@ -340,46 +344,62 @@ def cmd_models(a) -> int:
     return exit_codes.PASS
 
 
-def cmd_routes(a) -> int:
-    """flk routes default a/x@medium b/y   ·   flk routes role:frontend a/z"""
+def cmd_prefer(a) -> int:
+    """flk prefer frontend agy/x codex/y@high --advanced"""
     from flock.budget import routing
-    from flock.setup.wizard import HEADER
-    config = cfg.load(_root())
-    if not a.name:
-        rows = [[k, ", ".join(v) or ui.paint("como default", "dim")] for k, v in config["routes"].items()]
-        rows += [[f"role:{k}", ", ".join(v.get("route", [])) or ui.paint("como default", "dim")] for k, v in config["roles"].items()]
-        print(ui.table(rows, ["PARA", "CUENTAS Y MODELOS, EN ORDEN"]))
+    from flock.setup import menu
+    if not a.kind:
+        print(menu.work_table(cfg.load(_root())))
         return exit_codes.PASS
+    kind = menu.kind_named(a.kind)
+    config = cfg.load(_root())
+    if not a.route and a.only is None and not a.clear:
+        raise ValueError(f"Di quién, en orden: flk prefer {a.kind} cuenta/modelo cuenta/modelo. Para elegir de una lista: flk config preferencias")
+    if a.advanced and kind in ("plan", "review"):
+        raise ValueError(f"'{cfg.WORK[kind]}' no distingue entre normal y avanzado")
     for route in a.route:
         routing.parse(route, config)
-    kind, _, role = a.name.partition(":")
-    if kind == "role" and role:
-        change = {"roles": {role: {"route": a.route}}}
-    elif a.name in cfg.DEFAULTS["routes"]:
-        change = {"routes": {a.name: a.route}}
-    else:
-        raise ValueError(f"Usa {', '.join(cfg.DEFAULTS['routes'])} o role:NOMBRE")
-    cfg.update(paths.user_config(), change, HEADER)
-    print("Guardado.")
+    level = "advanced" if a.advanced else "normal"
+    menu.save_work(kind, level, a.route if a.route or a.clear else None, a.only)
+    print(menu.work_table(cfg.load(_root())))
     return exit_codes.PASS
 
 
+def cmd_change(a) -> int:
+    s = _session()
+    task = s.change_task(a.key, kind=_kind(a.kind), difficulty=a.difficulty and {"avanzado": "advanced"}.get(a.difficulty, a.difficulty), route=a.route)
+    print(f"{task['key']}: {cfg.WORK[task['kind']].lower()}" + (" avanzado" if task["difficulty"] == "advanced" else "")
+          + (f", con {task['route']}" if task["route"] else ""))
+    return exit_codes.PASS
+
+
+def _kind(text: str | None) -> str | None:
+    if text is None:
+        return None
+    from flock.setup import menu
+    kind = menu.kind_named(text)
+    if kind not in cfg.TASK_KINDS:
+        raise ValueError(f"Una tarea puede ser: {', '.join(cfg.WORK[k].lower() for k in cfg.TASK_KINDS)}")
+    return kind
+
+
 # ------------------------------------------------------------------ setup
-def cmd_setup(a) -> int:
-    from flock.setup import wizard
-    if a.yes:
-        chosen = dict(p.partition("=")[::2] if "=" in p else (p, True) for p in a.pack)
+def cmd_config(a) -> int:
+    from flock.setup import menu
+    if getattr(a, "yes", False):
         from flock.verify import packs
-        found = packs.available()
+        chosen, found = dict(p.partition("=")[::2] if "=" in p else (p, True) for p in a.pack), packs.available()
         for name, variant in chosen.items():
             if name not in found:
                 raise ValueError(f"No existe el pack '{name}'")
             chosen[name] = found[name][1].get("default_variant") if variant is True else variant
-        wizard.automatic(level=a.level, permission=a.permissions, chosen_packs=chosen, only=a.accounts.split(",") if a.accounts else None)
+        menu.automatic(level=a.level, permission=a.permissions, chosen_packs=chosen, only=a.accounts.split(",") if a.accounts else None)
+    elif not sys.stdin.isatty():
+        if not paths.user_config().is_file():
+            raise ValueError("El menú necesita una terminal. Sin ella: flk config --yes")
+        print(menu.summary(cfg.load(_root())))
     else:
-        if not sys.stdin.isatty():
-            raise ValueError("El asistente necesita una terminal. Sin ella: flk setup --yes")
-        wizard.run()
+        menu.run(a.section)
     return exit_codes.PASS
 
 
@@ -419,11 +439,11 @@ def cmd_pack(a) -> int:
 
 
 def cmd_skill(a) -> int:
-    from flock.setup import wizard
-    targets = {k.split()[0].lower(): v for k, v in wizard.SKILL_TARGETS.items()}
+    from flock.setup import menu
+    targets = {k.split()[0].lower(): v for k, v in menu.SKILL_TARGETS.items()}
     if a.target not in targets:
         raise ValueError(f"Destinos: {', '.join(targets)}")
-    print(f"Instalada en {wizard.install_skill(targets[a.target])}")
+    print(f"Instalada en {menu.install_skill(targets[a.target])}")
     return exit_codes.PASS
 
 
@@ -469,6 +489,8 @@ def parser() -> argparse.ArgumentParser:
     level = arg("--level", choices=cfg.LEVELS, help="autonomía: L0 manual ... L3 autónomo")
     many = {"action": "append", "default": []}
     extra = [arg("--role", help="rol opcional"), arg("--pack", **many, help="pack que debe usar (repetible)"),
+             arg("--kind", help="tipo de trabajo: frontend, backend, datos, pruebas, documentación o general"),
+             arg("--advanced", action="store_true", help="trabajo difícil: usa tus modelos para lo avanzado"),
              arg("--verify", **many, help='comando que lo demuestra, p. ej. "npm test" (repetible)')]
     add("run", cmd_run, "planifica y construye un objetivo", arg("goal", nargs="?", help="qué quieres, o - para leerlo de la entrada"),
         level, arg("--budget", type=float, help="límite en USD para cuentas de API"), arg("--plan", help="usa este plan JSON, sin gastar tokens en planificar"),
@@ -503,12 +525,22 @@ def parser() -> argparse.ArgumentParser:
         arg("action", nargs="?", choices=("list", "add", "remove", "login", "enable", "disable"), default="list"), arg("name", nargs="?"),
         arg("--tool"), arg("--api", action="store_true", help="de pago por uso: cuenta para el presupuesto en USD"))
     add("models", cmd_models, "modelos disponibles", arg("account", nargs="?"))
-    add("routes", cmd_routes, "qué modelo usa cada cosa", arg("name", nargs="?", help="default, escalated, planner, critic o role:NOMBRE"),
-        arg("route", nargs="*", help="cuenta/modelo@esfuerzo, en orden de preferencia"))
+    add("prefer", cmd_prefer, "quién hace cada tipo de trabajo, por orden",
+        arg("kind", nargs="?", help="general, frontend, backend, datos, pruebas, documentación, planificar o revisar"),
+        arg("route", nargs="*", help="cuenta/modelo@esfuerzo, de más a menos preferido"),
+        arg("--advanced", action="store_true", help="para el trabajo difícil de ese tipo"),
+        arg("--only", action="store_true", default=None, help="solo estos: si no pueden, espera"),
+        arg("--any", dest="only", action="store_false", default=None, help="si no pueden, sigue con los generales"),
+        arg("--clear", action="store_true", help="vuelve a usar los generales"))
+    add("change", cmd_change, "corrige una tarea que aún no ha empezado", arg("key"), arg("--kind"),
+        arg("--difficulty", choices=("normal", "avanzado", "advanced")), arg("--route", help="cuenta/modelo@esfuerzo, solo para esta tarea"))
     add("pack", cmd_pack, "packs opcionales", arg("action", nargs="?", choices=("list", "install", "enable", "disable"), default="list"),
         arg("name", nargs="?"), arg("--variant"), arg("--project", action="store_true", help="solo en este proyecto"))
-    add("setup", cmd_setup, "asistente de configuración", arg("--yes", action="store_true", help="sin preguntas"), level,
-        arg("--permissions", choices=cfg.PERMISSIONS), arg("--pack", **many, help="NOMBRE=VARIANTE"), arg("--accounts", help="solo estas, con comas"))
+    auto = [arg("--yes", action="store_true", help="sin preguntas, con lo que detecte"), level, arg("--permissions", choices=cfg.PERMISSIONS),
+            arg("--pack", **many, help="NOMBRE=VARIANTE"), arg("--accounts", help="solo estas, con comas")]
+    add("config", cmd_config, "configura cuentas, preferencias y autonomía con un menú",
+        arg("section", nargs="?", choices=("cuentas", "preferencias", "autonomia", "packs", "avanzado", "probar"), help="ve directo a un apartado"), *auto)
+    add("setup", cmd_config, "igual que config", *auto, section=None)
     add("init", cmd_init, "prepara la carpeta actual", arg("--hook", action="store_true", help="instala también el hook pre-commit"))
     add("doctor", cmd_doctor, "comprueba que todo funciona")
     add("dashboard", cmd_dashboard, "panel en el navegador", arg("--port", type=int, default=8765), arg("--no-open", action="store_true"))

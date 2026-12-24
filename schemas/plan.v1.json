@@ -22,6 +22,8 @@
         "required": [
           "key",
           "title",
+          "kind",
+          "difficulty",
           "what",
           "acceptance",
           "scope",
@@ -37,6 +39,24 @@
           },
           "title": {
             "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "general",
+              "frontend",
+              "backend",
+              "data",
+              "tests",
+              "docs"
+            ]
+          },
+          "difficulty": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "advanced"
+            ]
           },
           "what": {
             "type": "string"

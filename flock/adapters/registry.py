@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from flock.common import io, paths, schema
+from flock.common import io, paths, proc, schema
 
 MANIFESTS = Path(__file__).with_name("manifests")
 
@@ -62,7 +62,7 @@ def find_command(tool: str, override: str | None = None) -> str | None:
     command = override or get(tool)["command"]
     if command == "{python}":
         return sys.executable
-    found = shutil.which(os.path.expanduser(command))
+    found = proc.which(os.path.expanduser(command))
     if found:
         return found
     home = Path.home()

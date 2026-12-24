@@ -135,13 +135,18 @@ class Quota:
             return auto
         return self._manual(account, now) or auto
 
+    def ceiling(self, account: str) -> float:
+        """How far Flock may use an account: what the person set for it, or all but the general reserve."""
+        own = self.config["accounts"].get(account, {}).get("use_up_to")
+        return float(own if own is not None else 100 - float(self.config["quota"]["reserve_pct"]))
+
     def check(self, account: str, pool: str, now: float | None = None) -> tuple[bool, float, str, float]:
         """(available, wake time if not, reason, % left in the tightest window)."""
         now = now or time.time()
         for r in self._all("SELECT * FROM breaker WHERE account=? AND pool=?", account, pool):
             if r["cooldown_until"] > now:
                 return False, r["cooldown_until"], f"límite del proveedor: {r['last_error']}", 0.0
-        ceiling = 100.0 - float(self.config["quota"]["reserve_pct"])
+        ceiling = self.ceiling(account)
         left, wake, reason = 100.0, 0.0, ""
         for w in self.windows(account, now):
             if w["pool"] not in (pool, "default"):
@@ -149,7 +154,7 @@ class Quota:
             left = min(left, 100.0 - w["used_pct"])
             if w["used_pct"] >= ceiling:
                 wake = max(wake, w["resets_at"] or now + 900)
-                reason = f"{w['window']} al {w['used_pct']:.0f}% (reserva {self.config['quota']['reserve_pct']}%)"
+                reason = f"{w['window']} al {w['used_pct']:.0f}%, tope {ceiling:.0f}%"
         return not reason, wake, reason, left
 
     def snapshot(self) -> list[dict]:
@@ -164,7 +169,8 @@ class Quota:
             out.append({
                 "account": name, "tool": account["tool"], "enabled": account.get("enabled", True),
                 "billing": account.get("billing", "subscription"), "mode": account.get("quota", "auto"),
-                "windows": self.windows(name, now), "breakers": breakers,
+                "windows": self.windows(name, now), "breakers": breakers, "use_up_to": self.ceiling(name),
+                "max_parallel": int(account.get("max_parallel", 2)),
                 "checked_at": probe[0]["at"] if probe else None, "error": probe[0]["error"] if probe else "",
                 "models": self.models(name),
                 "last_24h": {"turns": day["n"], "input": day["i"] or 0, "cached": day["c"] or 0,

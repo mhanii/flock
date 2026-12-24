@@ -10,7 +10,7 @@ commands. You do not relay messages, review logs or merge by hand.
 
 ## Start
 
-1. `flk status`. If there is open work, continue with it. If `flk` reports missing configuration, ask the user to run `flk setup`.
+1. `flk status`. If there is open work, continue with it. If `flk` reports missing configuration, ask the user to run `flk config`.
 2. `flk quota` shows what each subscription has left. Flock already avoids exhausted accounts.
 3. Choose one:
    - Let Flock plan: `flk run "goal" --detach`

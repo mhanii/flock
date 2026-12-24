@@ -20,9 +20,9 @@ def reply(status="done", summary="hecho", messages=(), question=None, preview=No
     return {"status": status, "summary": summary, "question": question, "messages": list(messages), "preview": preview}
 
 
-def task(key, *, scope=(), after=(), verify=(), what="", role=None, packs=()) -> dict:
+def task(key, *, scope=(), after=(), verify=(), what="", role=None, packs=(), kind="general", difficulty="normal") -> dict:
     return {"key": key, "title": f"Tarea {key}", "what": what or f"Do {key}", "acceptance": [], "scope": list(scope),
-            "depends_on": list(after), "verify": [list(v) for v in verify], "role": role, "packs": list(packs), "preview": None}
+            "kind": kind, "difficulty": difficulty, "depends_on": list(after), "verify": [list(v) for v in verify], "role": role, "packs": list(packs), "preview": None}
 
 
 def plan(*tasks) -> dict:
@@ -44,7 +44,7 @@ class TeamTest(unittest.TestCase):
         self.script = self.tmp / "script.json"
         accounts = {k: {**a, "env": {"FLOCK_MOCK_SCRIPT": str(self.script)}} for k, a in self.accounts.items()}
         config.save(paths.user_config(), config.merge(
-            {"accounts": accounts, "routes": {"default": [f"{k}/mock" for k in accounts]}, "critic": {"mode": "off"}}, self.settings))
+            {"accounts": accounts, "work": {"general": {"normal": [f"{k}/mock" for k in accounts]}}, "critic": {"mode": "off"}}, self.settings))
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         git.run(self.repo, "init", "-q", "-b", "main")

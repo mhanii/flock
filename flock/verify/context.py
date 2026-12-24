@@ -4,7 +4,6 @@ from __future__ import annotations
 from pathlib import Path
 import platform
 import re
-import shutil
 
 from flock.common import paths, proc
 
@@ -42,6 +41,7 @@ PLANNER = """You plan work for a small team of coding agents. Read what you need
 - depends_on: keys whose finished code is needed. Leave it empty whenever a clear interface is enough.
 - verify: commands that prove it works, each one a list of arguments. There is no shell: no pipes, &&, redirections or variables. Use tools listed in Environment. They must exit by themselves and fail when the work is wrong.
 - acceptance: 2 to 5 checks a user would care about.
+- kind: what the task is mostly about: frontend, backend, data, tests, docs, or general when none fits. difficulty: "advanced" only when a cheaper model would probably get it wrong (subtle logic, concurrency, security, rich interaction, a visual design that matters). Most tasks are "normal". The human has chosen a model for each combination, so do not name models.
 - role: one of the available roles only if it helps, otherwise null. packs: the available packs that apply, otherwise [].
 - preview: for a UI, the server command with {port}, its url with {port} and the routes; null otherwise or for static files.
 - questions: at most 2, only if the answer would change the plan. Otherwise make a sensible choice and state it in summary.
@@ -82,7 +82,7 @@ def list_roles(root: Path | None = None) -> dict[str, str]:
 def environment(root: Path) -> str:
     """What verify commands can use here. Saves the planner and the workers from guessing."""
     found = [t for t in ("git", "node", "npm", "pnpm", "yarn", "bun", "deno", "cargo", "go", "java", "dotnet", "uv", "docker")
-             if shutil.which(t)]
+             if proc.which(t)]
     version, *modules = proc.run(
         ["python", "-c", "import sys, importlib.util as u;print('%d.%d' % sys.version_info[:2], *[m for m in ('pytest','ruff',"
                          "'mypy','flask','fastapi','django') if u.find_spec(m)])"], cwd=root, timeout=20).output.split() or ["?"]

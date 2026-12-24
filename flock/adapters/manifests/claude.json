@@ -66,5 +66,6 @@
     "sonnet",
     "opus",
     "haiku"
-  ]
+  ],
+  "install": "npm install -g @anthropic-ai/claude-code"
 }

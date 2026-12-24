@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS runs (
   branch TEXT, worktree TEXT, summary TEXT, plan_session TEXT, reviewed INTEGER DEFAULT 0, prepared TEXT DEFAULT '[]',
   budget_usd REAL, warned INTEGER DEFAULT 0, created_at REAL, finished_at REAL);
 CREATE TABLE IF NOT EXISTS tasks (
-  id TEXT PRIMARY KEY, run_id TEXT, key TEXT, title TEXT, what TEXT, acceptance TEXT DEFAULT '[]', scope TEXT DEFAULT '[]',
+  id TEXT PRIMARY KEY, run_id TEXT, key TEXT, title TEXT, what TEXT, kind TEXT DEFAULT 'general',
+  difficulty TEXT DEFAULT 'normal', acceptance TEXT DEFAULT '[]', scope TEXT DEFAULT '[]',
   depends_on TEXT DEFAULT '[]', verify TEXT DEFAULT '[]', role TEXT, packs TEXT DEFAULT '[]', preview TEXT, route TEXT,
   status TEXT, reason TEXT DEFAULT '', wake_at REAL DEFAULT 0, attempt INTEGER DEFAULT 0, same_errors INTEGER DEFAULT 0,
   fingerprint TEXT DEFAULT '', scope_strikes INTEGER DEFAULT 0, escalated INTEGER DEFAULT 0, failure TEXT DEFAULT '',
@@ -68,6 +69,10 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(_SCHEMA)
+        have = {r["name"] for r in self._db.execute("PRAGMA table_info(tasks)")}
+        for column, default in (("kind", "general"), ("difficulty", "normal")):  # Projects started with 0.1.0.
+            if column not in have:
+                self._db.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT DEFAULT '{default}'")
 
     def close(self) -> None:
         with self._lock:
@@ -143,6 +148,7 @@ class Store:
         task_id = io.new_id("t-")
         count = self.one("SELECT COUNT(*) n FROM tasks WHERE run_id=?", run_id)["n"]
         fields = {k: spec.get(k) for k in ("key", "title", "what", "role", "preview", "route")}
+        fields |= {"kind": spec.get("kind") or "general", "difficulty": spec.get("difficulty") or "normal"}
         lists = {k: spec.get(k) or [] for k in ("acceptance", "scope", "depends_on", "verify", "packs")}
         self.insert("tasks", id=task_id, run_id=run_id, position=count, status="pending", updated_at=time.time(),
                     **fields, **lists, **extra)

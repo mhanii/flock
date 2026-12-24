@@ -300,12 +300,13 @@ class Engine:
             elif t["status"] == "ready" and t["wake_at"] <= now and spend:
                 if frozen and not t["worktree"]:
                     continue  # An unacknowledged alert stops new workers, not those already at it.
-                choice = self._reserve("default", t["role"], escalated=bool(t["escalated"]), override=t["route"],
-                                       prefer=t["session_account"])
+                last = self.store.one("SELECT escalated FROM turns WHERE task_id=? AND kind='worker' ORDER BY id DESC LIMIT 1", t["id"])
+                choice = self._reserve(t["kind"], t["difficulty"], escalated=bool(t["escalated"]), override=t["route"],
+                                       session=(t["session_account"], bool(last and last["escalated"])) if t["session_id"] else None)
                 if choice.route:
                     self._set(t, status="running", started_at=now, reason="", account=choice.route.account,
                               model=choice.route.model, step="", step_at=now)
-                    self._spawn(name, self._work, t["id"], choice.route)
+                    self._spawn(name, self._work, t["id"], choice.route, choice.reason)
                 elif choice.wake_at:
                     if choice.wake_at - now > 60 and t["reason"] != choice.reason:
                         self.store.event("quota", f"{t['key']} espera cuota hasta {time.strftime('%d/%m %H:%M', time.localtime(choice.wake_at))}: "
@@ -356,9 +357,9 @@ class Engine:
         return bool(reason)
 
     # ================================================================ accounts
-    def _reserve(self, kind: str, role: str | None = None, **options) -> Choice:
+    def _reserve(self, kind: str, difficulty: str = "normal", **options) -> Choice:
         with self.pick_lock:
-            choice = self.router.pick(kind, role, busy=self.busy, skip=set(self.broken), **options)
+            choice = self.router.pick(kind, difficulty, busy=self.busy, skip=set(self.broken), **options)
             if choice.route:
                 self.busy[choice.route.account] += 1
             return choice
@@ -448,7 +449,7 @@ class Engine:
             env=self._environment(), roles=roles, packs=self.packs, always=self.config["verify"]["commands"], notes=extra)
         self.store.event("plan", "Preparando el plan", run_id)
         for attempt in range(2):
-            result, problem = self._ask_model(run_id, None, "planner", lambda r: invoke.Turn(
+            result, problem = self._ask_model(run_id, None, "plan", lambda r: invoke.Turn(
                 prompt, tree, model=r.model, effort=r.effort, schema="plan", permission="read_only", timeout_s=900,
                 log_path=self._logs(run_id, "plan") / f"{int(time.time())}.log"), stop=stop)
             if result is None or result.error_kind == "interrupted":
@@ -471,7 +472,7 @@ class Engine:
         self.accept_plan(run, plan, remarks)
 
     def accept_plan(self, run: dict, plan: dict, remarks: list[str]) -> None:
-        text = plans.render(plan, remarks)
+        text = plans.render(plan, remarks, self.router.preview)
         with self.store.tx():
             self.store.execute("DELETE FROM tasks WHERE run_id=?", run["id"])
             for spec in plan["tasks"]:
@@ -551,7 +552,7 @@ class Engine:
             extra=[p.hook("context", tree, values) for p in used])
         return context.join(context.worker_static(role, used), dynamic)
 
-    def _work(self, task_id: str, route: Route) -> None:
+    def _work(self, task_id: str, route: Route, why: str = "") -> None:
         job = self.jobs[f"task:{task_id}"]
         inbox, sessions = [], []
         try:
@@ -564,7 +565,8 @@ class Engine:
             inbox = mail.take(self.store, run["id"], task["key"])
             prompt = self._prompt(run, task, role, inbox, resumed)
             self.store.event("turn", f"{task['key']} {'continúa' if resumed else 'empieza'} en {route}"
-                                     + (" (modelo reforzado)" if task["escalated"] else ""), run["id"], task_id)
+                                     + (" (modelo reforzado)" if task["escalated"] else "")
+                                     + (f". No usa {why}" if why else ""), run["id"], task_id)
 
             def on_session(session: str) -> None:
                 sessions.append(session)
@@ -760,7 +762,7 @@ class Engine:
                 copy = folder / f"screenshot-{n + 1}{Path(image).suffix}"
                 copy.write_bytes(Path(image).read_bytes())
                 copies.append(str(copy))
-            result, problem = self._ask_model(run["id"], task["id"] if task else None, "critic", lambda r: invoke.Turn(
+            result, problem = self._ask_model(run["id"], task["id"] if task else None, "review", lambda r: invoke.Turn(
                 prompt, folder, model=r.model, effort=r.effort, schema="review", permission="read_only", images=copies,
                 timeout_s=600, log_path=logs / f"{int(time.time())}_{io.slugify(name)}.log"), avoid_tool=author)
         if result is None or not result.ok:

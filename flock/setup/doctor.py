@@ -11,7 +11,7 @@ from flock.budget import probes
 from flock.budget.quota import Quota
 from flock.common import config as cfg, git, paths, ui
 from flock.setup import pack_admin
-from flock.setup.wizard import describe_windows
+from flock.setup.menu import describe_windows
 
 
 def run(root: Path | None) -> int:
@@ -33,7 +33,7 @@ def run(root: Path | None) -> int:
         line(False, "Configuración", str(exc))
         return 1
     active = {n: a for n, a in config["accounts"].items() if a.get("enabled", True)}
-    line(bool(active), "Cuentas", f"{len(active)} activas", "flk setup")
+    line(bool(active), "Cuentas", f"{len(active)} activas", "flk config")
     quota = Quota(config)
     try:
         errors = probes.refresh(quota)

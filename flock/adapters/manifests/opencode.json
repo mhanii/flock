@@ -50,5 +50,6 @@
   },
   "pools": [],
   "efforts": [],
-  "suggested_models": []
+  "suggested_models": [],
+  "install": "npm install -g opencode-ai"
 }

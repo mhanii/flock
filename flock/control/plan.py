@@ -1,7 +1,7 @@
 """Check a plan with code, and repair what does not need another model call."""
 from __future__ import annotations
 
-from flock.common import io, schema
+from flock.common import config as cfg, io, schema
 from flock.verify import commands, scope
 
 MAX_TASKS = 8
@@ -76,13 +76,25 @@ def check(plan: dict | None, *, roles: set[str], packs: set[str]) -> tuple[dict 
     return {**plan, "tasks": tasks}, [], notes
 
 
-def render(plan: dict, notes: list[str]) -> str:
-    """The plan as a person reads it before approving."""
+# What a plan written by hand may leave out.
+OPTIONAL = {"kind": "general", "difficulty": "normal", "acceptance": [], "scope": [], "depends_on": [], "verify": [],
+            "role": None, "packs": [], "preview": None}
+
+
+def complete(plan: dict) -> dict:
+    tasks = [{**OPTIONAL, "title": t.get("what", "")[:70], **t} for t in plan.get("tasks", []) if isinstance(t, dict)]
+    return {"summary": "", "questions": [], **plan, "tasks": tasks}
+
+
+def render(plan: dict, notes: list[str], who=lambda task: "") -> str:
+    """The plan as a person reads it before approving. `who` tells which model would do each task."""
     lines = [plan["summary"], ""]
     for number, t in enumerate(plan["tasks"], 1):
         after = f" · después de {', '.join(t['depends_on'])}" if t["depends_on"] else ""
         extras = [x for x in (t["role"] and f"rol {t['role']}", t["packs"] and f"pack {', '.join(t['packs'])}") if x]
         lines.append(f"{number}. {t['key']}: {t['title']}{after}" + (f" · {' · '.join(extras)}" if extras else ""))
+        level = " avanzado" if t["difficulty"] == "advanced" else ""
+        lines.append(f"   {cfg.WORK[t['kind']].lower()}{level}" + (f" → {w}" if (w := who(t)) else ""))
         if t["scope"]:
             lines.append(f"   archivos: {', '.join(t['scope'])}")
         for argv in t["verify"]:

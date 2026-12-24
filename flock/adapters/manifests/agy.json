@@ -92,5 +92,6 @@
   "suggested_models": [
     "gemini-4-neon-medium",
     "gemini-helium-medium"
-  ]
+  ],
+  "install": "mira https://antigravity.google/docs"
 }

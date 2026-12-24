@@ -12,12 +12,19 @@ from flock.common import io, paths
 LEVELS = ("L0", "L1", "L2", "L3")
 PERMISSIONS = ("sandbox", "auto", "bypass")
 
+# What a piece of work is about. The person decides who does each one; the planner only says which is which.
+WORK = {
+    "general": "General", "frontend": "Frontend", "backend": "Backend", "data": "Datos", "tests": "Pruebas",
+    "docs": "Documentación", "plan": "Planificar", "review": "Revisar"}
+TASK_KINDS = [k for k in WORK if k not in ("plan", "review")]
+DIFFICULTY = ("normal", "advanced")
+
 DEFAULTS: dict = {
     "autonomy": {"level": "L1"},
     "permissions": "auto",
     "accounts": {},
-    "routes": {"default": [], "escalated": [], "planner": [], "critic": []},
-    "roles": {},
+    "work": {},
+    "roles": [],
     "packs": {},
     "quota": {"reserve_pct": 10, "warn_pct": 90, "refresh_s": 300, "strategy": "priority"},
     "limits": {"max_parallel": 3, "max_attempts": 4, "max_identical_errors": 3, "task_timeout_m": 30,
@@ -86,12 +93,24 @@ def validate(config: dict) -> list[str]:
             out.append(f"accounts.{name} necesita 'tool'")
         elif account.get("quota", "auto") not in ("auto", "manual", "hybrid"):
             out.append(f"accounts.{name}.quota debe ser auto, manual o hybrid")
-    for where, routes in (*((f"routes.{k}", v) for k, v in config["routes"].items()),
-                          *((f"roles.{k}.route", v.get("route", [])) for k, v in config["roles"].items())):
-        for route in routes:
-            account = str(route).partition("/")[0]
-            if account not in config["accounts"]:
-                out.append(f"{where} usa la cuenta '{account}', que no existe")
+        elif not 1 <= account.get("use_up_to", 100) <= 100:
+            out.append(f"accounts.{name}.use_up_to debe estar entre 1 y 100")
+    if not isinstance(config["roles"], list):
+        out.append('roles es una lista de nombres, p. ej. ["qa", "security"]. El modelo se elige en [work]')
+    for kind, prefs in config["work"].items():
+        if kind not in WORK:
+            out.append(f"work.{kind} no existe. Usa: {', '.join(WORK)}")
+            continue
+        for key, value in prefs.items():
+            if key == "only":
+                continue
+            if key not in DIFFICULTY or not isinstance(value, list):
+                out.append(f"work.{kind}.{key} no es válido: usa normal, advanced (listas) u only")
+                continue
+            for route in value:
+                account = str(route).partition("/")[0].partition("@")[0]
+                if account not in config["accounts"]:
+                    out.append(f"work.{kind}.{key} usa la cuenta '{account}', que no existe")
     return out
 
 

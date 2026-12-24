@@ -187,6 +187,9 @@
       "items": {
         "type": "string"
       }
+    },
+    "install": {
+      "type": "string"
     }
   }
 }

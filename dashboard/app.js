@@ -266,7 +266,7 @@ function work() {
 // ---------------------------------------------------------------- side
 function quota(accounts, now) {
   const active = accounts.filter((a) => a.enabled);
-  if (!active.length) return h("p", { class: "muted" }, "No hay cuentas activas. Ejecuta flk setup en una terminal.");
+  if (!active.length) return h("p", { class: "muted" }, "No hay cuentas activas. Ejecuta flk config en una terminal.");
   return active.map((a) => h("div", { class: "account" },
     h("h3", {}, a.account),
     a.breakers.map((b) => h("p", { class: "doing bad" }, `Pausada por el proveedor, vuelve en ${span(b.cooldown_until - now)}`)),

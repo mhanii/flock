@@ -102,8 +102,9 @@ class Money(unittest.TestCase):
         self.config = config.merge(config.DEFAULTS, {
             "accounts": {"a": {"tool": "codex"}, "b": {"tool": "agy"}, "m": {"tool": "mock", "quota": "manual", "windows": [
                 {"name": "semana", "hours": 168, "limit_tokens": 1000, "used_pct": 50, "resets_at": io.iso(now + 3600), "set_at": io.iso(now - 5)}]}},
-            "routes": {"default": ["a/luna@low", "b/gemini-helium-medium"], "escalated": ["b/gemini-4-neon-high"]},
-            "roles": {"qa": {"route": ["b/claude-x"]}}})
+            "work": {"general": {"normal": ["a/luna@low", "b/gemini-helium-medium"]},
+                     "frontend": {"normal": ["a/luna@medium"], "advanced": ["b/gemini-4-neon-high", "a/luna@high"]},
+                     "tests": {"normal": ["b/claude-x"], "only": True}, "review": {"normal": ["a/luna@low"]}}})
         self.quota = Quota(self.config, Path(tmp.name) / "q.db")
         self.addCleanup(self.quota.close)
         self.router = Router(self.config, self.quota)
@@ -120,16 +121,49 @@ class Money(unittest.TestCase):
         self.assertAlmostEqual(self.quota.windows("m")[0]["used_pct"], 90)
         self.assertEqual(self.quota.windows("m", now=time.time() + 7200)[0]["used_pct"], 0)
 
-    def test_routes(self):
-        self.assertEqual(str(self.router.pick().route), "a/luna@low")
-        self.assertEqual(str(self.router.pick(escalated=True).route), "b/gemini-4-neon-high")
-        self.assertEqual(str(self.router.pick(role="qa").route), "b/claude-x")
-        self.assertEqual(self.router.pick(busy={"a": 2}).route.account, "b")
-        self.assertEqual(self.router.pick(avoid_tool="codex").route.account, "b")
+    def who(self, *args, **kw):
+        return str(self.router.pick(*args, **kw).route)
+
+    def test_the_order_of_the_person_wins(self):
+        self.assertEqual(self.who(), "a/luna@low")
+        self.assertEqual(self.who("frontend"), "a/luna@medium")
+        self.assertEqual(self.who("frontend", "advanced"), "b/gemini-4-neon-high")
+        self.assertEqual(self.who("backend"), "a/luna@low", "work without preferences uses the general list")
+        self.assertEqual(self.who("backend", "advanced"), "a/luna@high", "hard work without preferences gets more effort")
+        self.assertEqual((parse("a/org/model@high", self.config).model, parse("a", self.config).model), ("org/model", ""))
+
+    def test_the_order_changes_only_for_a_reason_and_says_it(self):
+        self.quota.record_windows("b", [{"pool": "Gemini Models", "window": "5h", "used_pct": 95, "resets_at": time.time() + 999}])
+        choice = self.router.pick("frontend", "advanced")
+        self.assertEqual(str(choice.route), "a/luna@high")
+        self.assertIn("b: 5h al 95%", choice.reason)
+        self.assertEqual(self.router.pick(busy={"a": 2}).route, None)
+        self.assertIn("ocupada", self.router.pick(busy={"a": 2}).reason)
+        self.assertEqual(self.router.pick("frontend").reason, "")
+
+    def test_when_the_list_runs_out_the_general_one_follows_unless_only(self):
         self.quota.trip("a", "default", "429", 60)
+        self.assertEqual(self.who("frontend"), "b/gemini-helium-medium")
+        self.quota.trip("b", "Claude and GPT models", "429", 60)
+        self.assertIsNone(self.router.pick("tests").route)
+        self.assertGreater(self.router.pick("tests").wake_at, time.time())
+
+    def test_a_failure_goes_to_the_chosen_strong_model_and_stays_there(self):
+        self.assertEqual(self.who("frontend", escalated=True, session=("a", False)), "b/gemini-4-neon-high")
+        self.assertEqual(self.who("frontend", escalated=True, session=("a", True)), "a/luna@high")
+        self.assertEqual(self.who("backend", escalated=True, session=("a", False)), "a/luna@high")
+        self.assertEqual(self.who("frontend", session=("b", False)), "b/gemini-helium-medium", "keeps the open conversation")
+
+    def test_reviews_go_to_another_vendor_unless_the_person_chose(self):
+        self.assertEqual(self.who("review", avoid_tool="codex"), "a/luna@low")
+        del self.config["work"]["review"]
+        self.assertEqual(self.router.pick("review", avoid_tool="codex").route.account, "b")
+
+    def test_each_account_has_its_own_ceiling(self):
+        self.config["accounts"]["a"]["use_up_to"] = 50
+        self.quota.record_windows("a", [{"pool": "default", "window": "7d", "used_pct": 60, "resets_at": time.time() + 999}])
         self.assertEqual(self.router.pick().route.account, "b")
-        route = parse("a/org/model@high", self.config)
-        self.assertEqual((route.model, route.effort), ("org/model", "high"))
+        self.assertIn("tope 50%", self.router.pick().reason)
 
     def test_prices(self):
         usage = streams.Usage(1_000_000, 500_000, 100_000)
@@ -197,8 +231,14 @@ class Adapters(unittest.TestCase):
 class Contracts(unittest.TestCase):
     def test_config_round_trip(self):
         data = {"permissions": "auto", "accounts": {"a b": {"tool": "x", "env": {"H": "~/.x"}, "windows": [{"name": "s", "hours": 5}]}},
-                "roles": {"qa": {"route": ["a/b@low"]}}, "verify": {"commands": [["npm", "test"]]}, "pricing": {"gpt-6.1": {"input_per_1m": 1.5}}}
+                "work": {"docs": {"normal": ["a b/m@low"], "only": True}}, "roles": ["qa"], "verify": {"commands": [["npm", "test"]]}, "pricing": {"gpt-6.1": {"input_per_1m": 1.5}}}
         self.assertEqual(tomllib.loads(config.dumps(data)), data)
+
+    def test_config_errors_say_what_to_write(self):
+        bad = config.merge(config.DEFAULTS, {"work": {"diseño": {}, "data": {"fast": []}, "docs": {"normal": ["x/y"]}}, "roles": {"qa": {}}})
+        text = "\n".join(config.validate(bad))
+        for part in ("work.diseño no existe", "work.data.fast", "'x', que no existe", "roles es una lista"):
+            self.assertIn(part, text)
 
     def test_a_project_cannot_bring_accounts_or_bypass(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -56,14 +56,26 @@ class Cli(TeamTest):
         self.flk("wait", "--timeout", "60s", code=2)
         self.assertEqual(self.on_branch("y.txt"), "2")
 
-    def test_quota_routes_accounts(self):
+    def test_quota_preferences_accounts(self):
         self.flk("quota", "set", "uno", "--window", "semana", "--used", "95", "--resets", "2h", "--mode", "manual")
         self.assertIn("95%", self.flk("quota"))
-        self.flk("routes", "role:qa", "dos/mock@low")
-        self.assertIn("dos/mock@low", self.flk("routes"))
-        self.assertIn("Ruta no", self.flk("routes", "default", "nadie/x", code=1))
+        self.flk("prefer", "datos", "dos/mock@low", "--advanced", "--only")
+        self.assertRegex(self.flk("prefer"), r"Datos +como General +dos/mock@low +espera")
+        self.assertIn("No entiendo", self.flk("prefer", "general", "nadie/x", code=1))
         self.flk("accounts", "remove", "dos")
-        self.assertEqual(config.read(paths.user_config())["roles"]["qa"]["route"], [])
+        self.assertEqual(config.load()["work"]["data"]["advanced"], [])
+
+    def test_a_task_can_be_corrected_before_approving_the_plan(self):
+        config.update(paths.user_config(), {"work": {"frontend": {"advanced": ["dos/mock@high"]}}})
+        self.agents({"match": "Goal:", "reply": plan(task("a"))}, {"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
+        self.flk("run", "algo", "--detach")
+        self.assertIn("general → uno/mock", self.flk("wait", "--timeout", "60s", code=2))
+        self.flk("change", "a", "--kind", "frontend", "--difficulty", "avanzado")
+        self.assertIn("frontend avanzado → dos/mock@high", self.flk("status"))
+        self.flk("ok")
+        self.flk("wait", "--timeout", "60s", code=2)
+        self.assertEqual(self.store.one("SELECT account, effort FROM turns WHERE kind='worker'"), {"account": "dos", "effort": "high"})
+        self.assertIn("ya ha empezado", self.flk("change", "a", "--kind", "datos", code=1))
 
 
 class Bus(TeamTest):

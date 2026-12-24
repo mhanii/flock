@@ -12,75 +12,127 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from flock.budget.quota import Quota
 from flock.common import config, git, paths, ui
 from flock.guards import hooks
-from flock.setup import detect, wizard
+from flock.setup import detect, menu
 from flock.verify import packs
 from tests.helpers import TeamTest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+UP, DOWN, SPACE, ENTER, BACK = "up", "down", "space", "enter", "back"
+
+
 class Menus(unittest.TestCase):
-    def press(self, keys, many=False, chosen=()):
+    def press(self, *keys, **options):
         feed = iter(keys)
         with mock.patch.object(ui, "_key", lambda: next(feed)), redirect_stdout(stdio.StringIO()):
-            return ui._menu("Título", [("a", ""), ("b", "pista"), ("c", "")], set(chosen), many, 0)
+            return ui._menu("Título", [("a", ""), ("b", "pista"), ("c", "")], **options)
 
-    def test_arrows_space_and_enter(self):
-        self.assertEqual(self.press(["down", "enter"]), {1})
-        self.assertEqual(self.press(["up", "enter"]), {2})
-        self.assertEqual(self.press(["space", "down", "space", "enter"], many=True, chosen={0}), {1})
+    def test_keys(self):
+        self.assertEqual(self.press(DOWN, ENTER), [1])
+        self.assertEqual(self.press(UP, ENTER), [2])
+        self.assertEqual(self.press(SPACE, DOWN, SPACE, ENTER, mode="many", chosen=[0]), [1])
+        self.assertEqual(self.press(DOWN, DOWN, SPACE, UP, UP, SPACE, ENTER, mode="order"), [2, 0], "the order of marking is the priority")
+        self.assertIsNone(self.press(DOWN, BACK, back=True))
+        self.assertEqual(self.press(BACK, ENTER), [0], "without a way back, Esc does nothing")
+        self.assertEqual(self.press(UP, ENTER, mode="order", chosen=[0], actions={2}), [2])
+
+    def test_a_small_terminal_scrolls(self):
+        rows = [(f"opción {n}", "x" * 300) for n in range(40)]
+        out, feed = stdio.StringIO(), iter([UP, ENTER])
+        with mock.patch.object(ui, "_key", lambda: next(feed)), mock.patch.object(ui.shutil, "get_terminal_size", lambda: os.terminal_size((40, 12))), \
+                redirect_stdout(out):
+            self.assertEqual(ui._menu("T", rows), [39])
+        self.assertLess(max(len(line) for line in out.getvalue().replace("\r", "").split("\n")), 80)
 
 
-class Wizard(TeamTest):
-    """Answers are scripted by the text of each question, so the order of the steps can change."""
+class Config(TeamTest):
+    """The real menus, driven by keys, with two pretend accounts."""
 
-    def run_wizard(self, selects=None, multi=None, asks=None, confirms=None):
-        def find(table, title, default):
-            return next((v for k, v in (table or {}).items() if k in title), default)
-
-        found = {"codex": {"tool": "codex"}, "copia": {"tool": "mock"}}
-        snapshot = {n: {"account": n, "error": "", "windows": [], "models": ["m-1", "m-2"]} for n in found}
-        with mock.patch.multiple(detect, accounts=lambda: found, tools=lambda: {"codex": "x", "agy": None}), \
-                mock.patch.object(wizard, "_probe", lambda accounts: {n: snapshot.get(n, {**snapshot["copia"], "account": n}) for n in accounts}), \
-                mock.patch.object(wizard, "SKILL_TARGETS", {}), \
-                mock.patch.object(ui, "select", lambda title, options, default=0: find(selects, title, default)), \
-                mock.patch.object(ui, "multiselect", lambda title, options, chosen=frozenset(): find(multi, title, sorted(chosen))), \
-                mock.patch.object(ui, "ask", lambda text, default="": find(asks, text, default)), \
-                mock.patch.object(ui, "confirm", lambda text, default=True: find(confirms, text, False)), redirect_stdout(stdio.StringIO()):
-            wizard.run()
-        return config.read(paths.user_config())
+    FOUND = {"codex-1": {"tool": "codex"}, "agy": {"tool": "agy"}}
+    MODELS = {"codex-1": ["gpt-6-luna", "gpt-6-astra"], "agy": ["gemini-4-neon-high", "gemini-4-neon-medium"], "codex-2": ["gpt-6-luna"]}
 
     def setUp(self):
         super().setUp()
         paths.user_config().unlink()
 
-    def test_defaults(self):
-        data = self.run_wizard(selects={packs_title(): 99})
-        self.assertEqual(data["routes"]["default"], ["codex/m-1@medium", "copia/m-1@medium"])
-        self.assertEqual((data["autonomy"]["level"], data["permissions"], data["roles"]), ("L1", "auto", {}))
+    def drive(self, *keys, inputs=(), section=None, found=None):
+        feed, typed, out = iter(keys), iter(inputs), stdio.StringIO()
+
+        def snapshot(accounts, max_age_s=0, only=None):
+            return {n: {"account": n, "error": "", "windows": [], "models": self.MODELS.get(n, [])} for n in accounts if not only or n in only}
+        with mock.patch.multiple(ui, _key=lambda: next(feed), interactive=lambda: True, _color=lambda: True), \
+                mock.patch.multiple(detect, accounts=lambda: self.FOUND if found is None else found, login=lambda account: 0,
+                                    tools=lambda: {"codex": "x", "agy": "x", "claude": None}), \
+                mock.patch.object(menu, "snapshot", snapshot), mock.patch.object(packs, "available", lambda root=None: {}), \
+                mock.patch("builtins.input", lambda prompt="": next(typed)), redirect_stdout(out):
+            menu.run(section)
+        self.assertEqual(list(feed), [], "every key was used")
+        self.text = out.getvalue()
         config.load()
+        return config.read(paths.user_config())
 
-    def test_manual_quota_roles_and_order(self):
-        data = self.run_wizard(
-            selects={"cómo se controla": 1, "cómo se controla su cuota": 1, "Qué modelos": 1, "primero": 1, "Modelo para": 0, packs_title(): 99,
-                     "¿Cómo se controla": 1},
-            multi={"Qué roles": [0]}, confirms={"Usar roles": True}, asks={"Porcentaje": "40", "Tokens totales": "1.000.000"})
-        self.assertEqual(data["accounts"]["codex"]["quota"], "manual")
-        window = data["accounts"]["codex"]["windows"][0]
-        self.assertEqual((window["used_pct"], window["limit_tokens"]), (40, 1_000_000))
-        self.assertEqual([r.partition("/")[0] for r in data["routes"]["default"]], ["copia", "codex"])
-        self.assertEqual(len(data["roles"]), 1)
-        quota = Quota(config.load())
-        self.addCleanup(quota.close)
-        self.assertEqual(quota.windows("codex")[0]["used_pct"], 40)
+    TOUR = [ENTER,                       # both accounts are marked
+            ENTER, ENTER,                # suggested order, save
+            ENTER,                       # nobody special
+            ENTER]                       # L1
 
+    def test_the_tour_with_enter_only(self):
+        data = self.drive(*self.TOUR, inputs=["n"])
+        self.assertEqual(data["work"], {"general": {"normal": ["codex-1/gpt-6-luna@medium", "agy/gemini-4-neon-medium"]}})
+        self.assertEqual(data["autonomy"]["level"], "L1")
 
-def packs_title() -> str:
-    found = packs.available()
-    return next(iter(found.values()))[1]["title"] if found else "sin packs"
+    def test_the_tour_with_a_model_for_hard_frontend(self):
+        data = self.drive(
+            ENTER,
+            SPACE, SPACE, ENTER, ENTER,                  # codex-1 leaves and comes back in second place
+            SPACE, ENTER,                                # Frontend
+            DOWN, ENTER,                                 # only for hard work
+            DOWN, SPACE, ENTER, ENTER,                   # agy, with its strongest model
+            ENTER, inputs=["n"])
+        self.assertEqual(data["work"]["general"]["normal"], ["agy/gemini-4-neon-medium", "codex-1/gpt-6-luna@medium"])
+        self.assertEqual(data["work"]["frontend"], {"advanced": ["agy/gemini-4-neon-high"]})
+        self.assertIn("Ahora mismo lo haría agy/gemini-4-neon-high", self.text)
+
+    def test_change_one_thing_and_leave_the_rest(self):
+        before = self.drive(*self.TOUR, inputs=["n"])
+        after = self.drive(DOWN, DOWN, ENTER, DOWN, ENTER, BACK)     # Autonomía -> L2, out
+        self.assertEqual(after, {**before, "autonomy": {"level": "L2"}})
+        self.assertEqual(self.drive(DOWN, DOWN, ENTER, DOWN, BACK, BACK), after, "Esc saves nothing")
+
+    def test_another_model_and_only(self):
+        self.drive(*self.TOUR, inputs=["n"])
+        data = self.drive(DOWN, DOWN, ENTER,                         # Backend
+                          ENTER,                                     # normal
+                          DOWN, DOWN, ENTER,                         # another model...
+                          ENTER, DOWN, ENTER, DOWN, DOWN, ENTER,     # codex-1, astra; effort from medium wraps to low
+                          ENTER, ENTER,                              # keep, save
+                          DOWN, DOWN, ENTER, BACK, BACK, section="preferencias")
+        self.assertEqual(data["work"]["backend"], {"normal": ["codex-1/gpt-6-astra@low"], "only": True})
+        data = self.drive(DOWN, DOWN, ENTER, UP, ENTER, BACK, BACK, section="preferencias")
+        self.assertNotIn("backend", data["work"])
+
+    def test_add_an_account_and_limit_it(self):
+        self.drive(*self.TOUR, inputs=["n"])
+        with mock.patch.object(detect, "new_account", lambda tool, name: {"tool": tool, "env": {"CODEX_HOME": f"~/{name}"}}):
+            data = self.drive(DOWN, DOWN, ENTER, ENTER,              # add, Codex
+                              BACK, inputs=["codex-2"], section="cuentas")
+        self.assertEqual(data["work"]["general"]["normal"][-1], "codex-2/gpt-6-luna@medium", "a new account gets work")
+        data = self.drive(ENTER, DOWN, ENTER, DOWN, DOWN, DOWN, ENTER,   # codex-1: up to 50%
+                          DOWN, ENTER, BACK, BACK, inputs=["1"], section="cuentas")
+        self.assertEqual((data["accounts"]["codex-1"]["use_up_to"], data["accounts"]["codex-1"]["max_parallel"]), (50, 1))
+        data = self.drive(ENTER, UP, ENTER, BACK, inputs=["s"], section="cuentas")
+        self.assertNotIn("codex-1", data["accounts"])
+        self.assertFalse([r for r in data["work"]["general"]["normal"] if r.startswith("codex-1")])
+
+    def test_manual_quota_forgives_typos(self):
+        self.drive(*self.TOUR, inputs=["n"])
+        data = self.drive(ENTER, DOWN, DOWN, DOWN, ENTER, DOWN, ENTER, BACK, BACK, section="cuentas",
+                          inputs=["semana", "mucho", "40%", "pronto", "3h", "", "1.000.000", "n"])
+        window = data["accounts"]["codex-1"]["windows"][0]
+        self.assertEqual((window["used_pct"], window["limit_tokens"], data["accounts"]["codex-1"]["quota"]), (40, 1_000_000, "manual"))
 
 
 class Hook(TeamTest):

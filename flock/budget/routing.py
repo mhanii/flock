@@ -1,4 +1,9 @@
-"""Choose which account and model runs a turn, given roles, escalation, load and remaining quota."""
+"""Choose which account and model does a piece of work.
+
+The person sets the order in [work.<kind>], for normal and for advanced work. Flock keeps that order and
+moves on only for a reason: no quota, a paused or busy account, or a failure that calls for more power.
+When a list runs out, the general one follows, unless the person asked for `only`.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,22 +33,30 @@ class Route:
 
 
 @dataclass(frozen=True)
+class Candidate:
+    route: Route
+    fallback: bool = False   # From the general list, not from the one of this kind of work.
+    chosen: bool = True      # Written by the person, not derived by raising the effort of another one.
+
+
+@dataclass(frozen=True)
 class Choice:
     route: Route | None
     wake_at: float = 0.0   # When it makes sense to try again, if there is no route.
-    reason: str = ""
+    reason: str = ""       # Why the accounts before this one were passed over.
 
 
 def parse(text: str, config: dict) -> Route:
     match = _ROUTE.match(text.strip())
     if not match or match["account"] not in config["accounts"]:
-        raise ValueError(f"Ruta no válida '{text}'. Formato: cuenta/modelo@esfuerzo")
+        raise ValueError(f"No entiendo '{text}'. Formato: cuenta/modelo@esfuerzo, con una de estas cuentas: "
+                         f"{', '.join(config['accounts']) or 'ninguna'}")
     account = config["accounts"][match["account"]]
     return Route(match["account"], account["tool"], match["model"] or "", match["effort"] or "")
 
 
 def _stronger(route: Route, known_models: list[str]) -> Route:
-    """Without explicit escalated routes, keep the account and raise the reasoning effort."""
+    """The same account with more reasoning effort."""
     if registry.get(route.tool).get("efforts"):
         return Route(route.account, route.tool, route.model, "high")
     higher = re.sub(r"-(low|medium)$", "-high", route.model)
@@ -54,58 +67,80 @@ class Router:
     def __init__(self, config: dict, quota: Quota):
         self.config, self.quota = config, quota
 
-    def routes(self, kind: str = "default", role: str | None = None, *, escalated: bool = False,
-               override: str | None = None) -> list[Route]:
-        """Candidates in order. `kind` is default, planner or critic."""
-        table, own = self.config["routes"], self.config["roles"].get(role or "", {})
-        if override:
-            names = [override]
-        elif escalated and (own.get("escalated") or (not own.get("route") and table.get("escalated"))):
-            names = own.get("escalated") or table["escalated"]
-            escalated = False
-        elif kind != "default":
-            names, escalated = table.get(kind) or table["default"], False
-        else:
-            names = own.get("route") or table["default"]
-        routes = [parse(n, self.config) for n in names]
-        if not routes:  # No routes configured: every enabled account with its CLI's default model.
-            routes = [Route(n, a["tool"], (a.get("models") or [""])[0], "")
-                      for n, a in self.config["accounts"].items()]
-        if escalated:
+    def _list(self, kind: str, difficulty: str, stronger: bool, fallback: bool) -> list[Candidate]:
+        prefs = self.config["work"].get(kind, {})
+        names = prefs.get("advanced") if difficulty == "advanced" else prefs.get("normal")
+        derived = stronger
+        if not names and difficulty == "advanced":  # Nothing special for hard work: the usual ones, with more effort.
+            names, derived = prefs.get("normal"), True
+        routes = [parse(n, self.config) for n in names or []]
+        if derived:
             routes = [_stronger(r, self.quota.models(r.account)) for r in routes]
-        return [r for r in routes if self.config["accounts"][r.account].get("enabled", True)]
+        return [Candidate(r, fallback, not derived) for r in routes]
 
-    def pick(self, kind: str = "default", role: str | None = None, *, escalated: bool = False,
-             override: str | None = None, busy: dict[str, int] | None = None, skip: set[str] | None = None,
-             avoid_tool: str | None = None, prefer: str | None = None) -> Choice:
-        """First candidate with quota and a free slot. Reviewers use avoid_tool to get a second opinion
-        from another vendor when there is one; prefer keeps a worker on the account that holds its session."""
-        routes = self.routes(kind, role, escalated=escalated, override=override)
-        if not routes:
-            return Choice(None, 0, "no hay cuentas activas: ejecuta 'flk setup'")
-        usable, wake, reasons, saturated = [], [], [], False
-        for route in routes:
+    def candidates(self, kind: str = "general", difficulty: str = "normal", *, escalated: bool = False,
+                   override: str | None = None) -> list[Candidate]:
+        """Everyone who may do this work, in the person's order."""
+        if override:
+            found = [Candidate(parse(override, self.config))]
+        else:
+            # A failed attempt moves normal work to the advanced list, and advanced work to more effort.
+            stronger = escalated and difficulty == "advanced"
+            difficulty = "advanced" if escalated else difficulty
+            found = self._list(kind, difficulty, stronger, False)
+            only = found and self.config["work"].get(kind, {}).get("only")
+            if kind != "general" and not only:
+                found += self._list("general", difficulty, stronger, bool(found))
+            if not found:  # Nothing configured: every account, with its CLI's own model.
+                found = [Candidate(Route(n, a["tool"], "", ""), False, False) for n, a in self.config["accounts"].items()]
+        first: dict[Route, Candidate] = {}
+        for c in found:
+            if self.config["accounts"][c.route.account].get("enabled", True):
+                first.setdefault(c.route, c)
+        return list(first.values())
+
+    def pick(self, kind: str = "general", difficulty: str = "normal", *, escalated: bool = False, override: str | None = None,
+             busy: dict[str, int] | None = None, skip: set[str] | None = None, avoid_tool: str | None = None,
+             session: tuple[str, bool] | None = None) -> Choice:
+        """First candidate with quota and a free slot.
+
+        session is the account that holds a worker's conversation, and whether it was already the stronger one.
+        Staying there is cheaper, except when a first failure sends the work to a model the person chose for it.
+        avoid_tool gives reviews to another vendor, unless the person decided who reviews.
+        """
+        found = self.candidates(kind, difficulty, escalated=escalated, override=override)
+        if not found:
+            return Choice(None, 0, "no hay cuentas activas: ejecuta 'flk config'")
+        if self.config["quota"]["strategy"] == "balance":
+            left = {c.route: self.quota.check(c.route.account, c.route.pool)[3] for c in found}
+            found.sort(key=lambda c: (c.fallback, -left[c.route]))
+        if avoid_tool and not self.config["work"].get(kind, {}).get("normal"):
+            found.sort(key=lambda c: c.route.tool == avoid_tool)
+        if session:
+            def stays(c: Candidate) -> bool:
+                return c.route.account == session[0] and (not escalated or session[1] or not (c.chosen or c.fallback))
+            found.sort(key=lambda c: not stays(c))
+        wake, reasons, saturated = [], [], False
+        for c in found:
+            route, limit = c.route, int(self.config["accounts"][c.route.account].get("max_parallel", 2))
             if skip and route.account in skip:
-                reasons.append(f"{route.account}: no disponible")
+                reasons.append(f"{route.account}: no responde")
                 continue
-            ok, until, reason, left = self.quota.check(route.account, route.pool)
+            ok, until, reason, _ = self.quota.check(route.account, route.pool)
             if not ok:
                 wake.append(until)
                 reasons.append(f"{route.account}: {reason}")
-                continue
-            limit = int(self.config["accounts"][route.account].get("max_parallel", 2))
-            if (busy or {}).get(route.account, 0) >= limit:
+            elif (busy or {}).get(route.account, 0) >= limit:
                 saturated = True
-                reasons.append(f"{route.account}: ya tiene {limit} agentes en marcha")
-                continue
-            usable.append((route, left))
-        if not usable:
-            when = time.time() + 2 if saturated else min(wake, default=0.0)
-            return Choice(None, when, "; ".join(dict.fromkeys(reasons)))
-        if self.config["quota"]["strategy"] == "balance":
-            usable.sort(key=lambda item: -item[1])
-        if avoid_tool:
-            usable.sort(key=lambda item: item[0].tool == avoid_tool)
-        if prefer:
-            usable.sort(key=lambda item: item[0].account != prefer)
-        return Choice(usable[0][0])
+                reasons.append(f"{route.account}: ocupada con {limit} agente{'s' if limit > 1 else ''}")
+            else:
+                return Choice(route, reason="; ".join(dict.fromkeys(reasons)))
+        when = time.time() + 2 if saturated else min(wake, default=0.0)
+        return Choice(None, when, "; ".join(dict.fromkeys(reasons)))
+
+    def preview(self, task: dict) -> str:
+        """Who would do this now, in one line, for a person."""
+        choice = self.pick(task["kind"], task["difficulty"], override=task.get("route"))
+        if choice.route is None:
+            return f"nadie ahora mismo ({choice.reason})"
+        return str(choice.route) + (f" ({choice.reason})" if choice.reason else "")

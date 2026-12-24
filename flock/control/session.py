@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 
+from flock.budget import routing
 from flock.budget.quota import Quota
 from flock.common import config as cfg, git, io, paths, proc
 from flock.control import engine, mail, plan as plans
@@ -44,7 +45,7 @@ class Session:
         if active := self.store.active_run():
             raise ValueError(f"Ya hay un trabajo abierto: {io.clip(active['goal'], 70)}. Termínalo con 'flk merge' o 'flk stop'")
         if not self.config["accounts"]:
-            raise ValueError("No hay ninguna cuenta configurada. Ejecuta: flk setup")
+            raise ValueError("No hay ninguna cuenta configurada. Ejecuta: flk config")
         branch = git.out(self.root, "rev-parse", "--abbrev-ref", "HEAD")
         if branch == "HEAD":
             raise ValueError("Estás en un commit suelto. Cambia a una rama antes de empezar")
@@ -68,7 +69,7 @@ class Session:
         if plan is not None:
             from flock.verify import context
             known = {p.id for p in packs.enabled(self.config, self.root)}
-            plan, errors, notes = plans.check(plan, roles=set(context.list_roles(self.root)), packs=known)
+            plan, errors, notes = plans.check(plans.complete(plan), roles=set(context.list_roles(self.root)), packs=known)
             if errors:
                 raise ValueError("El plan no es válido:\n- " + "\n- ".join(errors))
         run_id = self._new_run("planned" if single is None else "manual", goal, "planning" if plan is None and single is None else "running",
@@ -80,6 +81,32 @@ class Session:
         elif single is not None:
             self.store.add_task(run_id, single)
         return run_id
+
+    def change_task(self, key: str, **changes) -> dict:
+        """Correct what kind of work a task is, or who does it, before it starts. Costs no new plan."""
+        run = self.store.active_run()
+        task = run and self.store.find_task(run["id"], key)
+        if not task:
+            raise ValueError(f"No existe '{key}' en el trabajo abierto")
+        if task["status"] not in ("pending", "ready") or task["started_at"]:
+            raise ValueError(f"'{key}' ya ha empezado. Escríbele con: flk send {key} \"...\"")
+        changes = {k: v for k, v in changes.items() if v is not None}
+        if changes.get("kind", "general") not in cfg.TASK_KINDS or changes.get("difficulty", "normal") not in cfg.DIFFICULTY:
+            raise ValueError(f"Tipos: {', '.join(cfg.TASK_KINDS)}. Dificultad: normal o advanced")
+        if "route" in changes:
+            routing.parse(changes["route"], self.config)
+        with self.store.tx():
+            self.store.update("tasks", task["id"], **changes)
+            question = next((q for q in mail.open_questions(self.store, run["id"]) if q["kind"] == "plan"), None)
+            if question:
+                quota = Quota(self.config)
+                try:
+                    plan = {"summary": question["text"].split("\n", 1)[0], "tasks": self.store.tasks(run["id"]), "questions": []}
+                    text = plans.render(plan, [], routing.Router(self.config, quota).preview)
+                finally:
+                    quota.close()
+                self.store.update("messages", question["id"], text=text)
+        return self.store.task(task["id"])
 
     def spawn(self, spec: dict, *, level: str | None = None) -> str:
         """Add one worker by hand, to the open run or to a new one."""
@@ -182,7 +209,7 @@ class Session:
     def set_level(self, level: str) -> None:
         run = self.store.active_run()
         if not run:
-            raise ValueError("No hay ningún trabajo abierto. El nivel por defecto se cambia con: flk setup")
+            raise ValueError("No hay ningún trabajo abierto. El nivel por defecto se cambia con: flk config")
         self.store.update("runs", run["id"], level=level)
         self.store.event("level", f"Nivel de autonomía: {level}", run["id"])
         if level in ("L2", "L3"):  # What only the old level needed approval for goes on by itself.
@@ -230,7 +257,7 @@ class Session:
             checks.setdefault(g["task_id"] or "run", {})[g["gate"]] = {
                 "verdict": g["verdict"], "summary": io.clip(g["result"].get("summary"), 400),
                 "issues": len(g["result"].get("issues") or [])}
-        keep = ("id", "key", "title", "what", "role", "packs", "scope", "depends_on", "verify", "status", "reason", "attempt",
+        keep = ("id", "key", "title", "what", "kind", "difficulty", "role", "packs", "scope", "depends_on", "verify", "status", "reason", "attempt",
                 "escalated", "summary", "account", "model", "step", "step_at", "started_at", "branch", "wake_at")
         return {**base, "run": run, "spent": self.store.spent(run["id"]),
                 "tasks": [{**{k: t[k] for k in keep}, "usage": usage.get(t["id"]), "gates": checks.get(t["id"], {})} for t in tasks],

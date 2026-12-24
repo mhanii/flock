@@ -37,4 +37,4 @@ if (($env:PATH -split ";") -notcontains $bin) {
     Write-Host "He anadido $bin a tu PATH. Las terminales ya abiertas no lo veran."
 }
 & flk --version
-if (-not $NoSetup) { & flk setup }
+if (-not $NoSetup) { & flk config }
