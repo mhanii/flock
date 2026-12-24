@@ -1,0 +1,557 @@
+"""flk: the command line. Everything a person or another agent can do to a team goes through here."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+from flock import __version__
+from flock.common import config as cfg, exit_codes, git, io, paths, ui
+
+EPILOG = """\
+Lo habitual:
+  flk setup                      cuentas, cuotas, modelos, roles y packs
+  flk run "una API de notas"     planifica, te pide permiso y construye
+  flk status · flk dashboard     cómo va
+  flk send api "usa SQLite"      habla con un agente (--urgent para interrumpirlo)
+  flk merge                      lleva el resultado a tu rama
+"""
+
+
+def _root() -> Path | None:
+    return git.toplevel(Path.cwd())
+
+
+def _session(create: bool = False):
+    from flock.control.session import Session
+    return Session.here(create=create)
+
+
+def _text(value: str) -> str:
+    """'-' reads the text from standard input, for long prompts."""
+    return sys.stdin.read() if value == "-" else value
+
+
+# ------------------------------------------------------------------ work
+def cmd_run(a) -> int:
+    from flock.control import console
+    if not paths.user_config().is_file():
+        if not ui.interactive():
+            raise ValueError("Falta la configuración inicial: flk setup")
+        from flock.setup import wizard
+        wizard.run()
+    s = _session(create=True)
+    goal = _text(a.goal) if a.goal else ""
+    if not goal and a.plan is None:
+        raise ValueError("Di qué quieres construir: flk run \"...\"")
+    if dirty := s.uncommitted():
+        print(ui.paint(f"Aviso: {len(dirty)} archivo(s) sin confirmar en Git. Los agentes no los verán.", "yellow"))
+    plan = json.loads(Path(a.plan).read_text(encoding="utf-8")) if a.plan else None
+    single = None
+    if a.single:
+        single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": [shlex.split(v) for v in a.verify],
+                  "role": a.role, "packs": a.pack}
+    since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
+    s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single)
+    s.ensure_supervisor()
+    if a.detach:
+        print("En marcha. Síguelo con: flk watch")
+        return exit_codes.PASS
+    return console.follow(s, since=since)
+
+
+def cmd_spawn(a) -> int:
+    s = _session(create=True)
+    s.spawn({"key": a.key, "what": _text(a.what), "role": a.role, "packs": a.pack, "scope": a.scope,
+             "verify": [shlex.split(v) for v in a.verify], "depends_on": a.after, "route": a.route}, level=a.level)
+    s.ensure_supervisor()
+    print(f"{io.slugify(a.key)} en marcha. Síguelo con: flk watch")
+    return exit_codes.PASS
+
+
+def cmd_watch(a) -> int:
+    from flock.control import console
+    return console.follow(_session())
+
+
+def cmd_wait(a) -> int:
+    from flock.control import console
+    return console.wait(_session(), io.parse_duration(a.timeout))
+
+
+def cmd_status(a) -> int:
+    from flock.control import console
+    s = _session()
+    print(json.dumps(s.snapshot(), ensure_ascii=False, indent=2) if a.json else console.status(s))
+    return exit_codes.PASS
+
+
+def cmd_resume(a) -> int:
+    s = _session()
+    if not s.store.active_run():
+        raise ValueError("No hay ningún trabajo abierto")
+    print("Supervisor en marcha." if s.ensure_supervisor() else "El supervisor ya estaba en marcha.")
+    return exit_codes.PASS
+
+
+def cmd_supervise(a) -> int:
+    _session().supervise()
+    return exit_codes.PASS
+
+
+def cmd_stop(a) -> int:
+    run = _session().stop()
+    print(f"Parado. Los cambios siguen en las ramas flock/{run['id']}/*. Para borrarlos: flk clean")
+    return exit_codes.PASS
+
+
+def cmd_cancel(a) -> int:
+    _session().cancel_task(a.key)
+    print(f"{a.key} cancelada")
+    return exit_codes.PASS
+
+
+def cmd_merge(a) -> int:
+    s = _session()
+    run = s.store.active_run()
+    sha = s.merge()
+    print(f"Fusionado en {run['base_branch']} ({sha[:8]}).")
+    return exit_codes.PASS
+
+
+def cmd_level(a) -> int:
+    s = _session()
+    run = s.store.active_run()
+    if not run:
+        raise ValueError("No hay ningún trabajo abierto. El nivel por defecto se cambia con: flk setup")
+    s.store.update("runs", run["id"], level=a.level)
+    s.store.event("level", f"Nivel de autonomía: {a.level}", run["id"])
+    if a.level in ("L2", "L3"):  # What only the old level needed approval for goes on by itself.
+        from flock.control import mail
+        for q in mail.open_questions(s.store, run["id"]):
+            if q["kind"] in ("plan", "delivery"):
+                mail.close(s.store, q["id"], "ok")
+    s.ensure_supervisor()
+    print(f"Nivel {a.level}, desde ahora.")
+    return exit_codes.PASS
+
+
+def cmd_clean(a) -> int:
+    from flock.control.engine import clean_run
+    from flock.control.store import ACTIVE_RUN
+    s = _session()
+    runs = [r for r in s.store.all("SELECT * FROM runs") if r["status"] not in ACTIVE_RUN]
+    for run in runs:
+        clean_run(s.store, s.root, run)
+    left = [b.strip("* +") for b in git.out(s.root, "branch", "--list", "flock/*").splitlines()]
+    left = [b for b in left if not any(b.startswith(f"flock/{r['id']}/") for r in s.store.all("SELECT * FROM runs") if r["status"] in ACTIVE_RUN)]
+    if left and (a.yes or ui.interactive() and ui.confirm(f"¿Borrar también {len(left)} rama(s) con trabajo sin fusionar?", False)):
+        git.run(s.root, "branch", "-D", *left)
+        left = []
+    print("Limpio." if not left else f"Quedan {len(left)} ramas con trabajo sin fusionar: {', '.join(left[:6])}")
+    return exit_codes.PASS
+
+
+# ------------------------------------------------------------------ talking
+def cmd_send(a) -> int:
+    s = _session()
+    s.send(a.to, _text(a.text), urgent=a.urgent, type=a.type)
+    s.ensure_supervisor()
+    print("Entregado: interrumpe su turno." if a.urgent else "Entregado: lo leerá en su próximo turno.")
+    return exit_codes.PASS
+
+
+def cmd_answer(a) -> int:
+    from flock.control import mail
+    s = _session()
+    words = list(a.words)
+    known = {q["id"] for q in mail.open_questions(s.store)}
+    ident = words.pop(0) if words and (words[0] in known or f"m-{words[0]}" in known) else None
+    question = s.answer(_text(" ".join(words)) if words else a.default, ident)
+    s.ensure_supervisor()
+    print(f"Respondido a {question['sender']}: {question['answer']}")
+    return exit_codes.PASS
+
+
+def cmd_timer(a) -> int:
+    from flock.control import mail
+    s = _session()
+    if a.when == "list":
+        rows = [[t["id"], io.human_duration(t["due_at"] - time.time()), t["recipient"], t["text"]]
+                for t in s.store.all("SELECT * FROM timers ORDER BY due_at")]
+        print(ui.table(rows, ["ID", "FALTA", "PARA", "TEXTO"]) if rows else "No hay temporizadores")
+        return exit_codes.PASS
+    if a.when == "cancel":
+        gone = s.store.execute("DELETE FROM timers WHERE id=? OR ?='all'", a.text, a.text)
+        print(f"{gone} temporizador(es) cancelado(s)")
+        return exit_codes.PASS
+    if not a.text:
+        raise ValueError("Falta el texto: flk timer 30m \"revisa el alcance\"")
+    run = s.store.active_run()
+    ident = mail.add_timer(s.store, run_id=run["id"] if run else None, to=a.to, text=a.text, delay_s=io.parse_duration(a.when), urgent=a.urgent)
+    s.ensure_supervisor()
+    print(f"Temporizador {ident} en {a.when} para {a.to}")
+    return exit_codes.PASS
+
+
+def cmd_diff(a) -> int:
+    s = _session()
+    run = s.store.last_run()
+    if not run:
+        raise ValueError("No hay ningún trabajo")
+    if not a.key:
+        return subprocess.run(["git", "diff", f"{run['base_sha']}...{run['branch']}"], cwd=s.root).returncode
+    t = s.store.find_task(run["id"], a.key)
+    if not t or not t["branch"]:
+        raise ValueError(f"'{a.key}' no tiene cambios")
+    if t["worktree"] and Path(t["worktree"]).is_dir():
+        git.run(Path(t["worktree"]), "add", "--intent-to-add", "--all", check=False)
+        base = t["base_sha"] if s.store.meta(f"merged:{t['id']}") != "1" else git.out(s.root, "merge-base", run["base_sha"], t["branch"])
+        return subprocess.run(["git", "diff", base], cwd=t["worktree"]).returncode
+    return subprocess.run(["git", "diff", f"{run['base_sha']}...{t['branch']}"], cwd=s.root).returncode
+
+
+def cmd_logs(a) -> int:
+    s = _session()
+    run = s.store.last_run()
+    folder = paths.state_dir(s.root) / "runs" / (run["id"] if run else "") / a.key
+    logs = sorted((p for p in folder.glob("*.log") if a.checks == ("_" in p.stem)), key=lambda p: p.stat().st_mtime) if folder.is_dir() else []
+    if not logs:
+        raise ValueError(f"No hay registros de '{a.key}'")
+    print(ui.paint(str(logs[-1]), "dim"))
+    print(logs[-1].read_text(encoding="utf-8", errors="replace"))
+    return exit_codes.PASS
+
+
+# ------------------------------------------------------------------ accounts, quota, models
+def _quota():
+    from flock.budget.quota import Quota
+    return Quota(cfg.load(_root()))
+
+
+def cmd_quota(a) -> int:
+    if a.action == "set":
+        return _quota_set(a)
+    from flock.budget import probes
+    q = _quota()
+    try:
+        probes.refresh(q, max_age_s=0 if a.refresh else 300)
+        snap = q.snapshot()
+    finally:
+        q.close()
+    if a.json:
+        print(json.dumps(snap, ensure_ascii=False, indent=2))
+        return exit_codes.PASS
+    rows = []
+    for e in snap:
+        if not e["enabled"]:
+            continue
+        for n, w in enumerate(e["windows"] or [None]):
+            head = [ui.paint(e["account"], "bold") if n == 0 else "", e["mode"] if n == 0 else ""]
+            if w is None:
+                rows.append([*head, "", ui.paint(io.clip(e["error"] or "sin datos", 60), "yellow"), ""])
+                continue
+            left = f"en {io.human_duration(w['resets_at'] - time.time())}" if w["resets_at"] else ""
+            pool = "" if w["pool"] == "default" else f"{w['pool']} "
+            rows.append([*head, pool + w["window"], f"{ui.bar(w['used_pct'])} {w['used_pct']:>3.0f}%" + (" (antiguo)" if w["stale"] else ""), left])
+        for b in e["breakers"]:
+            rows.append(["", "", b["pool"], ui.paint("pausada por el proveedor", "red"), f"en {io.human_duration(b['cooldown_until'] - time.time())}"])
+    print(ui.table(rows, ["CUENTA", "MODO", "LÍMITE", "USADO", "SE REINICIA"]) if rows else "No hay cuentas activas. Ejecuta: flk setup")
+    return exit_codes.PASS
+
+
+def _quota_set(a) -> int:
+    data = cfg.read(paths.user_config())
+    account = data.get("accounts", {}).get(a.account or "")
+    if account is None:
+        raise ValueError(f"No existe la cuenta '{a.account}'")
+    windows = [w for w in account.get("windows", []) if not (w.get("name") == a.window and w.get("pool", "default") == a.pool)]
+    old = next((w for w in account.get("windows", []) if w not in windows), {})
+    new = {**old, "name": a.window, "pool": a.pool, "set_at": io.utc_now()}
+    if a.used is not None:
+        new["used_pct"] = a.used
+    if a.resets:
+        new["resets_at"] = io.iso(time.time() + io.parse_duration(a.resets))
+    if a.hours:
+        new["hours"] = a.hours
+    if a.limit_tokens:
+        new["limit_tokens"] = a.limit_tokens
+    account["windows"] = [*windows, new]
+    account["quota"] = a.mode or ("hybrid" if account.get("quota", "auto") != "manual" else "manual")
+    from flock.setup.wizard import HEADER
+    cfg.save(paths.user_config(), data, HEADER)
+    print(f"{a.account}: {a.window} al {new.get('used_pct', 0)}%, modo {account['quota']}")
+    return exit_codes.PASS
+
+
+def cmd_accounts(a) -> int:
+    from flock.adapters import registry
+    from flock.setup import detect
+    from flock.setup.wizard import HEADER
+    data = cfg.read(paths.user_config())
+    accounts = data.setdefault("accounts", {})
+    if a.action == "list":
+        rows = [[n, registry.get(x["tool"])["title"], "activa" if x.get("enabled", True) else "desactivada", x.get("quota", "auto"),
+                 x.get("billing", "subscription")] for n, x in accounts.items()]
+        print(ui.table(rows, ["CUENTA", "HERRAMIENTA", "ESTADO", "CUOTA", "PAGO"]) if rows else "No hay cuentas. Ejecuta: flk setup")
+        found = [n for n in detect.accounts() if n not in accounts]
+        if found:
+            print(f"Detectadas sin añadir: {', '.join(found)}. Añádelas con: flk accounts add NOMBRE")
+        return exit_codes.PASS
+    if not a.name:
+        raise ValueError(f"Falta el nombre: flk accounts {a.action} NOMBRE")
+    if a.action == "add":
+        found = detect.accounts()
+        if a.name in found and not a.tool:
+            accounts[a.name] = found[a.name]
+        elif a.tool:
+            accounts[a.name] = detect.new_account(a.tool, a.name) if a.name != a.tool else {"tool": a.tool}
+            if ui.interactive():
+                detect.login(accounts[a.name])
+        else:
+            raise ValueError(f"Indica la herramienta: flk accounts add {a.name} --tool codex")
+        if a.api:
+            accounts[a.name]["billing"] = "api"
+    elif a.name not in accounts:
+        raise ValueError(f"No existe la cuenta '{a.name}'")
+    elif a.action == "login":
+        return detect.login(accounts[a.name])
+    elif a.action == "remove":
+        del accounts[a.name]
+        routes = data.get("routes", {})
+        for table in (*([routes] if routes else []), *data.get("roles", {}).values()):
+            for key, value in table.items():
+                if isinstance(value, list):
+                    table[key] = [r for r in value if r.partition("/")[0] != a.name]
+    else:
+        accounts[a.name]["enabled"] = a.action == "enable"
+    cfg.save(paths.user_config(), data, HEADER)
+    print("Guardado.")
+    return exit_codes.PASS
+
+
+def cmd_models(a) -> int:
+    from flock.budget import probes
+    q = _quota()
+    try:
+        probes.refresh(q, max_age_s=3600)
+        for e in q.snapshot():
+            if e["enabled"] and a.account in (None, e["account"]):
+                print(f"{ui.paint(e['account'], 'bold')}: {', '.join(e['models']) or e['error'] or 'usa el modelo de la CLI'}")
+    finally:
+        q.close()
+    return exit_codes.PASS
+
+
+def cmd_routes(a) -> int:
+    """flk routes default a/x@medium b/y   ·   flk routes role:frontend a/z"""
+    from flock.budget import routing
+    from flock.setup.wizard import HEADER
+    config = cfg.load(_root())
+    if not a.name:
+        rows = [[k, ", ".join(v) or ui.paint("como default", "dim")] for k, v in config["routes"].items()]
+        rows += [[f"role:{k}", ", ".join(v.get("route", [])) or ui.paint("como default", "dim")] for k, v in config["roles"].items()]
+        print(ui.table(rows, ["PARA", "CUENTAS Y MODELOS, EN ORDEN"]))
+        return exit_codes.PASS
+    for route in a.route:
+        routing.parse(route, config)
+    kind, _, role = a.name.partition(":")
+    if kind == "role" and role:
+        change = {"roles": {role: {"route": a.route}}}
+    elif a.name in cfg.DEFAULTS["routes"]:
+        change = {"routes": {a.name: a.route}}
+    else:
+        raise ValueError(f"Usa {', '.join(cfg.DEFAULTS['routes'])} o role:NOMBRE")
+    cfg.update(paths.user_config(), change, HEADER)
+    print("Guardado.")
+    return exit_codes.PASS
+
+
+# ------------------------------------------------------------------ setup
+def cmd_setup(a) -> int:
+    from flock.setup import wizard
+    if a.yes:
+        chosen = dict(p.partition("=")[::2] if "=" in p else (p, True) for p in a.pack)
+        from flock.verify import packs
+        found = packs.available()
+        for name, variant in chosen.items():
+            if name not in found:
+                raise ValueError(f"No existe el pack '{name}'")
+            chosen[name] = found[name][1].get("default_variant") if variant is True else variant
+        wizard.automatic(level=a.level, permission=a.permissions, chosen_packs=chosen, only=a.accounts.split(",") if a.accounts else None)
+    else:
+        if not sys.stdin.isatty():
+            raise ValueError("El asistente necesita una terminal. Sin ella: flk setup --yes")
+        wizard.run()
+    return exit_codes.PASS
+
+
+def cmd_init(a) -> int:
+    s = _session(create=True)
+    print(f"Proyecto listo en {s.root}")
+    if a.hook:
+        from flock.guards import hooks
+        print(hooks.install(s.root))
+    return exit_codes.PASS
+
+
+def cmd_doctor(a) -> int:
+    from flock.setup import doctor
+    return doctor.run(_root())
+
+
+def cmd_pack(a) -> int:
+    from flock.setup import pack_admin
+    from flock.verify import packs
+    project = _root() if a.project else None
+    if a.action == "list":
+        active = cfg.load(_root())["packs"]
+        for name, (_, m) in packs.available().items():
+            state = active.get(name) or "off"
+            print(f"{ui.paint(name, 'bold')}  {ui.paint(state, 'green' if state != 'off' else 'dim')}  {m['description']}")
+            for key, v in m["variants"].items():
+                print(f"    {key}: {v['title']}. {v.get('description', '')}")
+    elif not a.name:
+        raise ValueError(f"Falta el nombre: flk pack {a.action} NOMBRE")
+    elif a.action in ("install", "enable"):
+        print(f"{a.name} activado ({pack_admin.install(a.name, a.variant, project=project)})")
+    else:
+        pack_admin.enable(a.name, "off", project=project)
+        print(f"{a.name} desactivado")
+    return exit_codes.PASS
+
+
+def cmd_skill(a) -> int:
+    from flock.setup import wizard
+    targets = {k.split()[0].lower(): v for k, v in wizard.SKILL_TARGETS.items()}
+    if a.target not in targets:
+        raise ValueError(f"Destinos: {', '.join(targets)}")
+    print(f"Instalada en {wizard.install_skill(targets[a.target])}")
+    return exit_codes.PASS
+
+
+def cmd_guard(a) -> int:
+    from flock.guards import hooks
+    errors, warnings = hooks.check_staged(Path.cwd())
+    for text in warnings:
+        print(f"Aviso: {text}", file=sys.stderr)
+    if errors:
+        print("Commit bloqueado:\n- " + "\n- ".join(errors), file=sys.stderr)
+    return exit_codes.FAIL if errors else exit_codes.PASS
+
+
+def cmd_bus(a) -> int:
+    from flock.control import github_bus
+    s = _session()
+    print(github_bus.send(s.store, s.root, s.config, to=a.to, text=_text(a.text), type=a.type, task=a.task, urgent=a.urgent, issue=a.issue))
+    return exit_codes.PASS
+
+
+def cmd_dashboard(a) -> int:
+    from flock.control import web
+    return web.serve(_session(create=True), port=a.port, open_browser=not a.no_open)
+
+
+# ------------------------------------------------------------------ parser
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="flk", description="Coordina a tus agentes de programación como un equipo.", epilog=EPILOG,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=f"flock {__version__}")
+    sub = p.add_subparsers(dest="command", metavar="orden")
+
+    def add(name, func, help_text, *args, **defaults):
+        c = sub.add_parser(name, help=help_text, description=help_text)
+        for flags, options in args:
+            c.add_argument(*flags, **options)
+        c.set_defaults(func=func, **defaults)
+        return c
+
+    def arg(*flags, **options):
+        return flags, options
+
+    level = arg("--level", choices=cfg.LEVELS, help="autonomía: L0 manual ... L3 autónomo")
+    many = {"action": "append", "default": []}
+    extra = [arg("--role", help="rol opcional"), arg("--pack", **many, help="pack que debe usar (repetible)"),
+             arg("--verify", **many, help='comando que lo demuestra, p. ej. "npm test" (repetible)')]
+    add("run", cmd_run, "planifica y construye un objetivo", arg("goal", nargs="?", help="qué quieres, o - para leerlo de la entrada"),
+        level, arg("--budget", type=float, help="límite en USD para cuentas de API"), arg("--plan", help="usa este plan JSON, sin gastar tokens en planificar"),
+        arg("--single", action="store_true", help="una sola tarea, sin planificar"), *extra, arg("--detach", action="store_true", help="no quedarse mirando"))
+    add("spawn", cmd_spawn, "añade un agente a mano", arg("key", help="nombre corto"), arg("what", help="qué debe hacer"), level, *extra,
+        arg("--scope", **many, help="ruta que puede tocar (repetible)"), arg("--after", **many, help="espera a esta tarea (repetible)"),
+        arg("--route", help="cuenta/modelo@esfuerzo"))
+    add("status", cmd_status, "estado del trabajo", arg("--json", action="store_true"))
+    add("watch", cmd_watch, "sigue el trabajo en directo y responde preguntas")
+    add("wait", cmd_wait, "espera a que haga falta alguien (para orquestadores)", arg("--timeout", default="30m"))
+    add("send", cmd_send, "escribe a un agente", arg("to", help="agente, varios con comas, o all"), arg("text"),
+        arg("--urgent", action="store_true", help="interrumpe su turno sin perder lo hecho"),
+        arg("--type", choices=("feedback", "request", "decision", "fyi"), default="feedback"))
+    add("answer", cmd_answer, "responde a una pregunta abierta", arg("words", nargs="*", metavar="[id] respuesta"), default="ok")
+    add("ok", cmd_answer, "aprueba lo que está pendiente", arg("words", nargs="*", metavar="[id]"), default="ok")
+    add("ack", cmd_answer, "confirma una alerta", arg("words", nargs="*", metavar="[id]"), default="visto")
+    add("level", cmd_level, "cambia la autonomía del trabajo abierto", arg("level", choices=cfg.LEVELS))
+    add("diff", cmd_diff, "cambios del trabajo o de un agente", arg("key", nargs="?"))
+    add("logs", cmd_logs, "último registro de un agente", arg("key"), arg("--checks", action="store_true", help="el de las comprobaciones"))
+    add("merge", cmd_merge, "fusiona el resultado en tu rama")
+    add("cancel", cmd_cancel, "cancela una tarea", arg("key"))
+    add("stop", cmd_stop, "para el trabajo; las ramas se conservan")
+    add("resume", cmd_resume, "vuelve a poner en marcha el supervisor")
+    add("clean", cmd_clean, "borra carpetas y ramas de trabajos cerrados", arg("--yes", action="store_true"))
+    add("timer", cmd_timer, "recordatorio que no gasta tokens", arg("when", help="30m, 1h... o list, cancel"), arg("text", nargs="?"),
+        arg("--to", default="human"), arg("--urgent", action="store_true"))
+    add("quota", cmd_quota, "cuota de cada cuenta", arg("action", nargs="?", choices=("show", "set"), default="show"), arg("account", nargs="?"),
+        arg("--refresh", action="store_true"), arg("--json", action="store_true"), arg("--used", type=float, help="%% usado"),
+        arg("--window", default="semana"), arg("--pool", default="default"), arg("--resets", help="p. ej. 3h, 2d"), arg("--hours", type=float),
+        arg("--limit-tokens", type=int), arg("--mode", choices=("auto", "manual", "hybrid")))
+    add("accounts", cmd_accounts, "cuentas y suscripciones",
+        arg("action", nargs="?", choices=("list", "add", "remove", "login", "enable", "disable"), default="list"), arg("name", nargs="?"),
+        arg("--tool"), arg("--api", action="store_true", help="de pago por uso: cuenta para el presupuesto en USD"))
+    add("models", cmd_models, "modelos disponibles", arg("account", nargs="?"))
+    add("routes", cmd_routes, "qué modelo usa cada cosa", arg("name", nargs="?", help="default, escalated, planner, critic o role:NOMBRE"),
+        arg("route", nargs="*", help="cuenta/modelo@esfuerzo, en orden de preferencia"))
+    add("pack", cmd_pack, "packs opcionales", arg("action", nargs="?", choices=("list", "install", "enable", "disable"), default="list"),
+        arg("name", nargs="?"), arg("--variant"), arg("--project", action="store_true", help="solo en este proyecto"))
+    add("setup", cmd_setup, "asistente de configuración", arg("--yes", action="store_true", help="sin preguntas"), level,
+        arg("--permissions", choices=cfg.PERMISSIONS), arg("--pack", **many, help="NOMBRE=VARIANTE"), arg("--accounts", help="solo estas, con comas"))
+    add("init", cmd_init, "prepara la carpeta actual", arg("--hook", action="store_true", help="instala también el hook pre-commit"))
+    add("doctor", cmd_doctor, "comprueba que todo funciona")
+    add("dashboard", cmd_dashboard, "panel en el navegador", arg("--port", type=int, default=8765), arg("--no-open", action="store_true"))
+    add("skill", cmd_skill, "enseña a otra aplicación a dirigir el equipo", arg("target", help="claude, codex o cursor"))
+    add("bus", cmd_bus, "mensaje a otro equipo por GitHub", arg("to"), arg("text"), arg("--type", default="request"), arg("--task"),
+        arg("--issue"), arg("--urgent", action="store_true"))
+    add("guard", cmd_guard, "revisa los cambios preparados en Git")
+    add("supervise", cmd_supervise, "(interno) supervisor")
+    return p
+
+
+# A worker's shell reaches this project too, but approving, merging or talking to people is not its job.
+_WORKER_MAY = {"status", "quota", "models", "guard", None}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ui.setup()
+    p = parser()
+    a = p.parse_args(argv)
+    if os.environ.get("FLOCK_WORKER") and a.command not in _WORKER_MAY:
+        print("Un agente del equipo no puede usar esta orden. Usa messages o question en tu respuesta final.", file=sys.stderr)
+        return exit_codes.ABORTED
+    if not a.command:
+        p.print_help()
+        return exit_codes.PASS
+    try:
+        return a.func(a) or 0
+    except (ValueError, git.GitError) as exc:
+        print(ui.paint(str(exc), "red"), file=sys.stderr)
+        return exit_codes.FAIL
+    except KeyboardInterrupt:
+        print()
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

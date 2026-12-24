@@ -1,0 +1,66 @@
+"""flk doctor: what works, what does not, and the command that fixes it. Spends no tokens."""
+from __future__ import annotations
+
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from flock.adapters import registry
+from flock.budget import probes
+from flock.budget.quota import Quota
+from flock.common import config as cfg, git, paths, ui
+from flock.setup import pack_admin
+from flock.setup.wizard import describe_windows
+
+
+def run(root: Path | None) -> int:
+    failures = 0
+
+    def line(ok: bool | None, name: str, detail: str = "", fix: str = "") -> None:
+        nonlocal failures
+        failures += ok is False
+        mark = ui.paint("✓", "green") if ok else ui.paint("!", "yellow") if ok is None else ui.paint("✗", "red")
+        print(f"{mark} {name}" + (f"  {ui.paint(detail, 'dim')}" if detail else "") + (f"\n    → {fix}" if fix and not ok else ""))
+
+    line(sys.version_info >= (3, 11), "Python", sys.version.split()[0], "Flock necesita Python 3.11 o posterior")
+    version = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.split()[2] if shutil.which("git") else ""
+    line(bool(version) and tuple(map(int, version.split(".")[:2])) >= (2, 31), "Git", version, "Instala Git 2.31 o posterior")
+    try:
+        config = cfg.load(root)
+        line(True, "Configuración", str(paths.user_config()))
+    except ValueError as exc:
+        line(False, "Configuración", str(exc))
+        return 1
+    active = {n: a for n, a in config["accounts"].items() if a.get("enabled", True)}
+    line(bool(active), "Cuentas", f"{len(active)} activas", "flk setup")
+    quota = Quota(config)
+    try:
+        errors = probes.refresh(quota)
+        for entry in quota.snapshot():
+            if entry["account"] not in active:
+                continue
+            tool = registry.get(entry["tool"])
+            error = errors.get(entry["account"])
+            detail = describe_windows(entry) + (" · adaptador experimental" if tool.get("experimental") else "")
+            line(False if error else True, f"  {entry['account']}", detail, f"flk accounts login {entry['account']}")
+    finally:
+        quota.close()
+    for name, variant in config["packs"].items():
+        if variant and variant != "off":
+            try:
+                line(pack_admin.ready(name, variant), f"Pack {name} ({variant})", "", f"flk pack install {name} --variant {variant}")
+            except ValueError as exc:
+                line(False, f"Pack {name}", str(exc))
+    if config["verify"]["runner"] == "docker":
+        ok = bool(shutil.which("docker")) and subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+        line(ok and bool(config["verify"]["image"]), "Docker", config["verify"]["image"] or "falta verify.image",
+             "Arranca Docker y define verify.image, o usa verify.runner = \"host\"")
+    if config["github"]["enabled"]:
+        ok = bool(shutil.which("gh")) and subprocess.run(["gh", "auth", "status"], capture_output=True).returncode == 0
+        line(ok, "GitHub", "bus entre equipos", "Instala gh y ejecuta: gh auth login")
+    if root is None:
+        line(None, "Proyecto", "esta carpeta no es un repositorio", "flk init")
+    else:
+        line(bool(git.head(root)), "Proyecto", str(root), "flk init")
+    return int(bool(failures))

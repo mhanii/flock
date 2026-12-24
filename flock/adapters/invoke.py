@@ -102,6 +102,7 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
                 "schema_file": schema_file,
                 "schema_text": json.dumps(_plain_schema(turn.schema)) if schema_file else ""})
     child_env = proc.clean_env(env, drop_store_aliases=manifest.get("drop_store_aliases", False))
+    child_env["FLOCK_WORKER"] = "1"
     if tool == "mock":
         child_env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
 
