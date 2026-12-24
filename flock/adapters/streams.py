@@ -134,12 +134,30 @@ class Agy(Stream):
 class Claude(Stream):
     """Also Grok, which prints the same event family with a few extra types."""
 
+    def __init__(self):
+        super().__init__()
+        self.messages: dict[str, dict] = {}  # Usage by message: one message arrives as several events.
+        self.totalled = False
+
+    def _count(self, u: dict) -> None:
+        read, wrote = u.get("cache_read_input_tokens") or 0, u.get("cache_creation_input_tokens") or 0
+        self.out.usage.add((u.get("input_tokens") or 0) + read + wrote, read, u.get("output_tokens"))
+
+    def finish(self):
+        if not self.totalled:  # Interrupted before the final totals. Its output is a minimum; its input is exact.
+            for u in self.messages.values():
+                self._count(u)
+            self.totalled = True
+        return super().finish()
+
     def event(self, e):
         kind = e.get("type")
         if e.get("session_id"):
             self.out.session_id = e["session_id"]
         if kind == "assistant":
-            step = None
+            step, message = None, e.get("message") or {}
+            if message.get("id") and isinstance(message.get("usage"), dict):
+                self.messages[message["id"]] = message["usage"]
             for block in (e.get("message") or {}).get("content") or []:
                 if not isinstance(block, dict):
                     continue
@@ -157,9 +175,8 @@ class Claude(Stream):
                 self.out.text = e["result"]
             if isinstance(e.get("structured_output"), dict):
                 self.out.structured = e["structured_output"]
-            u = e.get("usage") or {}
-            read, wrote = u.get("cache_read_input_tokens") or 0, u.get("cache_creation_input_tokens") or 0
-            self.out.usage.add((u.get("input_tokens") or 0) + read + wrote, read, u.get("output_tokens"))
+            self._count(e.get("usage") or {})
+            self.totalled = True
             if e.get("total_cost_usd"):  # Grok says 0 when it does not know.
                 self.out.usage.cost_usd = float(e["total_cost_usd"])
             if e.get("is_error"):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import json
 import queue
 import re
@@ -9,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from zoneinfo import ZoneInfo
 
 from flock import __version__
 from flock.adapters import registry
@@ -100,11 +102,37 @@ def agy_usage(command: str, env: dict) -> tuple[list[dict], list[str]]:
     return rows, re.findall(r"^([a-z0-9][\w.-]+)\t", listed, re.M)
 
 
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_CLAUDE_RESET = re.compile(r"\bresets ([A-Z][a-z]{2}) (\d{1,2}),? (?:at )?(\d{1,2})(?::(\d{2}))?([ap]m)(?: \(([^)]+)\))?")
+
+
+def _claude_reset(text: str, now: float) -> float | None:
+    """'resets Dec 25, 3:50am (Europe/Madrid)' -> timestamp. It has no year: take the one closest to now."""
+    match = _CLAUDE_RESET.search(text)
+    if not match or match[1].lower() not in _MONTHS:
+        return None
+    try:
+        zone = ZoneInfo(match[6]) if match[6] else None
+    except (ValueError, OSError, KeyError):  # Windows has no zone database, and the CLI prints the local zone.
+        zone = None
+    found = []
+    for year in range(datetime.fromtimestamp(now).year - 1, datetime.fromtimestamp(now).year + 2):
+        try:
+            found.append(datetime(year, _MONTHS.index(match[1].lower()) + 1, int(match[2]),
+                                  int(match[3]) % 12 + 12 * (match[5] == "pm"), int(match[4] or 0), tzinfo=zone).timestamp())
+        except ValueError:  # 29 February, or a format we do not know.
+            continue
+    return min(found, key=lambda at: abs(at - now), default=None)
+
+
+def _claude_windows(text: str, now: float) -> list[dict]:
+    return [{"pool": "default", "window": m[1], "used_pct": float(m[2]), "resets_at": _claude_reset(m[3], now)}
+            for m in re.finditer(r"^Current (.+?): (\d+)% used(.*)$", text, re.M)]
+
+
 def claude_usage(command: str, env: dict) -> tuple[list[dict], list[str]]:
     text = str(_json(_run([command, "-p", "/usage", "--strict-mcp-config", "--output-format", "json"], env)).get("result"))
-    rows = [{"pool": "default", "window": m[1], "used_pct": float(m[2]), "resets_at": None}
-            for m in re.finditer(r"^Current (.+?): (\d+)% used", text, re.M)]
-    return rows, []
+    return _claude_windows(text, time.time()), []
 
 
 def _listed(text: str) -> list[str]:
