@@ -179,6 +179,17 @@ class Session:
             text = question["options"][int(text) - 1]
         return mail.close(self.store, message_id, text)
 
+    def set_level(self, level: str) -> None:
+        run = self.store.active_run()
+        if not run:
+            raise ValueError("No hay ningún trabajo abierto. El nivel por defecto se cambia con: flk setup")
+        self.store.update("runs", run["id"], level=level)
+        self.store.event("level", f"Nivel de autonomía: {level}", run["id"])
+        if level in ("L2", "L3"):  # What only the old level needed approval for goes on by itself.
+            for q in mail.open_questions(self.store, run["id"]):
+                if q["kind"] in ("plan", "delivery"):
+                    mail.close(self.store, q["id"], "ok")
+
     def stop(self) -> dict:
         run = self.store.active_run()
         if not run:

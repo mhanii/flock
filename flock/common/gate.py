@@ -33,6 +33,11 @@ def passed(res: dict) -> bool:
     return res["verdict"] in ("PASS", "SKIPPED")
 
 
+def blocks(res: dict) -> bool:
+    """ESCALATE means the checker itself failed, so the worker has nothing to fix."""
+    return res["verdict"] in ("FAIL", "ABORT")
+
+
 def render(res: dict, limit: int = 3000) -> str:
     """Compact text for a worker: the failure and how to fix it, nothing else."""
     lines = [f"[{res['gate']}] {res['verdict']}"]

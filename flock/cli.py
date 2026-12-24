@@ -127,16 +127,7 @@ def cmd_merge(a) -> int:
 
 def cmd_level(a) -> int:
     s = _session()
-    run = s.store.active_run()
-    if not run:
-        raise ValueError("No hay ningún trabajo abierto. El nivel por defecto se cambia con: flk setup")
-    s.store.update("runs", run["id"], level=a.level)
-    s.store.event("level", f"Nivel de autonomía: {a.level}", run["id"])
-    if a.level in ("L2", "L3"):  # What only the old level needed approval for goes on by itself.
-        from flock.control import mail
-        for q in mail.open_questions(s.store, run["id"]):
-            if q["kind"] in ("plan", "delivery"):
-                mail.close(s.store, q["id"], "ok")
+    s.set_level(a.level)
     s.ensure_supervisor()
     print(f"Nivel {a.level}, desde ahora.")
     return exit_codes.PASS

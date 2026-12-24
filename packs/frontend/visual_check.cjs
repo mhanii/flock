@@ -1,0 +1,325 @@
+// Opens each route on desktop and mobile, takes screenshots and audits the rendered page.
+const { chromium } = require("playwright");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const { base, routes, out, design } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const DEVICES = [["desktop", 1440, 900], ["mobile", 390, 844]];
+
+function expectedFonts() {
+  if (!design) return [];
+  const line = fs.readFileSync(design, "utf8").match(/Font pairing:\s*([^\n]+)/i);
+  return line ? [...new Set([...line[1].matchAll(/`([^`]+)`/g)].map(m => m[1].trim()))] : [];
+}
+
+function axeBuilder() {
+  try {
+    const mod = require("@axe-core/playwright");
+    return mod.default || mod.AxeBuilder;
+  } catch {
+    return null;
+  }
+}
+
+// Helpers shared by the audits that run inside the page.
+function pageHelpers() {
+  window.__flock = {
+    visible(el) {
+      const s = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity) > 0.01 && r.width > 1 && r.height > 1;
+    },
+    name(el) {
+      const id = el.id ? "#" + el.id : "";
+      const cls = !id && typeof el.className === "string" && el.className.trim() ? "." + el.className.trim().split(/\s+/)[0] : "";
+      const text = (el.innerText || el.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ").slice(0, 24);
+      return el.tagName.toLowerCase() + id + cls + (text ? ` "${text}"` : "");
+    },
+    transparent(color) {
+      const parts = (color.match(/rgba?\(([^)]+)\)/) || [, ""])[1].split(/[\s,/]+/).filter(Boolean);
+      return color === "transparent" || (parts.length === 4 && Number(parts[3]) < 0.1);
+    },
+  };
+}
+
+// Lazy images and reveal-on-scroll content need a visit before the full-page image.
+async function scrollThrough(page) {
+  await page.evaluate(async () => {
+    const pause = ms => new Promise(r => setTimeout(r, ms));
+    const step = innerHeight * 0.8;
+    for (let y = 0, n = 0; y < document.documentElement.scrollHeight && n < 25; y += step, n++) {
+      scrollTo({ top: y, behavior: "instant" });
+      await pause(70);
+    }
+    const pending = [...document.images].filter(i => !i.complete);
+    await Promise.race([Promise.all(pending.map(i => new Promise(r => { i.onload = i.onerror = r; }))), pause(4000)]);
+    scrollTo({ top: 0, behavior: "instant" });
+    await pause(120);
+  });
+}
+
+function auditLayout() {
+  const { visible, name } = window.__flock;
+  const result = { overflow: [], brokenImages: [], clipped: [], overlaps: [], touchTargets: [], missingViewport: false };
+  const width = document.documentElement.clientWidth;
+  if (document.documentElement.scrollWidth > width + 1) {
+    const scrolls = el => {
+      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+        if (getComputedStyle(p).overflowX !== "visible") return true;
+      }
+      return false;
+    };
+    const wide = [...document.body.querySelectorAll("*")].filter(el => visible(el) && el.getBoundingClientRect().right > width + 1 && !scrolls(el));
+    // The deepest elements are the cause; their parents only follow.
+    const causes = wide.filter(el => !wide.some(other => other !== el && el.contains(other)));
+    result.overflow = causes.slice(0, 5).map(el => `${name(el)} (${Math.round(el.getBoundingClientRect().right - width)}px over)`);
+    if (!result.overflow.length) result.overflow = ["an element outside the normal flow"];
+  }
+  result.missingViewport = !document.querySelector('meta[name="viewport"]');
+  for (const img of document.images) {
+    if (visible(img) && img.complete && img.naturalWidth === 0) result.brokenImages.push(img.getAttribute("src") || "(no src)");
+  }
+  for (const el of document.querySelectorAll("h1, h2, h3, button, a, p, label")) {
+    const s = getComputedStyle(el);
+    if (visible(el) && s.overflowX === "hidden" && s.textOverflow !== "ellipsis" && el.scrollWidth > el.clientWidth + 4) result.clipped.push(name(el));
+  }
+  const controls = [...document.querySelectorAll('button, a[href], input:not([type="hidden"]), select, textarea, [role="button"]')].filter(visible);
+  for (const [i, a] of controls.entries()) {
+    const ra = a.getBoundingClientRect();
+    for (const b of controls.slice(i + 1)) {
+      if (a.parentElement !== b.parentElement || result.overlaps.length >= 8) continue;
+      const rb = b.getBoundingClientRect();
+      const x = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+      const y = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+      if (x > 0 && y > 0 && (x * y) / Math.min(ra.width * ra.height, rb.width * rb.height) > 0.25) result.overlaps.push(`${name(a)} and ${name(b)}`);
+    }
+    // Links inside a sentence are exempt, and a label extends the target of its checkbox.
+    const inText = getComputedStyle(a).display === "inline" && a.closest("p, li, td, dd, blockquote");
+    const label = /^(checkbox|radio)$/.test(a.type || "") && a.closest("label");
+    const r = (label || a).getBoundingClientRect();
+    if (!inText && (r.width < 43.5 || r.height < 43.5)) result.touchTargets.push(`${name(a)} ${Math.round(r.width)}x${Math.round(r.height)}`);
+  }
+  return result;
+}
+
+function auditSlop() {
+  const { visible, transparent } = window.__flock;
+  const issues = [];
+  const add = (id, severity, detail) => issues.push({ id, severity, detail });
+  const style = el => getComputedStyle(el);
+  const isCard = el => {
+    if (!/^(DIV|SECTION|ARTICLE|ASIDE|LI)$/.test(el.tagName)) return false;
+    const s = style(el);
+    const r = el.getBoundingClientRect();
+    if (r.width < 80 || r.height < 48) return false;
+    const sides = ["Top", "Right", "Bottom", "Left"].every(k => parseFloat(s[`border${k}Width`]) >= 1);
+    return sides && !transparent(s.borderTopColor) && (parseFloat(s.borderTopLeftRadius) >= 4 || s.boxShadow !== "none");
+  };
+
+  const body = parseFloat(style(document.body).fontSize) || 16;
+  const h1 = [...document.querySelectorAll("h1")].find(visible);
+  if (h1 && parseFloat(style(h1).fontSize) / body < 1.45) {
+    add("flat_heading_scale", "P1", `The h1 is ${style(h1).fontSize} and the body ${body}px: too close to create hierarchy`);
+  }
+  const gradient = [...document.querySelectorAll("h1, h2, h3, h1 *, h2 *")].find(h => visible(h)
+    && (s => (s.webkitBackgroundClip || s.backgroundClip || "").includes("text") && transparent(s.webkitTextFillColor || s.color))(style(h)));
+  if (gradient) add("gradient_heading_text", "P0", `Gradient text in "${gradient.innerText.trim().slice(0, 40)}"`);
+
+  let depth = 0;
+  for (const el of document.querySelectorAll("div, section, article, aside, li")) {
+    if (!visible(el) || !isCard(el)) continue;
+    let level = 1;
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) if (isCard(p)) level += 1;
+    depth = Math.max(depth, level);
+  }
+  if (depth >= 3) add("nested_cards", "P1", `Bordered boxes nested ${depth} levels deep`);
+
+  const pills = [...document.querySelectorAll("h2, h3")].filter(h => {
+    const prev = h.previousElementSibling;
+    if (!visible(h) || !prev || !visible(prev)) return false;
+    const r = prev.getBoundingClientRect();
+    const text = (prev.innerText || "").trim().length;
+    return parseFloat(style(prev).borderTopLeftRadius) >= 12 && r.height <= 34 && r.width <= 260 && text > 0 && text <= 32;
+  }).length;
+  if (pills >= 3) add("eyebrow_pill_spam", "P1", `${pills} section headings with a pill label above`);
+
+  for (const grid of document.querySelectorAll("div, section, ul")) {
+    if (!visible(grid) || style(grid).display !== "grid") continue;
+    const kids = [...grid.children].filter(k => visible(k) && isCard(k));
+    if (kids.length < 3 || style(grid).gridTemplateColumns.split(/\s+/).length < 3) continue;
+    const sizes = kids.map(k => k.getBoundingClientRect());
+    const same = sizes.every(r => Math.abs(r.width - sizes[0].width) <= 6 && Math.abs(r.height - sizes[0].height) <= 10);
+    if (same && kids.every(k => k.querySelector("svg, i, .icon") && k.querySelector("h2, h3, h4") && k.querySelector("p"))) {
+      add("uniform_bento_slop", "P1", `${kids.length} identical cards with icon, title and text`);
+      break;
+    }
+  }
+
+  const slow = [...document.querySelectorAll("button, a[href], input, select")].filter(el => visible(el)
+    && Math.max(...style(el).transitionDuration.split(",").map(v => parseFloat(v) * (v.trim().endsWith("ms") ? 0.001 : 1))) > 0.5);
+  if (slow.length) add("slow_ui_transition", "P1", `${slow.length} controls with a transition over 0.5s`);
+  return issues;
+}
+
+async function missingFonts(page, expected) {
+  const loaded = await page.evaluate(async () => {
+    await document.fonts.ready;
+    // A declared font that this page does not use stays "unloaded", which is fine.
+    return [...document.fonts].filter(f => f.status !== "error").map(f => f.family);
+  });
+  // next/font renames families to __Name_hash, and Fontsource adds suffixes such as "Variable".
+  const flat = name => name.toLowerCase().replace(/^["']?_*/, "").replace(/[^a-z0-9]/g, "");
+  return expected.filter(font => !loaded.some(name => flat(name).startsWith(flat(font))));
+}
+
+async function audit(page, Axe) {
+  if (!Axe) return [];
+  try {
+    const { violations } = await new Axe({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+    return violations.map(v => ({
+      id: v.id, impact: v.impact || "minor", help: v.help, count: v.nodes.length,
+      selectors: v.nodes.slice(0, 5).map(n => n.target.join(" ")),
+    }));
+  } catch (e) {
+    return [{ id: "not-run", impact: "minor", help: `The accessibility check failed: ${e.message.slice(0, 160)}`, count: 0, selectors: [] }];
+  }
+}
+
+// Empty results, an open dialog and form errors, when the page has them.
+async function captureStates(page, prefix) {
+  const shots = [];
+  const shoot = async kind => {
+    const file = `${prefix}_state_${kind}.png`;
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(out, file), animations: "disabled" });
+    shots.push(file);
+  };
+  const first = async selector => {
+    const el = page.locator(selector).first();
+    return (await el.count()) && (await el.isVisible()) ? el : null;
+  };
+  const attempt = async fn => { try { await fn(); } catch { /* The state is optional. */ } };
+
+  await attempt(async () => {
+    const trigger = await first('[data-testid="empty-state-trigger"]');
+    const search = await first('[data-testid="search-input"], input[type="search"]');
+    if (await first('[data-testid="empty-state"]')) return shoot("empty");
+    if (trigger) {
+      await trigger.click({ timeout: 2000 });
+      return shoot("empty");
+    }
+    if (search) {
+      const before = await search.inputValue();
+      await search.fill("zzqxj no match");
+      await shoot("empty");
+      await search.fill(before);
+    }
+  });
+  await attempt(async () => {
+    const opener = await first('[data-testid="open-modal"], [data-testid="open-drawer"], button[aria-haspopup="dialog"]');
+    if (!opener) return;
+    await opener.click({ timeout: 2000 });
+    await shoot("dialog");
+    await page.keyboard.press("Escape");
+  });
+  await attempt(async () => {
+    // Only forms that will reject an empty submit, so nothing is really sent.
+    const form = await first('[data-testid="primary-form"], form:has(:invalid)');
+    const submit = form && form.locator('button[type="submit"], button:not([type]), input[type="submit"]').first();
+    if (!submit || !(await submit.count())) return;
+    await submit.click({ timeout: 2000 });
+    await page.waitForTimeout(150);
+    if (await page.evaluate(() => Boolean(document.querySelector('[role="alert"], [aria-invalid="true"], :invalid')))) await shoot("form_error");
+  });
+  return shots;
+}
+
+// A compact accessibility tree on disk, for debugging without dumping the DOM into a prompt.
+function outline() {
+  const { visible } = window.__flock;
+  const roles = { NAV: "navigation", HEADER: "banner", MAIN: "main", FOOTER: "contentinfo", H1: "heading 1", H2: "heading 2", H3: "heading 3",
+    A: "link", BUTTON: "button", INPUT: "input", SELECT: "select", TEXTAREA: "textarea", TABLE: "table", DIALOG: "dialog", IMG: "image" };
+  const lines = [];
+  const walk = (el, depth) => {
+    if (lines.length >= 160 || /^(SCRIPT|STYLE|SVG|NOSCRIPT)$/i.test(el.tagName)) return;
+    const role = el.getAttribute("role") || roles[el.tagName];
+    const shown = role && visible(el);
+    if (shown) {
+      const own = /^(navigation|banner|main|contentinfo|table)$/.test(role) ? "" : el.innerText;
+      const label = (el.getAttribute("aria-label") || el.getAttribute("alt") || el.getAttribute("placeholder") || own || "").replace(/\s+/g, " ").trim().slice(0, 64);
+      lines.push("  ".repeat(Math.min(depth, 6)) + `- ${role}${label ? ` ${JSON.stringify(label)}` : ""}`);
+    }
+    for (const child of el.children) walk(child, shown ? depth + 1 : depth);
+  };
+  walk(document.body, 0);
+  return lines.join("\n") + "\n";
+}
+
+async function checkPage(browser, route, prefix, [device, width, height], fonts, Axe) {
+  const url = new URL(route, base);
+  if (url.origin !== new URL(base).origin) throw new Error(`Route outside the site: ${route}`);
+  // axe refuses pages made with browser.newPage(), so the context is explicit.
+  const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce", hasTouch: device === "mobile" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(30000);
+  const errors = [];
+  let recording = true;
+  const record = (severity, message) => {
+    if (recording && errors.length < 12 && !/favicon/.test(message)) errors.push({ severity, message: message.slice(0, 300) });
+  };
+  // Someone else's server failing is not a bug of this page.
+  const own = target => (target.startsWith(url.origin) ? "P0" : "P1");
+  page.on("pageerror", e => record("P0", e.message));
+  page.on("console", m => { if (m.type() === "error" && !/Failed to load resource|WebSocket/.test(m.text())) record("P0", m.text()); });
+  page.on("response", r => { if (r.status() >= 400) record(own(r.url()), `${r.status()} ${r.url()}`); });
+  page.on("requestfailed", r => { if (r.failure()?.errorText !== "net::ERR_ABORTED") record(own(r.url()), `${r.failure()?.errorText} ${r.url()}`); });
+
+  const check = { route, device, errors, screenshot: null, fullPage: null, states: [], overflow: [], brokenImages: [], clipped: [], overlaps: [],
+    touchTargets: [], missingViewport: false, missingFonts: [], domSlop: [], axe: [] };
+  try {
+    await page.goto(url.href, { waitUntil: "load" });
+    await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+    await page.evaluate(pageHelpers);
+    check.missingFonts = await missingFonts(page, fonts);
+    const shoot = async (file, fullPage) => {
+      await page.screenshot({ path: path.join(out, file), fullPage, animations: "disabled" });
+      return file;
+    };
+    check.screenshot = await shoot(`${prefix}_${device}.png`, false);
+    await scrollThrough(page);
+    check.fullPage = await shoot(`${prefix}_${device}_full.png`, true);
+    const layout = await page.evaluate(auditLayout);
+    Object.assign(check, layout, device === "desktop" ? { touchTargets: [], missingViewport: false } : {});
+    check.domSlop = await page.evaluate(auditSlop);
+    check.axe = await audit(page, Axe);
+    fs.writeFileSync(path.join(out, `${prefix}_${device}_outline.txt`), await page.evaluate(outline));
+    recording = false; // Errors caused by the probing below are not real.
+    check.states = await captureStates(page, `${prefix}_${device}`);
+  } catch (e) {
+    recording = true;
+    record("P0", `The page could not be checked: ${e.message}`);
+  }
+  await context.close();
+  return check;
+}
+
+async function main() {
+  const fonts = expectedFonts();
+  const Axe = axeBuilder();
+  const browser = await chromium.launch();
+  const checks = [];
+  try {
+    for (const [index, route] of routes.entries()) {
+      const slug = route.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "home";
+      for (const device of DEVICES) checks.push(await checkPage(browser, route, `${index + 1}_${slug}`, device, fonts, Axe));
+    }
+  } finally {
+    await browser.close();
+  }
+  fs.writeFileSync(path.join(out, "checks.json"), JSON.stringify(checks));
+}
+
+main().catch(e => {
+  console.error(e.message);
+  process.exitCode = 1;
+});

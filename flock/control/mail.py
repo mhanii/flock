@@ -17,7 +17,7 @@ HUMAN = "human"
 
 def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, text: str, urgent: bool = False,
          artifact: str | None = None, task_id: str | None = None, kind: str = "", options: list[str] = (),
-         reply_to: str | None = None) -> list[str]:
+         reply_to: str | None = None, quiet: bool = False) -> list[str]:
     """Create one message per recipient. Returns their ids. Unknown recipients go to the human."""
     text = text.strip()
     if not text:
@@ -40,7 +40,9 @@ def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, t
         store.insert("messages", id=message_id, run_id=run_id, task_id=task_id, type=type, kind=kind, sender=sender,
                      recipient=name, text=text[:4000], artifact=artifact, urgent=int(urgent), options=list(options),
                      reply_to=reply_to, created_at=time.time())
-        store.event(type, f"{sender} → {name}: {text}", run_id, task_id)
+        if not quiet:
+            shown = text.split("\n", 1)[0] if type == "question" else text
+            store.event(type, f"{sender} → {name}: {shown}", run_id, task_id)
         ids.append(message_id)
     return ids
 

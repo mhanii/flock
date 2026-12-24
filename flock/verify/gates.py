@@ -50,7 +50,7 @@ def restore_protected(worktree: Path, base: str, task: dict, changed: list[str],
 
 def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], logs: Path,
         on_gate=lambda name: None) -> list[dict]:
-    """Stops at the first gate that does not pass."""
+    """Stops at the first gate that blocks. One that could not run (ESCALATE) is recorded and does not."""
     limits, results = config["context"], []
     changed = git.changed_files(worktree, base)
     restore_protected(worktree, base, task, changed, packs)
@@ -80,7 +80,7 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
                 continue
             on_gate(spec["id"])
             results.append(pack.run_gate(spec, worktree, values))
-            if not gate.passed(results[-1]):
+            if gate.blocks(results[-1]):
                 return results
     return results
 

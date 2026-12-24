@@ -229,7 +229,8 @@ class Engine:
         if kind == "delivery" and what == "yes":
             self._set(task, status="approved", reason="")
         elif kind == "worker":
-            mail.send(self.store, run_id=run["id"], sender="human", to=task["key"], type="answer", text=answer, task_id=task["id"])
+            mail.send(self.store, run_id=run["id"], sender="human", to=task["key"], type="answer", text=answer, task_id=task["id"],
+                      quiet=True)
             self._set(task, status="ready", reason="")
         elif what == "no" and kind != "alert":
             self._close_run(run, "cancelled", f"Detenido por el usuario en {task['key']}")
@@ -238,7 +239,7 @@ class Engine:
         else:
             if what == "notes":
                 mail.send(self.store, run_id=run["id"], sender="human", to=task["key"], type="feedback", text=answer,
-                          task_id=task["id"])
+                          task_id=task["id"], quiet=True)
             self._set(task, status="ready", reason="", attempt=0, same_errors=0, fingerprint="", wake_at=0)
 
     # ================================================================ scheduling
@@ -411,7 +412,7 @@ class Engine:
         return folder
 
     def _environment(self) -> str:
-        self.env = self.env or context.environment()
+        self.env = self.env or context.environment(self.root)
         return self.env
 
     def _integration(self, run: dict) -> Path:
@@ -682,7 +683,7 @@ class Engine:
                             on_gate=lambda name: self.store.update("tasks", task_id, step=f"comprobando {name}", step_at=time.time()))
         for res in results:
             self._record(task, res)
-        if not gate.passed(results[-1]):
+        if gate.blocks(results[-1]):
             self._gate_failed(task, results[-1])
             return
         self._commit(task, tree)
@@ -692,7 +693,7 @@ class Engine:
                 self._gate_failed(task, res)
                 return
         if self.store.run(run["id"])["level"] == "L0":
-            stat = git.out(tree, "diff", "--shortstat", base, "HEAD")
+            stat = _stat(tree, base)
             self._pause(task, "delivery", f"{task['key']} está lista: {task['summary']}\n{stat}\nRevisa con: flk diff {task['key']}",
                         ["aprobar", "saltar"])
         else:
@@ -842,16 +843,14 @@ class Engine:
         tasks = self.store.tasks(run_id)
         done = [t for t in tasks if t["status"] == "done"]
         tree = self._integration(run)
-        stat = git.out(tree, "diff", "--shortstat", run["base_sha"], "HEAD")
+        stat = _stat(tree, run["base_sha"])
         if not done:
             self._close_run(run, "failed", "Ninguna tarea terminó: " + "; ".join(t["reason"] for t in tasks if t["reason"])[:300])
             return
         verdict = ""
         if stat and not run["reviewed"] and self.config["critic"]["mode"] == "final":
             self.store.update("runs", run_id, reviewed=1)
-            lines = sum(int(a) + int(b) for a, b, _ in (
-                row.split("\t") for row in git.out(tree, "diff", "--numstat", run["base_sha"], "HEAD").splitlines()) if a != "-")
-            if lines >= SMALL_DIFF:
+            if sum(_changed_lines(tree, run["base_sha"])) >= SMALL_DIFF:
                 self.store.event("review", "Revisión final del conjunto", run_id)
                 prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]])
                 res = self._review(run, None, "critic", prompt, tree, names, [])
@@ -869,7 +868,7 @@ class Engine:
                 verdict = f"\nRevisión independiente: {res['summary']}"
         missing = [t for t in tasks if t["status"] != "done"]
         lines = [f"- {t['key']}: {t['summary']}" for t in done] + [f"- {t['key']}: SIN TERMINAR. {t['reason']}" for t in missing]
-        summary = "\n".join(lines) + (f"\n{stat.strip()}" if stat else "\nSin cambios en los archivos.") + verdict
+        summary = "\n".join(lines) + (f"\n{stat}" if stat else "\nSin cambios en los archivos.") + verdict
         self.store.update("runs", run_id, summary=summary)
         if not stat:
             self._close_run(run, "done", summary)
@@ -885,6 +884,18 @@ class Engine:
     def _close_run(self, run: dict, status: str, summary: str) -> None:
         self._stop_jobs(lambda key: key.startswith("task:"), "cancel")
         close_run(self.store, run, status, summary)
+
+
+def _changed_lines(tree: Path, base: str) -> tuple[int, int]:
+    rows = [r.split("\t") for r in git.out(tree, "diff", "--numstat", base, "HEAD").splitlines()]
+    return sum(int(r[0]) for r in rows if r[0] != "-"), sum(int(r[1]) for r in rows if r[1] != "-")
+
+
+def _stat(tree: Path, base: str) -> str:
+    """'3 archivos cambiados, +48 −12', or '' without changes."""
+    count = len(git.out(tree, "diff", "--name-only", base, "HEAD").splitlines())
+    added, gone = _changed_lines(tree, base)
+    return f"{count} archivo{'s' if count > 1 else ''} cambiado{'s' if count > 1 else ''}, +{added} −{gone}" if count else ""
 
 
 def _dedupe(items) -> list[list[str]]:

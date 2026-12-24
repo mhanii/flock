@@ -144,7 +144,7 @@ class Adapters(unittest.TestCase):
             {"type": "item.completed", "item": {"type": "agent_message", "text": '{"a": 1}'}},
             {"type": "turn.completed", "usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 2}})
         self.assertEqual((out.session_id, out.text, out.usage.input_tokens, out.usage.cached_tokens), ("t1", '{"a": 1}', 10, 4))
-        self.assertEqual(steps, ["command execution: pytest -q"])
+        self.assertEqual(steps, ["pytest -q"])
 
     def test_agy_input_includes_cache(self):
         out, _ = self.parse("agy", {"event": "result", "result": {

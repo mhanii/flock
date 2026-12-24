@@ -93,7 +93,8 @@ class Codex(Stream):
         elif kind == "item.started" and item.get("type") in (
                 "command_execution", "mcp_tool_call", "file_change", "web_search"):
             detail = item.get("command") or item.get("tool") or item.get("query") or _detail(item.get("arguments"))
-            return f"{item['type'].replace('_', ' ')}: {_shell_body(detail)}"
+            label = {"command_execution": "", "file_change": "edit "}.get(item["type"], item["type"].replace("_", " ") + ": ")
+            return label + _shell_body(detail)
         return None
 
 

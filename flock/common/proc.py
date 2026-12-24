@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -165,15 +166,36 @@ class Done:
     duration_s: float
 
 
-def resolve(argv: list[str], env: dict | None = None) -> list[str]:
+def project_python(cwd: Path, path: str | None = None) -> str:
+    """The Python of the project, not the isolated one that runs Flock: its .venv, or the one on PATH."""
+    folders, link = [Path(cwd)], Path(cwd) / ".git"
+    if link.is_file():  # A worktree: the main checkout may hold the virtual environment.
+        target = link.read_text(encoding="utf-8", errors="replace").removeprefix("gitdir:").strip()
+        folders += Path(target).parents[2:3]
+    for folder in folders:
+        for name in (".venv", "venv"):
+            exe = folder / name / ("Scripts/python.exe" if WINDOWS else "bin/python")
+            if exe.is_file():
+                return str(exe)
+    own = Path(sys.prefix).resolve()
+    for folder in (path or os.environ.get("PATH", "")).split(os.pathsep):
+        if not folder or "windowsapps" in folder.lower():
+            continue  # The Store alias only opens the Store.
+        for name in ("python3", "python"):
+            found = shutil.which(name, path=folder)
+            if found and (sys.prefix == sys.base_prefix or own not in Path(found).absolute().parents):
+                return found
+    return sys.executable
+
+
+def resolve(argv: list[str], env: dict | None = None, cwd: Path = Path(".")) -> list[str]:
     """Find npm.cmd and friends on Windows, where CreateProcess only looks for .exe."""
     if not argv:
         raise ValueError("Empty command")
     path = next((v for k, v in (env or os.environ).items() if k.upper() == "PATH"), None)
     name = argv[0]
     if name in ("python", "python3"):
-        import sys
-        return [sys.executable, *argv[1:]]
+        return [project_python(cwd, path), *argv[1:]]
     return [shutil.which(name, path=path) or name, *argv[1:]]
 
 
@@ -184,7 +206,7 @@ def run(argv: list[str], *, cwd: Path, timeout: float, env: dict | None = None) 
     # A file instead of a pipe: a grandchild that keeps the pipe open cannot hang us.
     with tempfile.TemporaryFile() as sink:
         try:
-            child = Child(resolve(argv, env), cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT)
+            child = Child(resolve(argv, env, cwd), cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT)
         except OSError as exc:
             return Done(127, f"{argv[0]}: {exc}", False, time.monotonic() - start)
         timed_out = False

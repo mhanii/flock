@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "id": "frontend",
+  "version": "1.0.0",
+  "title": "Interfaces con acabado profesional",
+  "description": "Elige una dirección visual propia para el proyecto y comprueba que la interfaz la respeta, sin aspecto de plantilla.",
+  "planner_hint": "Add this pack to every task that creates or changes what users see in a browser: pages, components, styles, charts or copy on screen. If the page needs a server, fill `preview` with a command argv that uses {port}, a url such as http://127.0.0.1:{port}, and the routes to check; plain static HTML does not need it.",
+  "applies_to": [
+    "**/*.html",
+    "**/*.css",
+    "**/*.scss",
+    "**/*.sass",
+    "**/*.less",
+    "**/*.tsx",
+    "**/*.jsx",
+    "**/*.vue",
+    "**/*.svelte",
+    "**/*.astro"
+  ],
+  "rules": "RULES.md",
+  "protected_files": ["DESIGN.md"],
+  "default_variant": "full",
+  "variants": {
+    "light": {
+      "title": "Ligera",
+      "description": "Revisa solo el código. No necesita navegador ni Node.js.",
+      "gates": ["frontend:slop_lint"],
+      "requires": []
+    },
+    "full": {
+      "title": "Completa",
+      "description": "Además abre las páginas en un navegador, en escritorio y móvil, y un modelo revisa las capturas.",
+      "gates": ["frontend:slop_lint", "frontend:visual_check", "frontend:visual_review"],
+      "requires": ["node"],
+      "install": ["{python}", "{pack}/install.py"],
+      "check": ["{python}", "{pack}/install.py", "--check"]
+    }
+  },
+  "hooks": {
+    "prepare": [
+      "{python}", "{pack}/prepare.py",
+      "--workspace", "{workspace}",
+      "--goal-file", "{goal_file}",
+      "--history-file", "{history_file}"
+    ],
+    "context": [
+      "{python}", "{pack}/context.py",
+      "--workspace", "{workspace}",
+      "--task-file", "{task_file}"
+    ]
+  },
+  "gates": [
+    {
+      "id": "frontend:slop_lint",
+      "stage": "deterministic",
+      "command": [
+        "{python}", "{pack}/slop_lint.py",
+        "--workspace", "{workspace}",
+        "--changed-file", "{changed_file}",
+        "--design", "{workspace}/DESIGN.md"
+      ],
+      "timeout_s": 60
+    },
+    {
+      "id": "frontend:visual_check",
+      "stage": "runtime",
+      "command": [
+        "{python}", "{pack}/visual_check.py",
+        "--workspace", "{workspace}",
+        "--task-file", "{task_file}",
+        "--out", "{artifacts}/visual",
+        "--design", "{workspace}/DESIGN.md"
+      ],
+      "timeout_s": 600
+    },
+    {
+      "id": "frontend:visual_review",
+      "stage": "llm",
+      "rubric": "visual_review.md",
+      "images_from": "frontend:visual_check"
+    }
+  ]
+}

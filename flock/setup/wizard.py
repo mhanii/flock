@@ -30,7 +30,13 @@ def _step(number: int, title: str) -> None:
 def describe_windows(entry: dict) -> str:
     if entry["error"]:
         return entry["error"][:70]
-    return ", ".join(f"{w['window']} {w['used_pct']:.0f}% usado" for w in entry["windows"]) or "sin datos de cuota"
+    return ", ".join(f"{'' if w['pool'] == 'default' else w['pool'] + ' '}{w['window']} {w['used_pct']:.0f}% usado"
+                     for w in entry["windows"]) or "sin datos de cuota"
+
+
+def _ready(account: dict, entry: dict) -> bool:
+    """Worth switching on by default: it answers, and its adapter has been tested for real."""
+    return not entry["error"] and account.get("enabled", not registry.get(account["tool"]).get("experimental"))
 
 
 def _probe(accounts: dict) -> dict[str, dict]:
@@ -72,8 +78,9 @@ def _accounts(old: dict) -> tuple[dict, dict]:
         status = _probe(proposals) if proposals else {}
         names = list(proposals)
         picked = ui.multiselect("¿Qué cuentas puede usar Flock?", [
-            (n, f"{registry.get(proposals[n]['tool'])['title']} · {describe_windows(status[n])}") for n in names
-        ], {i for i, n in enumerate(names) if not status[n]["error"] and old.get(n, {}).get("enabled", True)}) if names else []
+            (n, f"{registry.get(proposals[n]['tool'])['title']} · {describe_windows(status[n])}"
+                + (" · experimental" if registry.get(proposals[n]["tool"]).get("experimental") else "")) for n in names
+        ], {i for i, n in enumerate(names) if _ready(proposals[n], status[n])}) if names else []
         chosen = {n: {**proposals[n], "enabled": i in picked} for i, n in enumerate(names) if i in picked or n in old}
         if missing:
             print(ui.paint(f"Sin instalar: {', '.join(missing)}", "dim"))
@@ -232,7 +239,7 @@ def automatic(*, level: str | None, permission: str | None, chosen_packs: dict, 
             raise ValueError(f"No encuentro estas cuentas: {', '.join(unknown)}. Detectadas: {', '.join(accounts) or 'ninguna'}")
     status = _probe(accounts) if accounts else {}
     for name, account in accounts.items():
-        account["enabled"] = name in only if only else account.get("enabled", True) and not status[name]["error"]
+        account["enabled"] = name in only if only else _ready(account, status[name])
         print(f"  {'✓' if account['enabled'] else '·'} {name}: {describe_windows(status[name])}")
     if not any(a["enabled"] for a in accounts.values()):
         raise ValueError("No hay ninguna cuenta utilizable. Inicia sesión en alguna CLI y repite: flk setup")
