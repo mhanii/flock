@@ -1,0 +1,30 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [
+        { "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/inbox_hook.sh\" wait", "asyncRewake": true, "timeout": 86400 }
+      ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [
+        { "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/inbox_hook.sh\" prompt", "timeout": 10 }
+      ] }
+    ],
+    "Stop": [
+      { "hooks": [
+        { "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/inbox_hook.sh\" stop", "timeout": 10 },
+        { "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/inbox_hook.sh\" wait", "asyncRewake": true, "timeout": 86400 }
+      ] }
+    ],
+    "StopFailure": [
+      { "hooks": [
+        { "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/inbox_hook.sh\" failed", "timeout": 10 }
+      ] }
+    ],
+    "PostToolUse": [
+      { "hooks": [
+        { "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/inbox_hook.sh\" urgent", "timeout": 10 }
+      ] }
+    ]
+  }
+}
