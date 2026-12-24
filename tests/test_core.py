@@ -9,12 +9,14 @@ import tempfile
 import time
 import tomllib
 import unittest
+from unittest import mock
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flock.adapters import invoke, registry, streams
-from flock.budget import pricing
+from flock.budget import pricing, probes
 from flock.budget.quota import Quota
 from flock.budget.routing import Router, parse
-from flock.common import config, io, paths, schema
+from flock.common import config, io, paths, proc, schema
 from flock.control import plan as plans
 from flock.guards import secrets
 from flock.verify import commands, compact, context, scope
@@ -116,6 +118,25 @@ class Money(unittest.TestCase):
         self.assertTrue(self.quota.check("b", "Claude and GPT models")[0])
         self.assertTrue(self.quota.check("b", "Gemini Models", now=later + 1)[0], "a window that reset is empty again")
 
+    def test_claude_usage_says_when_each_limit_resets(self):
+        text = ("You are currently using your subscription\n\n"
+                "Current session: 69% used · 1h 1m of 5h · resets Dec 31, 11:50pm (Europe/Madrid)\n"
+                "Current week (all models): 72% used · day 7 of 7 · resets Jan 1, 12am (Europe/Madrid)\n"
+                "Current month: 5% used\n")
+        answer = proc.Done(0, json.dumps({"result": text}), False, 0.0)
+        now = io.parse_iso("2026-12-31T20:00:00+01:00")
+        with mock.patch.object(probes.proc, "run", return_value=answer), mock.patch.object(probes.time, "time", return_value=now):
+            rows, _ = probes.claude_usage("claude", {})
+        self.assertEqual([(r["window"], r["used_pct"]) for r in rows], [("session", 69), ("week (all models)", 72), ("month", 5)])
+        try:
+            ZoneInfo("Europe/Madrid")
+        except ZoneInfoNotFoundError:
+            self.assertTrue(rows[0]["resets_at"] and rows[1]["resets_at"])  # Read in the local zone.
+        else:
+            self.assertEqual(rows[0]["resets_at"], io.parse_iso("2026-12-31T23:50:00+01:00"))
+            self.assertEqual(rows[1]["resets_at"], io.parse_iso("2027-01-01T00:00:00+01:00"), "the next year")
+        self.assertIsNone(rows[2]["resets_at"])
+
     def test_manual_window_counts_usage_and_rolls_over(self):
         self.quota.record_usage("m", "default", "mock", "p", 600, 300, 100, 0)
         self.assertAlmostEqual(self.quota.windows("m")[0]["used_pct"], 90)
@@ -193,6 +214,17 @@ class Adapters(unittest.TestCase):
             "conversation_id": "c", "status": "SUCCESS", "response": "ok", "structured_output": {"x": 1},
             "usage": {"input_tokens": 5, "cache_read_tokens": 20, "output_tokens": 3}}})
         self.assertEqual((out.usage.input_tokens, out.usage.cached_tokens, out.structured), (25, 20, {"x": 1}))
+
+    def test_an_interrupted_claude_turn_still_counts_its_tokens(self):
+        def said(ident, kind, **usage):
+            return json.dumps({"type": "assistant", "message": {"id": ident, "content": [{"type": kind}], "usage": usage}})
+        parser = streams.PARSERS["claude"]()
+        for line in (said("m1", "tool_use", input_tokens=2, cache_creation_input_tokens=100, output_tokens=16),
+                     said("m2", "thinking", input_tokens=2, cache_read_input_tokens=100, output_tokens=9),
+                     said("m2", "tool_use", input_tokens=2, cache_read_input_tokens=100, output_tokens=9)):
+            parser.feed(line)
+        usage = parser.finish().usage
+        self.assertEqual((usage.input_tokens, usage.cached_tokens, usage.output_tokens), (204, 100, 25))
 
     def test_claude_grok_and_opencode(self):
         for kind in ("claude", "grok"):
