@@ -47,6 +47,8 @@ otras quitando "espera" en `flk config preferencias`.
 
 **"El supervisor está parado".** `flk resume`. No se pierde nada.
 
+**He cancelado un trabajo sin querer.** `flk resume` lo reabre donde estaba, mientras no hayas borrado sus ramas con `flk clean`.
+
 **"Repite el mismo error 3 veces".** El agente no sabe seguir. Una pista concreta suele bastar:
 
 ```bash
@@ -80,7 +82,8 @@ confirmar con `flk ack`, el agente recibe el aviso y lo corrige. Si la credencia
 **"Conflicto con cambios nuevos".** Tu rama ha cambiado desde que empezó el trabajo. No se ha tocado nada. El trabajo sigue en la
 rama que indica `flk status`; fusiónala con Git cuando te convenga.
 
-**Quedan carpetas o ramas.** `flk clean` las borra, y pregunta antes de eliminar trabajo sin fusionar.
+**Quedan carpetas o ramas.** `flk clean` las borra, y pregunta antes de eliminar trabajo sin fusionar. `flk clean --all` borra las carpetas de los
+trabajos cerrados de todos tus proyectos y conserva las ramas.
 
 ## Pedir ayuda
 

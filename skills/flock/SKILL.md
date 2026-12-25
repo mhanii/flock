@@ -39,7 +39,8 @@ which of the user's models does it, so do not choose models yourself unless they
 
 - `flk send KEY "..."` adds instructions for the next turn. `--urgent` interrupts the current one and keeps its edits.
 - `flk diff [KEY]`, `flk logs KEY`, `flk logs KEY --checks` when something is unclear.
-- `flk timer 30m "check scope"` for a reminder. `flk stop` ends the work and keeps the branches.
+- `flk timer 30m "check scope"` for a reminder. `flk pause` stops spending and keeps everything; `flk resume` goes on, and also reopens a cancelled job. `flk stop` cancels the work and keeps the branches.
+- One job at a time per project: another `flk run` waits in the queue (`flk queue`) and starts by itself.
 
 ## Finish
 

@@ -625,6 +625,34 @@ class Several(TeamTest):
         here.renew({mine: "cuatro"})
         self.assertEqual(here.busy(), {"cuatro": 1}, "after the computer sleeps")
 
+    def test_two_teams_at_work_take_turns_on_the_same_account(self):
+        from flock.common import config
+        from flock.control.session import Session
+        config.update(paths.user_config(), {"accounts": {"uno": {"max_parallel": 1}, "dos": {"enabled": False}}})
+        self.agents({"match": "Task: a", "write": {"a.txt": "1"}, "sleep": 3, "reply": reply()})
+        spans, sessions = [], []
+        for name in ("web", "api"):
+            root = self.tmp / name
+            root.mkdir()
+            git.run(root, "init", "-q", "-b", "main")
+            git.run(root, "commit", "--allow-empty", "-q", "-m", "x")
+            s = Session(root)
+            s.start("x", plan=plan(task("a")))
+            s.ensure_supervisor()  # A real one, in its own process.
+            sessions.append(s)
+        try:
+            for s in sessions:
+                self.wait(lambda s=s: s.store.last_run()["status"] == "review", timeout=60, what="both jobs")
+                t = s.store.one("SELECT ts, duration_s FROM turns WHERE kind='worker'")
+                spans.append((t["ts"] - t["duration_s"], t["ts"]))
+        finally:
+            for s in sessions:
+                s.stop()
+                self.wait(lambda s=s: not s.store.supervisor_alive(), timeout=20)
+                s.close()
+        first, second = sorted(spans)
+        self.assertGreaterEqual(second[0], first[1] - 0.3, "never both at once")
+
     def test_what_the_person_changes_is_used_without_restarting(self):
         from flock.common import config
         eng = self.start_engine_idle()

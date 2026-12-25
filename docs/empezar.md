@@ -78,7 +78,7 @@ Para cada tarea ves de qué tipo es, quién la haría ahora, qué puede tocar y 
 ## 5. Mira cómo va, o vete a otra cosa
 
 ```bash
-flk dashboard   # panel en el navegador
+flk dashboard   # panel en el navegador, con todos tus proyectos
 flk status      # resumen en la terminal
 flk watch       # en directo
 ```
@@ -93,6 +93,17 @@ flk send web "para, usa una sola página" --urgent
 ```
 
 El primero lo leerá en su próximo turno. El segundo lo interrumpe en el momento y conserva lo que llevaba hecho.
+
+Y para llevar el ritmo:
+
+```bash
+flk pause       # nadie gasta más y nada se pierde
+flk resume      # sigue donde estaba, o reabre el último trabajo si lo cancelaste
+flk stop        # cancela
+flk queue       # lo que espera a que termine el trabajo abierto
+```
+
+Un `flk run` con otro trabajo abierto en el mismo proyecto se pone en cola solo.
 
 ## 6. Quédate el resultado
 

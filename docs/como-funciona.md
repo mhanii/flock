@@ -48,6 +48,9 @@ siguiente. Todo lo que sabe está en `.flock/flock.db`, dentro del proyecto.
 Si se cierra, por un reinicio o un corte de luz, sus agentes se cierran con él. `flk resume` abre otro que lee la base de datos,
 recupera las conversaciones y sigue. Lo que ya estaba escrito en las carpetas no se pierde.
 
+Puedes tener varios Flocks a la vez, cada uno en su proyecto. Comparten tus cuentas: el límite de agentes de cada una vale para todos juntos. Dentro de un
+mismo proyecto los trabajos van de uno en uno, y los siguientes esperan en cola y empiezan solos sobre el resultado del anterior.
+
 ## 3. Elegir quién trabaja
 
 ```mermaid
