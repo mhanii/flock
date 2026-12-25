@@ -1,0 +1,5 @@
+<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><title>x</title><style>body{margin:0;background:#111;color:#eee}canvas{position:fixed;inset:0;z-index:-1;pointer-events:none}</style>
+<canvas data-motion="field"></canvas><h1>Field</h1>
+<script>const c=document.querySelector("canvas"),g=c.getContext("2d"),still=matchMedia("(prefers-reduced-motion: reduce)").matches;let m=[.5,.5],p=[.5,.5],t=9*crypto.getRandomValues(new Uint32Array(1))[0]/2**32;c.width=innerWidth;c.height=innerHeight;
+addEventListener("pointermove",e=>{m=[e.clientX/innerWidth,e.clientY/innerHeight]});
+(function f(){if(!still)t+=.01;p=p.map((v,i)=>v+(m[i]-v)*.12);g.clearRect(0,0,c.width,c.height);g.fillStyle="#345";for(let i=0;i<9;i++)g.fillRect(((i*.13+t*.7)%1)*c.width,((i*.31+t*.4)%1)*c.height,c.width/5,c.height/4);g.strokeStyle="#8af";g.lineWidth=4;g.beginPath();for(let x=0;x<=1;x+=.01){const d=x-p[0];g.lineTo(x*c.width,c.height*(.5+.1*Math.sin(6*x+t)+(p[1]-.5)*Math.exp(-d*d*30)))}g.stroke();requestAnimationFrame(f)})()</script></html>

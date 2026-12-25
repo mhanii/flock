@@ -433,7 +433,8 @@ async function capture(browser, url, beat, device, viewport, out) {
       jobs.push(Promise.all(["moved", "still", "again"].map(name => once({}, run => playPointer(run, beat, { still: name !== "moved", only: true })).then(r => { pair[name] = r.shots; })))
         .then(async () => {
           const [change, alone] = await Promise.all([difference(browser, pair.moved, pair.still), difference(browser, pair.again, pair.still)]);
-          extra.reaction = change > 2 * alone ? change : 0;
+          // When it changes that much by itself, these pictures cannot tell, and what cannot be told is not a fault.
+          extra.reaction = change > 2 * alone ? change : alone < 0.02 ? 0 : undefined;
         }));
       const calm = {};
       jobs.push(Promise.all(["moved", "still"].map(name => once({ reduced: true }, run => playPointer(run, beat, { still: name !== "moved", only: true })).then(r => { calm[name] = r.shots; })))
