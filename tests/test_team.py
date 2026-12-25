@@ -104,6 +104,26 @@ class Checks(TeamTest):
         self.assertEqual(len(self.store.all("SELECT * FROM turns WHERE kind='worker'")), 2, "one correction for both")
         self.assertEqual({g["verdict"] for g in self.store.all("SELECT * FROM gates WHERE gate='eyes:sounds'")}, {"SKIPPED"})
 
+    def test_only_the_task_with_the_pack_answers_for_how_it_looks(self):
+        """Another task may touch a page: the look of the product is not its work."""
+        folder = paths.user_home() / "packs" / "eyes"
+        folder.mkdir(parents=True)
+        (folder / "shot.py").write_text("import sys\nprint(sys.argv[1])\n", encoding="utf-8")
+        (folder / "pack.json").write_text(json.dumps({
+            "schema_version": 1, "id": "eyes", "version": "1", "title": "Eyes", "description": "x", "applies_to": ["**/*.html"],
+            "default_variant": "all", "variants": {"all": {"title": "All", "gates": ["eyes:shot"]}},
+            "gates": [{"id": "eyes:shot", "stage": "runtime",
+                       "command": ["{python}", "{pack}/shot.py", json.dumps(gate.result("eyes:shot", "PASS"))]}]}), encoding="utf-8")
+        self.session.config["packs"] = {"eyes": True}
+        self.agents({"match": "Task: web", "write": {"a.html": "<p>a</p>"}, "reply": reply()},
+                    {"match": "Task: admin", "write": {"admin.html": "<p>b</p>"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("web", scope=["a.html"], packs=["eyes"]), task("admin", scope=["admin.html"])))
+        self.start_engine()
+        self.question("merge")
+        ids = {t["id"]: t["key"] for t in self.store.all("SELECT * FROM tasks")}
+        seen = {ids.get(g["task_id"]) for g in self.store.all("SELECT * FROM gates WHERE gate='eyes:shot'")}
+        self.assertEqual(seen, {"web"})
+
     def looks(self, *verdicts, rounds: int, extra=()) -> list[str]:
         """Each review answers the next verdict: a list of severities, empty to approve. Each correction writes the next version.
         Returns the versions that were reviewed, in order."""

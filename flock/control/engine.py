@@ -850,7 +850,7 @@ class Engine:
                                                                        "needed, say why in summary and answer done again."))
             return
         logs = self._logs(run["id"], task["key"])
-        results = gates.run(tree, base, task, self.config, self.packs, logs,
+        results = gates.run(tree, base, task, self.config, self.packs, logs, delegated=self._delegated(task),
                             on_gate=lambda name: self.store.update("tasks", task_id, step=f"comprobando {name}", step_at=time.time()))
         for res in results:
             self._record(task, res)
@@ -884,6 +884,13 @@ class Engine:
                         ["aprobar", "saltar"])
         else:
             self._set(task, status="approved")
+
+    def _delegated(self, task: dict) -> frozenset[str]:
+        """Packs that the plan gave to other tasks and not to this one. Touching one of their files must not make this task
+        answer for how the product looks: its author may not even be allowed to change what would be judged. Cheap checks
+        of its own files still run."""
+        planned = {p for other in self.store.tasks(task["run_id"]) if other["id"] != task["id"] for p in other["packs"] or []}
+        return frozenset(planned - set(task["packs"] or []))
 
     def _rounds(self, run_id: str) -> int:
         """Corrections after a review, at most. The work is looked at once more than that, so the last one is not taken on trust."""
@@ -934,7 +941,9 @@ class Engine:
         if mode == "off":
             return
         changed = git.changed_files(tree, base)
-        yield from self._pack_reviews(run, task, tree, [p for p in self.packs if p.applies(task, changed)], results)
+        delegated = self._delegated(task)
+        yield from self._pack_reviews(run, task, tree, [p for p in self.packs if p.id not in delegated and p.applies(task, changed)],
+                                      results)
         if mode == "task":
             prompt, names = review.code_prompt(tree, base, task["what"], task["acceptance"])
             yield self._review(run, task, "critic", prompt, tree, names, [])
