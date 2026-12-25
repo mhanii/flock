@@ -43,7 +43,7 @@ FIXES = {
     "motion.offscreen": "Stop the loop with an IntersectionObserver and when document.hidden is true.",
     "motion.jank": "Do less in each frame: no layout reads or React renders per frame, smaller canvas, fewer blurs.",
     "motion.error": "Fix the error in the page.",
-    "motion.slow_without_gpu": "Compute the field at a fraction of the screen (a third is enough without a GPU) and scale it up, with the main line and the points drawn "
+    "motion.slow_without_gpu": "Never at the cost of sharpness: words, lines and points keep the resolution of the screen. Compute the field at a fraction of the screen (a third is enough without a GPU) and scale it up, with the main line and the points drawn "
                                 "sharp on top. Lower and raise that fraction all the time from the measured frame time, not once.",
     "motion.extra_loops": "Keep one handle: cancelAnimationFrame before asking for a new loop, or never stop asking and skip the work while the tab is hidden.",
     "motion.reduced_dead": "With prefers-reduced-motion stop only what moves by itself. Keep the loop running and let the pointer still change the drawing.",
