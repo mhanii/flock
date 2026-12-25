@@ -57,6 +57,8 @@ BUZZWORD = re.compile(
 FONT_FAMILY = re.compile(r"font-family\s*:\s*([^;}\n]+)", re.I)
 GENERIC_FONTS = {"arial", "roboto", "helvetica", "helvetica neue", "sans-serif", "system-ui", "-apple-system",
                  "blinkmacsystemfont", "segoe ui"}
+INPUT = re.compile(r"<(?:input|Input)\b[^<]{0,600}")  # Up to the next tag: a JSX attribute may hold a ">".
+ZOOM = re.compile(r"<meta[^>]*name=[\"']viewport[\"'][^>]*(?:user-scalable\s*=\s*(?:no|0)|maximum-scale\s*=\s*1(?![\d.]))[^>]*>", re.I)
 HOVER_SCALE = re.compile(r"(?<![\w-])hover:scale-(?:105|110|125)\b")
 SHADOW = re.compile(r"box-shadow\s*:\s*([^;}\n]+)|(?<![\w-])shadow-\[([^\]]+)\]", re.I)
 SHADOW_BLUR = re.compile(r"-?[\d.]+(?:px)?\s+-?[\d.]+(?:px)?\s+([\d.]+)px")
@@ -210,6 +212,15 @@ def scan(path: Path, rel: str, text: str, allowed: set[str]) -> list[dict]:
                 hits = [h for h in hits if h in STOCK_EMOJI]
             if hits:
                 add("emoji-ui-icon", "P0", match.start(), f"Emoji used as an icon: {hits[0]}", "Use an icon from the project's icon set, or no icon.")
+        for match in INPUT.finditer(text):
+            if re.search(r"\btype=[\"'](?:email|tel)[\"']", match.group(0)) and not re.search(r"autocomplete", match.group(0), re.I):
+                add("missing-autocomplete", "P1", match.start(), "An email or phone field that the browser cannot fill in", 'Add autocomplete="email" or "tel", and a name.')
+        match = ZOOM.search(text)
+        if match:
+            add("zoom-blocked", "P1", match.start(), "The page does not let people zoom", "Remove user-scalable and maximum-scale from the viewport tag.")
+        page = re.search(r"<head\b[^>]*>.*?</head>", text, re.S | re.I)
+        if page and suffix in {".html", ".htm"} and not re.search(r"name=[\"']theme-color", page.group(0), re.I):
+            add("missing-theme-color", "P1", page.start(), "The browser bar of a phone keeps its default color", 'Add <meta name="theme-color"> with the background of the page.')
         for match in RAW_JSON.finditer(text):
             if "ld+json" in text[max(0, match.start() - 200): match.end()]:
                 continue  # Structured data for search engines.
