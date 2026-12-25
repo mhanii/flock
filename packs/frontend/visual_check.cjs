@@ -1,5 +1,5 @@
 // Opens each route on desktop and mobile, takes screenshots and audits the rendered page.
-const { chromium } = require("playwright");
+const { launch } = require("./browser.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -333,13 +333,13 @@ async function look(browser, route) {
 
 async function main() {
   if (quick) {
-    const browser = await chromium.launch();
+    const { browser } = await launch();
     try { await look(browser, routes[0]); } finally { await browser.close(); }
     return;
   }
   const fonts = expectedFonts();
   const Axe = axeBuilder();
-  const browser = await chromium.launch();
+  const { browser } = await launch();
   const checks = [];
   try {
     for (const [index, route] of routes.entries()) {

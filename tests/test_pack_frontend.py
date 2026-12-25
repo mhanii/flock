@@ -523,6 +523,21 @@ class PackTests(unittest.TestCase):
                          (["serve", "--port=81"], "http://127.0.0.1:81", ["/about"]))
 
     @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    def test_pages_are_drawn_by_the_graphics_card(self):
+        """Drawn by the processor, a page with a large shader does not finish loading, and its author gets the blame."""
+        probe = subprocess.run(["node", "-e", f"require({json.dumps(str(PACK / 'browser.cjs'))}).launch().then(async b => "
+                                "{ console.log(b.real); await b.browser.close(); })"], capture_output=True, text=True,
+                               env=install.node_env(install.node_home() / "node_modules"), timeout=60)
+        if probe.stdout.strip() == "false":
+            self.skipTest("There is no graphics card here")
+        page = self.write("site/index.html", CLEAN.replace("</body>", """<script>
+            const gl = document.createElement("canvas").getContext("webgl"), info = gl.getExtension("WEBGL_debug_renderer_info");
+            if (/swiftshader|llvmpipe|software/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))) throw new Error("drawn by the processor");
+            </script></body>"""))
+        code, result = self.gate("visual_check.py", "--workspace", page.parent, "--out", self.root / "visual")
+        self.assertEqual((code, result["issues"]), (0, []))
+
+    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
     def test_visual_check_end_to_end(self):
         page = self.write("site/index.html", CLEAN)
         out = self.root / "artifacts" / "visual"

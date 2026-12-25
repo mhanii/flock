@@ -1,6 +1,6 @@
 // Photographs real sites for study, one image and one line of facts each, and lays them out in contact sheets.
 // Usage: node references.cjs config.json   { sites: [{id, url}], out, sheets: [{file, items: [{id, label, image}]}], limitMs }
-const { chromium } = require("playwright");
+const { launch } = require("./browser.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -87,7 +87,7 @@ async function sheet(browser, { file, items }) {
 }
 
 async function main() {
-  const browser = await chromium.launch();
+  const { browser } = await launch();
   const results = [];
   try {
     const queue = [...(config.sites || [])];

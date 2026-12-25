@@ -1,5 +1,5 @@
 // Plays every promised animation on a controlled clock, photographs its key moments and measures what goes wrong.
-const { chromium } = require("playwright");
+const { launch } = require("./browser.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -7,7 +7,6 @@ const STEP = 16;           // Virtual milliseconds between two samples.
 const QUIET = 600;         // Nothing moved for this long: the animation is over.
 const DESKTOP = { width: 1280, height: 800 };
 const MOBILE = { width: 390, height: 844 };
-const GPU = process.platform === "win32" ? ["--use-angle=d3d11"] : process.platform === "linux" ? ["--use-angle=vulkan", "--enable-features=Vulkan"] : [];
 
 // ------------------------------------------------------------------ inside the page
 function pageScript() {
@@ -292,12 +291,13 @@ function judge(beat, device, main, extra) {
   const issues = [];
   const add = (rule, severity, message) => issues.push({ rule, severity, beat: beat.id || beat.trigger, device, message });
   const moving = main.elements.filter(e => e.changes > 0 || (e.canvas && main.draws > 0));
+  const timed = moving.filter(e => e.start !== null);  // What a canvas draws inside has no times.
   if (beat.id && !main.found) { add("motion.missing", "P0", `No element has data-motion="${beat.id}"`); return issues; }
   if (beat.id && !moving.length) add("motion.missing", "P0", `"${beat.id}" is in the page but nothing in it moves`);
   for (const c of main.covered.slice(0, 3)) add("motion.covers_content", "P0", `When it ends, ${c.by} hides ${c.px}px of the text "${c.text}"`);
   for (const e of main.elements.filter(x => x.jump && !x.loop).slice(0, 2)) add("motion.jump", "P1", `${e.name} jumps ${e.jump.px}px in one frame at ${e.jump.t} ms`);
-  if (beat.duration_ms && beat.trigger !== "scroll" && beat.trigger !== "drag" && moving.length && !main.endless) {
-    const took = Math.max(...moving.map(e => e.end || 0)) - Math.min(...moving.map(e => e.start ?? 1e9)) + STEP;
+  if (beat.duration_ms && beat.trigger !== "scroll" && beat.trigger !== "drag" && timed.length && !main.endless) {
+    const took = Math.max(...timed.map(e => e.end || 0)) - Math.min(...timed.map(e => e.start)) + STEP;
     if (Math.abs(took - beat.duration_ms) > Math.max(150, 0.4 * beat.duration_ms)) add("motion.duration", "P1", `It takes ${took} ms and the design says ${beat.duration_ms} ms`);
   }
   for (const message of main.errors.slice(0, 2)) add("motion.error", "P0", message);
@@ -408,30 +408,19 @@ async function live(browser, url, beat, gpu) {
   return extra;
 }
 
-async function launch() {
-  for (const args of GPU.length ? [GPU, []] : [[]]) {
-    const browser = await chromium.launch({ args }).catch(() => null);
-    if (!browser) continue;
-    const page = await browser.newPage();
-    const renderer = await page.evaluate(() => {
-      const gl = document.createElement("canvas").getContext("webgl");
-      const info = gl && gl.getExtension("WEBGL_debug_renderer_info");
-      return gl ? String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "";
-    }).catch(() => "");
-    // Smoothness is only judged when an empty page is smooth, so a busy computer is not the author's fault.
-    await page.evaluate(pageScript);
-    const gaps = await page.evaluate(() => window.__cap.frames(500));
-    await page.close();
-    const real = Boolean(renderer) && !/swiftshader|llvmpipe|software/i.test(renderer);
-    if (real || !args.length) return { browser, renderer, gpu: real && gaps.filter(g => g > 25).length / gaps.length < 0.1 };
-    await browser.close();
-  }
-  throw new Error("Chromium does not open");
+// Smoothness is only judged when an empty page is smooth, so a busy computer is not the author's fault.
+async function smooth(browser) {
+  const page = await browser.newPage();
+  await page.evaluate(pageScript);
+  const gaps = await page.evaluate(() => window.__cap.frames(500));
+  await page.close();
+  return gaps.filter(g => g > 25).length / gaps.length < 0.1;
 }
 
 async function main() {
   const { url, out, beats } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-  const { browser, renderer, gpu } = await launch();
+  const { browser, renderer, real: card } = await launch();
+  const gpu = card && await smooth(browser);
   const result = { renderer, gpu, issues: [], strips: [], beats: [] };
   try {
     for (const beat of beats) {

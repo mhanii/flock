@@ -150,5 +150,13 @@
   "expect": [
    "motion.duration"
   ]
+ },
+ "clean_canvas": {
+  "beat": {
+   "id": "wave",
+   "trigger": "click",
+   "duration_ms": 900
+  },
+  "expect": []
  }
 }
