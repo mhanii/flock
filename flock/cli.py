@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import sys
 import time
@@ -58,8 +57,11 @@ def cmd_run(a) -> int:
         single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": [shlex.split(v) for v in a.verify],
                   "role": a.role, "packs": a.pack, "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}
     since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
-    s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds)
+    run_id = s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds)
     s.ensure_supervisor()
+    if s.store.run(run_id)["status"] == "queued":
+        print(f"En cola ({run_id}): empieza solo cuando se cierre el trabajo abierto. Míralo con: flk queue")
+        return exit_codes.PASS
     if a.detach:
         print("En marcha. Síguelo con: flk watch")
         return exit_codes.PASS
@@ -94,10 +96,22 @@ def cmd_status(a) -> int:
 
 
 def cmd_resume(a) -> int:
+    print(_session().resume())
+    return exit_codes.PASS
+
+
+def cmd_pause(a) -> int:
+    _session().pause()
+    print("En pausa. Nada se pierde. Continúa con: flk resume")
+    return exit_codes.PASS
+
+
+def cmd_queue(a) -> int:
     s = _session()
-    if not s.store.active_run():
-        raise ValueError("No hay ningún trabajo abierto")
-    print("Supervisor en marcha." if s.ensure_supervisor() else "El supervisor ya estaba en marcha.")
+    if a.action != "list":
+        s.queued(a.id or "", a.action)
+    rows = [[r["id"], io.clip(r["title"], 80)] for r in s.store.queue()]
+    print(ui.table(rows, ["TRABAJO", "QUÉ"]) if rows else "No hay nada en cola")
     return exit_codes.PASS
 
 
@@ -108,7 +122,7 @@ def cmd_supervise(a) -> int:
 
 def cmd_stop(a) -> int:
     run = _session().stop()
-    print(f"Parado. Los cambios siguen en las ramas flock/{run['id']}/*. Para borrarlos: flk clean")
+    print(f"Cancelado. Los cambios siguen en las ramas flock/{run['id']}/*. Para reabrirlo: flk resume. Para borrarlos: flk clean")
     return exit_codes.PASS
 
 
@@ -138,7 +152,7 @@ def cmd_clean(a) -> int:
     from flock.control.engine import clean_run
     from flock.control.store import ACTIVE_RUN
     s = _session()
-    runs = [r for r in s.store.all("SELECT * FROM runs") if r["status"] not in ACTIVE_RUN]
+    runs = [r for r in s.store.all("SELECT * FROM runs") if r["status"] not in (*ACTIVE_RUN, "queued")]
     for run in runs:
         clean_run(s.store, s.root, run)
     left = [b.strip("* +") for b in git.out(s.root, "branch", "--list", "flock/*").splitlines()]
@@ -276,8 +290,7 @@ def _quota_set(a) -> int:
         new["limit_tokens"] = a.limit_tokens
     account["windows"] = [*windows, new]
     account["quota"] = a.mode or ("hybrid" if account.get("quota", "auto") != "manual" else "manual")
-    from flock.setup.menu import HEADER
-    cfg.save(paths.user_config(), data, HEADER)
+    cfg.save(paths.user_config(), data, cfg.HEADER)
     print(f"{a.account}: {a.window} al {new.get('used_pct', 0)}%, modo {account['quota']}")
     return exit_codes.PASS
 
@@ -285,7 +298,6 @@ def _quota_set(a) -> int:
 def cmd_accounts(a) -> int:
     from flock.adapters import registry
     from flock.setup import detect, menu
-    from flock.setup.menu import HEADER
     data = cfg.read(paths.user_config())
     accounts = data.setdefault("accounts", {})
     if a.action == "list":
@@ -334,7 +346,7 @@ def cmd_accounts(a) -> int:
                     prefs[level] = [r for r in prefs[level] if r.partition("/")[0].partition("@")[0] != a.name]
     else:
         accounts[a.name]["enabled"] = a.action == "enable"
-    cfg.save(paths.user_config(), data, HEADER)
+    cfg.save(paths.user_config(), data, cfg.HEADER)
     print("Guardado.")
     return exit_codes.PASS
 
@@ -537,8 +549,11 @@ def parser() -> argparse.ArgumentParser:
     add("logs", cmd_logs, "último registro de un agente", arg("key"), arg("--checks", action="store_true", help="el de las comprobaciones"))
     add("merge", cmd_merge, "fusiona el resultado en tu rama")
     add("cancel", cmd_cancel, "cancela una tarea", arg("key"))
-    add("stop", cmd_stop, "para el trabajo; las ramas se conservan")
-    add("resume", cmd_resume, "vuelve a poner en marcha el supervisor")
+    add("pause", cmd_pause, "detiene el trabajo sin perder nada")
+    add("resume", cmd_resume, "continúa un trabajo en pausa, o reabre el último si lo cancelaste")
+    add("stop", cmd_stop, "cancela el trabajo; las ramas se conservan")
+    add("queue", cmd_queue, "trabajos que esperan a que termine el abierto",
+        arg("action", nargs="?", choices=("list", "first", "remove"), default="list"), arg("id", nargs="?"))
     add("clean", cmd_clean, "borra carpetas y ramas de trabajos cerrados", arg("--yes", action="store_true"))
     add("timer", cmd_timer, "recordatorio que no gasta tokens", arg("when", help="30m, 1h... o list, cancel"), arg("text", nargs="?"),
         arg("--to", default="human"), arg("--urgent", action="store_true"))

@@ -124,9 +124,15 @@ def close(store: Store, message_id: str, answer: str) -> dict:
     return {**m, "answer": answer}
 
 
-def cancel_questions(store: Store, run_id: str, task_id: str | None = None) -> None:
-    store.execute("UPDATE messages SET closed_at=?, answer='' WHERE run_id=? AND type='question' AND closed_at IS NULL "
-                  "AND (? IS NULL OR task_id=?)", time.time(), run_id, task_id, task_id)
+def cancel_questions(store: Store, run_id: str, task_id: str | None = None, *, alerts: bool = False) -> None:
+    """With `alerts`, also those of a job that has ended: they must not stop the next one."""
+    store.execute("UPDATE messages SET closed_at=?, answer='' WHERE run_id=? AND (type='question' OR ? AND type='blocker') AND closed_at IS NULL "
+                  "AND (? IS NULL OR task_id=?)", time.time(), run_id, alerts, task_id, task_id)
+
+
+def tell_human(store: Store, *, run_id: str | None, text: str, sender: str = "flock") -> None:
+    """Something they should know and do not have to answer."""
+    send(store, run_id=run_id, sender=sender, to=HUMAN, type="fyi", text=text)
 
 
 # ------------------------------------------------------------------ timers

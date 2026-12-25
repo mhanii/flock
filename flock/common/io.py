@@ -9,6 +9,7 @@ import re
 import secrets
 import tempfile
 import time
+import unicodedata
 
 
 def utc_now() -> str:
@@ -95,7 +96,8 @@ def new_id(prefix: str = "") -> str:
 
 
 def slugify(text: str, limit: int = 32) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    plain = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode()  # Accents go, their letters stay.
+    slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
     return slug[:limit].strip("-") or "task"
 
 

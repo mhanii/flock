@@ -9,6 +9,7 @@ import tomllib
 
 from flock.common import io, paths
 
+HEADER = "Configuración de Flock. Cámbiala con: flk config"
 LEVELS = ("L0", "L1", "L2", "L3")
 PERMISSIONS = ("sandbox", "auto", "bypass")
 
@@ -69,6 +70,31 @@ def load(root: Path | None = None) -> dict:
     if problems:
         raise ValueError("Configuración no válida:\n- " + "\n- ".join(problems))
     return config
+
+
+class Watch:
+    """Keeps a loaded configuration up to date in place, so that whoever holds it sees what `flk config` changes."""
+
+    def __init__(self, config: dict, root: Path | None):
+        self.config, self.root = config, root
+        self.stamp = self._now()
+
+    def _now(self) -> tuple:
+        files = [paths.user_config(), *([paths.project_config(self.root)] if self.root else [])]
+        return tuple(f.stat().st_mtime_ns if f.is_file() else 0 for f in files)
+
+    def refresh(self) -> bool:
+        """True if something changed. A file that is half written or wrong is left for the next time."""
+        if (now := self._now()) == self.stamp:
+            return False
+        try:
+            fresh = load(self.root)
+        except (ValueError, OSError):
+            return False
+        self.stamp = now
+        self.config.clear()
+        self.config.update(fresh)
+        return True
 
 
 def is_rounds(value) -> bool:

@@ -528,6 +528,119 @@ class Recovery(TeamTest):
         self.wait(lambda: not eng.jobs, timeout=15)
         self.assertEqual(self.status("a"), "cancelled")
 
+    def test_pause_loses_nothing_and_resume_goes_on(self):
+        self.agents({"match": "Task: a \\(continued", "write": {"b.txt": "2"}, "reply": reply()},
+                    {"match": "Task: a", "write": {"a.txt": "1"}, "sleep": 60, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        eng = self.start_engine()
+        run_id = self.store.last_run()["id"]
+        self.wait(lambda: self.store.find_task(run_id, "a")["session_id"])
+        time.sleep(0.5)
+        self.session.pause()
+        self.wait(lambda: not self.store.supervisor_alive() or not eng.jobs, timeout=15)
+        self.assertEqual((self.store.run(run_id)["status"], self.status("a")), ("paused", "ready"))
+        eng.end()
+        self.session.resume()
+        self.question("merge")
+        self.assertEqual((self.on_branch("a.txt"), self.on_branch("b.txt")), ("1", "2"))
+
+    def test_an_answer_given_during_a_pause_is_not_lost(self):
+        self.agents({"match": "Goal:", "reply": plan(task("a"))}, {"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
+        self.session.start("x")
+        eng = self.start_engine()
+        question = self.question("plan")
+        self.session.pause()
+        self.session.answer("ok", question["id"])
+        time.sleep(1)
+        eng.end()
+        self.session.resume()
+        self.question("merge")
+
+    def test_a_cancelled_job_can_be_reopened(self):
+        """`flk stop` once threw away the way back to a job that was almost done."""
+        self.agents({"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()}, {"match": "Task: b", "times": 1, "reply": reply("question", question={"text": "¿Azul?", "options": ["sí"]})},
+                    {"match": "Task: b", "write": {"b.txt": "2"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a"), task("b", after=["a"])))
+        eng = self.start_engine()
+        question = self.question("worker")
+        self.session.stop()
+        self.wait(lambda: not self.store.supervisor_alive() or not eng.jobs)
+        eng.end()
+        self.assertEqual(self.store.last_run()["status"], "cancelled")
+        self.session.resume()
+        self.assertEqual((self.status("a"), self.question("worker")["id"]), ("done", question["id"]), "what was done is done and its question is open again")
+        self.session.answer("sí", question["id"])
+        self.question("merge")
+        self.assertEqual((self.on_branch("a.txt"), self.on_branch("b.txt")), ("1", "2"))
+
+
+class Several(TeamTest):
+    """More than one job: in the same project they take turns, and between projects they share the accounts."""
+
+    def test_the_next_job_starts_by_itself_on_the_result_of_the_first(self):
+        self.agents({"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()},
+                    {"match": "Task: b", "write": {"b.txt": "2"}, "reply": reply()}, {"match": "Task: c", "write": {"c.txt": "3"}, "reply": reply()})
+        self.session.start("# Uno\n\ndetalles", plan=plan(task("a")))
+        second = self.session.start("dos", plan=plan(task("b", verify=[["python", "-c", "open('a.txt')"]])))
+        third = self.session.start("tres", plan=plan(task("c")))
+        self.assertEqual([r["id"] for r in self.store.queue()], [second, third])
+        self.assertEqual(self.store.last_run()["title"], "Uno", "the open one, without its Markdown")
+        self.session.queued(third, "first")
+        self.assertEqual([r["id"] for r in self.session.snapshot()["queue"]], [third, second])
+        self.session.queued(third, "remove")
+        eng = self.start_engine()
+        self.question("merge")
+        self.session.merge()
+        self.wait(lambda: self.store.last_run()["id"] == second and self.store.last_run()["status"] == "review", what="the second job")
+        self.assertEqual(self.on_branch("a.txt"), "1")
+        self.session.merge()
+        self.assertEqual((self.repo / "b.txt").read_text(), "2")
+        eng.end()
+
+    def test_a_failed_plan_does_not_freeze_the_next_job(self):
+        self.agents({"match": "Goal: malo", "reply": "nada"}, {"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
+        self.session.start("malo", level="L2")
+        self.start_engine()
+        self.wait(lambda: self.store.last_run()["status"] == "failed")
+        self.session.start("bueno", plan=plan(task("a")))
+        self.session.ensure_supervisor()
+        self.question("merge")
+
+    def test_two_projects_never_use_an_account_beyond_its_limit(self):
+        from flock.budget.quota import Quota
+        here, there = Quota(self.session.config), Quota(self.session.config)
+        self.addCleanup(here.close)
+        self.addCleanup(there.close)
+        slot = here.acquire("uno", 1, "web")
+        self.assertIsNone(there.acquire("uno", 1, "api"))
+        self.assertEqual(there.busy(), {"uno": 1})
+        self.assertIsNotNone(there.acquire("dos", 1, "api"), "the other account is free")
+        here.release(slot)
+        self.assertIsNotNone(there.acquire("uno", 1, "api"))
+        here._db.execute("INSERT INTO slots VALUES ('s-x', 'tres', 999999, 'muerto', ?)", (time.time() + 60,))
+        self.assertNotIn("tres", here.busy(), "a supervisor that died frees its accounts")
+        self.assertIsNotNone(here.acquire("tres", 1))
+        mine = here.acquire("cuatro", 1)
+        here._db.execute("DELETE FROM slots")
+        here.renew({mine: "cuatro"})
+        self.assertEqual(here.busy(), {"cuatro": 1}, "after the computer sleeps")
+
+    def test_what_the_person_changes_is_used_without_restarting(self):
+        from flock.common import config
+        eng = self.start_engine_idle()
+        config.update(paths.user_config(), {"limits": {"max_parallel": 7}})
+        eng._reload()
+        self.assertEqual(self.session.config["limits"]["max_parallel"], 7)
+        paths.user_config().write_text("esto no es toml [", encoding="utf-8")
+        eng._reload()
+        self.assertEqual(self.session.config["limits"]["max_parallel"], 7, "a broken file changes nothing")
+
+    def start_engine_idle(self):
+        from flock.budget.quota import Quota
+        quota = Quota(self.session.config)
+        self.addCleanup(quota.close)
+        return engine.Engine(self.repo, self.session.config, self.store, quota)
+
 
 if __name__ == "__main__":
     unittest.main()

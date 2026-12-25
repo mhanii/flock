@@ -7,13 +7,15 @@ model families apart.
 from __future__ import annotations
 
 from contextlib import closing
+import os
 import sqlite3
 import threading
 import time
 
 from flock.adapters import registry
-from flock.common import io, paths
+from flock.common import io, paths, proc
 
+SLOT_S = 90  # A slot that nobody renews for this long belongs to a supervisor that hung.
 FRESH_S = 30 * 60  # An older automatic reading only counts until its window resets.
 
 _SCHEMA = """
@@ -26,6 +28,7 @@ CREATE TABLE IF NOT EXISTS breaker (
 CREATE TABLE IF NOT EXISTS usage (
   ts REAL, account TEXT, pool TEXT, model TEXT, project TEXT, input INTEGER, cached INTEGER, output INTEGER, cost REAL);
 CREATE INDEX IF NOT EXISTS usage_by_account ON usage (account, pool, ts);
+CREATE TABLE IF NOT EXISTS slots (id TEXT PRIMARY KEY, account TEXT, pid INTEGER, project TEXT, until REAL);
 CREATE TABLE IF NOT EXISTS probes (account TEXT PRIMARY KEY, at REAL, error TEXT, models TEXT);
 """
 
@@ -86,6 +89,43 @@ class Quota:
     def reset_breaker(self, account: str, pool: str | None = None) -> None:
         with self._lock:
             self._db.execute("DELETE FROM breaker WHERE account=? AND (? IS NULL OR pool=?)", (account, pool, pool))
+
+    # -------------------------------------------------------------- who is using each account, in any project
+    def busy(self) -> dict[str, int]:
+        """Agents at work now, by account. The slots of a supervisor that died do not count."""
+        now, out, alive = time.time(), {}, {}
+        for r in self._all("SELECT account, pid, until FROM slots"):
+            if r["until"] > now and alive.setdefault(r["pid"], proc.alive(r["pid"])):
+                out[r["account"]] = out.get(r["account"], 0) + 1
+        return out
+
+    def acquire(self, account: str, limit: int, project: str = "") -> str | None:
+        """Take one of the account's slots, or None if another supervisor took the last one."""
+        slot = io.new_id("s-")
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._db.execute("SELECT id, account, pid, until FROM slots").fetchall()
+                gone = [r["id"] for r in rows if r["until"] <= time.time() or not proc.alive(r["pid"])]
+                self._db.executemany("DELETE FROM slots WHERE id=?", [(i,) for i in gone])
+                free = sum(r["account"] == account and r["id"] not in gone for r in rows) < limit
+                if free:
+                    self._db.execute("INSERT INTO slots VALUES (?,?,?,?,?)", (slot, account, os.getpid(), project, time.time() + SLOT_S))
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return slot if free else None
+
+    def renew(self, slots: dict[str, str], project: str = "") -> None:
+        """Say that these are still in use: {slot: account}. After the computer sleeps, they come back."""
+        with self._lock:
+            self._db.executemany("INSERT OR REPLACE INTO slots VALUES (?,?,?,?,?)",
+                                 [(s, a, os.getpid(), project, time.time() + SLOT_S) for s, a in slots.items()])
+
+    def release(self, slot: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM slots WHERE id=?", (slot,))
 
     # -------------------------------------------------------------- reading
     def models(self, account: str) -> list[str]:

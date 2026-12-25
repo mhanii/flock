@@ -22,7 +22,7 @@ from flock.adapters import invoke, registry
 from flock.budget import pricing, probes
 from flock.budget.quota import Quota
 from flock.budget.routing import Choice, Route, Router
-from flock.common import gate, git, io, paths, proc, schema
+from flock.common import config as cfg, gate, git, io, paths, proc, schema
 from flock.control import mail, plan as plans, worktrees
 from flock.control.answers import intent
 from flock.control.direction import Directing
@@ -30,6 +30,7 @@ from flock.control.store import CLOSED, Store
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
 
 TICK = 0.25
+FROZEN = "En pausa hasta que confirmes la alerta de seguridad"
 SMALL_DIFF = 20       # Changed lines. The final review skips anything smaller.
 
 
@@ -46,13 +47,14 @@ class Engine(Directing):
         self.router = Router(config, quota)
         self.packs = packs_mod.enabled(config, self.root)
         self.jobs: dict[str, Job] = {}
-        self.busy: Counter[str] = Counter()
+        self.slots: dict[str, str] = {}    # {slot: account} of the agents at work here. The count is shared with other projects.
         self.broken: dict[str, str] = {}   # Accounts that cannot run: not logged in or not installed.
         self.refused: set[tuple[str, str]] = set()  # (account, model) that its CLI says it does not have.
         self.pick_lock, self.merge_lock = threading.Lock(), threading.Lock()
         self.env = ""
         self.stopping = threading.Event()
         self._refreshed = 0.0
+        self.watch = cfg.Watch(config, self.root)
 
     # ================================================================ main loop
     def serve(self) -> None:
@@ -64,6 +66,8 @@ class Engine(Directing):
                 if time.time() - beat > 3:
                     beat = time.time()
                     self.store.meta("beat", str(beat))
+                    self.quota.renew(dict(self.slots), self.root.name)
+                    self._reload()
                     self._refresh_quota()
                 if not self.tick():
                     break
@@ -74,6 +78,8 @@ class Engine(Directing):
                 job.stop.set()
             for job in list(self.jobs.values()):
                 job.thread.join(timeout=20)
+            for slot in list(self.slots):
+                self.quota.release(slot)
             self.store.release_supervisor()
 
     def tick(self) -> bool:
@@ -83,7 +89,12 @@ class Engine(Directing):
         self._apply_answers()
         run = self.store.active_run()
         if run is None:
-            self._stop_jobs(lambda key: True, "cancel")
+            self._stop_jobs(lambda key: key != "quota", "cancel")
+            if any(key != "quota" for key in self.jobs):
+                return True
+            return start_next(self.store, self.root) or bool(self.jobs)
+        if run["status"] == "paused":
+            self._stop_jobs(lambda key: not key.startswith(("quota", "final:")), "pause")
             return bool(self.jobs)
         if run["status"] == "planning" and f"plan:{run['id']}" not in self.jobs:
             self._spawn(f"plan:{run['id']}", self._plan, run["id"])
@@ -92,6 +103,17 @@ class Engine(Directing):
             run = self.store.run(run["id"])
         # In review nothing happens until a person answers, and their command starts a supervisor again.
         return run["status"] != "review" or bool(self.jobs) or bool(self.store.one("SELECT 1 x FROM timers"))
+
+    def _reload(self) -> None:
+        """Take in what the person changed with `flk config` while this was running."""
+        if self.watch.refresh():
+            try:
+                self.packs = packs_mod.enabled(self.config, self.root)
+            except ValueError as exc:
+                self.store.event("error", f"Los packs siguen como estaban: {exc}")
+            self.broken.clear()
+            self.refused.clear()
+            self.store.event("config", "Configuración actualizada")
 
     def _spawn(self, name: str, target, *args) -> Job:
         stop = threading.Event()
@@ -115,7 +137,7 @@ class Engine(Directing):
             else:
                 run_id = ident
                 self.store.update("runs", run_id, status="failed", finished_at=time.time(), summary=text)
-                mail.alert(self.store, run_id=run_id, text=text)
+                mail.tell_human(self.store, run_id=run_id, text=text)
 
     def _stop_jobs(self, which, why: str) -> None:
         for key, job in self.jobs.items():
@@ -170,6 +192,8 @@ class Engine(Directing):
         for q in self.store.all("SELECT * FROM messages WHERE type IN ('question','blocker') AND closed_at IS NOT NULL "
                                 "AND kind NOT LIKE '%/handled'"):
             run = self.store.run(q["run_id"]) if q["run_id"] else None
+            if run and run["status"] == "paused":
+                continue  # It will be read when the job goes on.
             if run and q["type"] == "question" and q["kind"] != "merge" and intent(q["answer"] or "") == "later":
                 self.store.update("messages", q["id"], closed_at=None, answer=None)  # Nothing is decided: the question stays open.
                 continue
@@ -244,8 +268,11 @@ class Engine(Directing):
         if intent(answer) != "yes":
             self._close_run(run, "cancelled", "Detenido al agotar el presupuesto")
             return
-        extra = float(self.config["limits"]["max_budget_usd"] or 0)
-        self.store.update("runs", run["id"], budget_usd=(run["budget_usd"] or 0) + extra, warned=0)
+        # As much again as the person allowed for this job, or the general limit.
+        first = float(self.store.meta(f"budget:{run['id']}") or 0)
+        extra = first or float(self.config["limits"]["max_budget_usd"] or 0) or float(run["budget_usd"] or 0)
+        self.store.update("runs", run["id"], warned=0,
+                          budget_usd=max(run["budget_usd"] or 0, self.store.spent(run["id"])["usd"]) + extra)  # A turn may have gone past it.
         self.store.meta(f"deadline:{run['id']}", str(self._deadline_from_now()))
 
     def _answer_task(self, run: dict, task: dict, kind: str, answer: str) -> None:
@@ -317,6 +344,8 @@ class Engine(Directing):
                 self._needs_direction(run, t)  # Ask at the start, while other tasks work, and not halfway.
             elif t["status"] == "ready" and t["wake_at"] <= now and spend:
                 if frozen and not t["worktree"]:
+                    if t["reason"] != FROZEN:
+                        self._set(t, reason=FROZEN)
                     continue  # An unacknowledged alert stops new workers, not those already at it.
                 if self._needs_direction(run, t):
                     continue  # Only the tasks of that pack wait. The rest go on.
@@ -380,14 +409,22 @@ class Engine(Directing):
     # ================================================================ accounts
     def _reserve(self, kind: str, difficulty: str = "normal", **options) -> Choice:
         with self.pick_lock:
-            choice = self.router.pick(kind, difficulty, busy=self.busy, skip=set(self.broken), refused=set(self.refused), **options)
-            if choice.route:
-                self.busy[choice.route.account] += 1
-            return choice
+            for _ in range(20):
+                choice = self.router.pick(kind, difficulty, busy=self.quota.busy(), skip=set(self.broken), refused=set(self.refused), **options)
+                if not choice.route:
+                    return choice
+                account = choice.route.account
+                if slot := self.quota.acquire(account, int(self.config["accounts"][account].get("max_parallel", 2)), self.root.name):
+                    self.slots[slot] = account
+                    return choice
+            return Choice(None, time.time() + 2, "cuentas ocupadas por otros trabajos")  # Another project was faster each time.
 
     def _release(self, route: Route) -> None:
         with self.pick_lock:
-            self.busy[route.account] -= 1
+            slot = next((s for s, account in self.slots.items() if account == route.account), None)
+            if slot:
+                del self.slots[slot]
+                self.quota.release(slot)
 
     def _invoke(self, run_id: str, task_id: str | None, kind: str, route: Route, turn: invoke.Turn, *,
                 escalated: bool = False, **hooks) -> invoke.TurnResult:
@@ -496,7 +533,7 @@ class Engine(Directing):
                 if stop.is_set():
                     return
                 self._close_run(run, "failed", f"No se pudo planificar: {problem}")
-                mail.alert(self.store, run_id=run_id, text=f"No se pudo planificar: {problem}")
+                mail.tell_human(self.store, run_id=run_id, text=f"No se pudo planificar: {problem}")
                 return
             plan, errors, remarks = plans.check(result.data, roles=set(roles), packs={p.id for p in self.packs})
             if plan:
@@ -505,7 +542,7 @@ class Engine(Directing):
                 f"- {e}" for e in errors)
         else:
             self._close_run(run, "failed", f"El plan no es válido: {'; '.join(errors[:3])}")
-            mail.alert(self.store, run_id=run_id, text=f"El plan no es válido: {'; '.join(errors[:3])}")
+            mail.tell_human(self.store, run_id=run_id, text=f"El plan no es válido: {'; '.join(errors[:3])}")
             return
         git.run(tree, "reset", "--hard", "-q")
         git.run(tree, "clean", "-fdq")
@@ -642,7 +679,7 @@ class Engine(Directing):
     def _turn_failed(self, task: dict, result: invoke.TurnResult, why: str) -> None:
         kind = result.error_kind
         if kind == "interrupted":
-            self._set(task, status="ready", note="" if why == "shutdown" else (
+            self._set(task, status="ready", note="" if why in ("shutdown", "pause") else (
                 "Your previous turn was interrupted by an urgent message. Check `git status` and `git diff` for partial "
                 "edits before you answer or change direction."))
         elif result.wrong_model:  # Nothing ran, so nothing is lost: the next route on the list takes it, without spending an attempt.
@@ -1081,12 +1118,53 @@ def _dedupe(items) -> list[list[str]]:
 
 def close_run(store: Store, run: dict, status: str, summary: str) -> None:
     with store.tx():
+        if status == "cancelled":  # What `reopen` needs to undo it.
+            store.meta(f"before:{run['id']}", json.dumps({
+                "status": store.meta(f"paused:{run['id']}") if run["status"] == "paused" else run["status"],
+                "tasks": {t["id"]: t["status"] for t in store.tasks(run["id"])}, "questions": [q["id"] for q in mail.open_questions(store, run["id"])]}))
         store.update("runs", run["id"], status=status, summary=summary, finished_at=time.time())
-        mail.cancel_questions(store, run["id"])
+        mail.cancel_questions(store, run["id"], alerts=True)
         for t in store.tasks(run["id"]):
             if t["status"] not in CLOSED:
                 store.update("tasks", t["id"], status="cancelled")
         store.event("run", f"{ {'merged': 'Fusionado', 'cancelled': 'Cancelado', 'failed': 'No se pudo terminar', 'done': 'Terminado'}.get(status, status)}. {summary}", run["id"])
+
+
+def reopen_run(store: Store, root: Path, run: dict) -> None:
+    """Undo a cancellation: the job goes on from where it was, if its branches are still there."""
+    before = json.loads(store.meta(f"before:{run['id']}") or "{}")
+    if not before:
+        raise ValueError("Ese trabajo no se puede reabrir")
+    lost = [b for b in [run["branch"] if run["worktree"] else None, *(t["branch"] for t in store.tasks(run["id"]))]
+            if b and not git.ok(root, "rev-parse", "-q", "--verify", f"refs/heads/{b}")]
+    if lost:
+        raise ValueError(f"No se puede reabrir: ya no existe la rama {lost[0]}")
+    with store.tx():
+        store.update("runs", run["id"], status=before["status"], summary=None, finished_at=None)
+        for task_id, status in before["tasks"].items():
+            store.update("tasks", task_id, status=status)
+        for question in before["questions"]:
+            store.execute("UPDATE messages SET closed_at=NULL, delivered_at=NULL, answer=NULL, kind=REPLACE(kind, '/handled', '') WHERE id=?", question)
+        store.event("run", "Trabajo reabierto donde estaba", run["id"])
+
+
+def start_next(store: Store, root: Path) -> bool:
+    """Open the first job of the queue, on top of what its branch has now. False if there is none."""
+    while waiting := store.queue():
+        run = waiting[0]
+        base = git.run(root, "rev-parse", "-q", "--verify", f"refs/heads/{run['base_branch']}", check=False).stdout.strip()
+        if not base:
+            close_run(store, run, "failed", f"Ya no existe la rama {run['base_branch']}")
+            continue
+        minutes = float(store.meta(f"minutes:{run['id']}") or 0)
+        with store.tx():
+            if store.active_run():
+                return True
+            store.update("runs", run["id"], status=store.meta(f"first:{run['id']}") or "planning", base_sha=base, created_at=time.time())
+            store.meta(f"deadline:{run['id']}", str(time.time() + minutes * 60 if minutes else 0))
+            store.event("run", f"Empieza el siguiente de la cola: {run['title']}", run["id"])
+        return True
+    return False
 
 
 def merge_run(store: Store, root: Path, run: dict) -> str:

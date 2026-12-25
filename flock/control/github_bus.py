@@ -13,7 +13,6 @@ import re
 import shutil
 import subprocess
 import threading
-import time
 
 from flock.common import git, io
 from flock.control import mail

@@ -15,7 +15,7 @@ STATUS = {
     "waiting_human": ("te espera a ti", "yellow"), "done": ("terminada", "green"), "failed": ("sin terminar", "red"),
     "cancelled": ("cancelada", "dim")}
 RUN_STATUS = {"planning": "planificando", "awaiting_plan": "esperando tu aprobación", "running": "en marcha",
-              "review": "listo para fusionar", "merged": "fusionado", "done": "terminado", "failed": "no terminó",
+              "review": "listo para fusionar", "paused": "en pausa", "queued": "en cola", "merged": "fusionado", "done": "terminado", "failed": "no terminó",
               "cancelled": "cancelado"}
 _STYLE = {"done": "green", "failed": "red", "error": "red", "blocker": "red", "question": "yellow", "quota": "yellow",
           "account": "yellow", "budget": "yellow", "turn": "cyan", "gate": "dim", "fyi": "dim"}
@@ -41,6 +41,10 @@ def status(session: Session) -> str:
              f"{RUN_STATUS[run['status']]} · {run['level']} · {spending(snap['spent'])}"]
     if run["status"] in ("planning", "running") and not snap["supervisor"]:
         lines.append(ui.paint("El supervisor está parado. Continúa con: flk resume", "yellow"))
+    if run["status"] == "paused":
+        lines.append(ui.paint("Continúa con: flk resume", "yellow"))
+    if run["status"] == "failed" and run["summary"]:
+        lines.append(io.clip(run["summary"], 400))
     rows = []
     for t in snap["tasks"]:
         text, style = STATUS[t["status"]]
@@ -50,6 +54,8 @@ def status(session: Session) -> str:
         lines += ["", ui.table(rows, ["TAREA", "ESTADO", "CUENTA", "TOKENS", "DETALLE"])]
     for q in snap["questions"]:
         lines += ["", render_question(q)]
+    if snap["queue"]:
+        lines += ["", "En cola:", *(f"  {r['id']}  {io.clip(r['title'], 80)}" for r in snap["queue"])]
     return "\n".join(lines)
 
 
@@ -94,6 +100,9 @@ def follow(session: Session, *, since: int | None = None) -> int:
                     return exit_codes.PASS
                 print()
             run = store.run(run["id"])
+            if run["status"] == "paused":
+                print("\nEn pausa. Continúa con: flk resume")
+                return exit_codes.PASS
             if run["status"] not in ACTIVE_RUN:
                 print("\n" + ui.paint(f"{RUN_STATUS[run['status']].capitalize()}.", "bold"), spending(store.spent(run["id"])))
                 return {"merged": exit_codes.PASS, "done": exit_codes.PASS, "cancelled": exit_codes.ABORTED}.get(run["status"], exit_codes.FAIL)
@@ -122,7 +131,11 @@ def wait(session: Session, timeout_s: float) -> int:
             store.update("messages", m["id"], delivered_at=time.time())
         if notes:
             print(mail.render(notes))
-            return exit_codes.PASS
+            if run["status"] in ACTIVE_RUN:
+                return exit_codes.PASS
+        if run["status"] == "paused":
+            print("En pausa. Continúa con: flk resume")
+            return exit_codes.STALLED
         if run["status"] not in ACTIVE_RUN:
             print(f"{RUN_STATUS[run['status']]}\n{run['summary'] or ''}")
             return exit_codes.PASS if run["status"] in ("merged", "done") else exit_codes.FAIL

@@ -18,7 +18,6 @@ from flock.common import config as cfg, git, io, paths, ui
 from flock.setup import detect, pack_admin
 from flock.verify import context, packs
 
-HEADER = "Configuración de Flock. Cámbiala con: flk config"
 LEVELS = [("L0  Manual", "apruebas el plan y cada entrega"), ("L1  Colaborativo", "apruebas el plan y la fusión (recomendado)"),
           ("L2  Supervisado", "solo te pregunta si algo se atasca, y al fusionar"),
           ("L3  Autónomo", "trabaja sin preguntar hasta la fusión")]
@@ -130,7 +129,7 @@ def _write(data: dict) -> None:
     problems = cfg.validate(cfg.merge(cfg.DEFAULTS, data))
     if problems:
         raise ValueError("\n".join(problems))
-    cfg.save(paths.user_config(), data, HEADER)
+    cfg.save(paths.user_config(), data, cfg.HEADER)
 
 
 def install_skill(target: Path) -> Path:

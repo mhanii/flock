@@ -49,4 +49,4 @@ def enable(name: str, variant: str, *, project: Path | None = None) -> None:
     if variant != "off":
         _pack(name, variant)
     target = paths.project_config(project) if project else paths.user_config()
-    cfg.update(target, {"packs": {name: variant}})
+    cfg.update(target, {"packs": {name: variant}}, "" if project else cfg.HEADER)

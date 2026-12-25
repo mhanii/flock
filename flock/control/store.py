@@ -19,7 +19,7 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY, kind TEXT, goal TEXT, title TEXT, status TEXT, level TEXT, base_branch TEXT, base_sha TEXT,
   branch TEXT, worktree TEXT, summary TEXT, plan_session TEXT, reviewed INTEGER DEFAULT 0, prepared TEXT DEFAULT '[]',
-  budget_usd REAL, warned INTEGER DEFAULT 0, created_at REAL, finished_at REAL);
+  budget_usd REAL, warned INTEGER DEFAULT 0, created_at REAL, finished_at REAL, place REAL);
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY, run_id TEXT, key TEXT, title TEXT, what TEXT, kind TEXT DEFAULT 'general',
   difficulty TEXT DEFAULT 'normal', acceptance TEXT DEFAULT '[]', scope TEXT DEFAULT '[]',
@@ -45,8 +45,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 _JSON = {"acceptance", "scope", "depends_on", "verify", "packs", "preview", "options", "prepared", "result"}
 
-ACTIVE_RUN = ("planning", "awaiting_plan", "running", "review")
-RUNNING = ("running", "checking", "integrating")
+ACTIVE_RUN = ("planning", "awaiting_plan", "running", "review", "paused")
 # A task in one of these states is finished, for better or worse.
 CLOSED = ("done", "failed", "cancelled")
 
@@ -73,6 +72,9 @@ class Store:
         for column, default in (("kind", "general"), ("difficulty", "normal")):  # Projects started with 0.1.0.
             if column not in have:
                 self._db.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT DEFAULT '{default}'")
+
+        if "place" not in {r["name"] for r in self._db.execute("PRAGMA table_info(runs)")}:
+            self._db.execute("ALTER TABLE runs ADD COLUMN place REAL")
 
     def close(self) -> None:
         with self._lock:
@@ -133,7 +135,11 @@ class Store:
         return self.one(f"SELECT * FROM runs WHERE status IN ({marks}) ORDER BY created_at DESC LIMIT 1", *ACTIVE_RUN)
 
     def last_run(self) -> dict | None:
-        return self.active_run() or self.one("SELECT * FROM runs ORDER BY created_at DESC LIMIT 1")
+        return self.active_run() or self.one("SELECT * FROM runs WHERE status!='queued' ORDER BY created_at DESC LIMIT 1")
+
+    def queue(self) -> list[dict]:
+        """Jobs that wait for the open one to end, in order."""
+        return self.all("SELECT * FROM runs WHERE status='queued' ORDER BY place, created_at")
 
     def tasks(self, run_id: str) -> list[dict]:
         return self.all("SELECT * FROM tasks WHERE run_id=? ORDER BY position", run_id)

@@ -22,6 +22,7 @@ class Session:
         self.root = Path(root)
         self.config = cfg.load(self.root)
         self.store = Store(self.root)
+        self.watch = cfg.Watch(self.config, self.root)
 
     @classmethod
     def here(cls, *, create: bool = False) -> "Session":
@@ -43,8 +44,8 @@ class Session:
 
     # ---------------------------------------------------------------- starting work
     def _new_run(self, kind: str, goal: str, status: str, level: str | None, budget: float | None) -> str:
-        if active := self.store.active_run():
-            raise ValueError(f"Ya hay un trabajo abierto: {io.clip(active['goal'], 70)}. Termínalo con 'flk merge' o 'flk stop'")
+        """Open a job, or put it in the queue if there is one open: two at once on the same branch would step on each other."""
+        waits = bool(self.store.active_run() or self.store.queue())
         if not self.config["accounts"]:
             raise ValueError("No hay ninguna cuenta configurada. Ejecuta: flk config")
         branch = git.out(self.root, "rev-parse", "--abbrev-ref", "HEAD")
@@ -53,12 +54,17 @@ class Session:
         packs.enabled(self.config, self.root)  # Fail now, not inside the supervisor.
         run_id = time.strftime("%m%d-%H%M-") + io.new_id()[:4]
         minutes = float(self.config["limits"]["max_run_m"] or 0)
-        self.store.insert("runs", id=run_id, kind=kind, goal=goal, title=io.clip(goal, 120), status=status,
+        title = next((line.lstrip("# ").strip() for line in goal.splitlines() if line.strip("# ").strip()), goal)
+        self.store.insert("runs", id=run_id, kind=kind, goal=goal, title=io.clip(title, 120), status="queued" if waits else status, place=time.time(),
                           level=level or self.config["autonomy"]["level"], base_branch=branch, base_sha=git.head(self.root),
                           branch=f"flock/{run_id}/main", budget_usd=budget if budget is not None else self.config["limits"]["max_budget_usd"],
                           created_at=time.time())
         self.store.meta(f"deadline:{run_id}", str(time.time() + minutes * 60 if minutes else 0))
-        self.store.event("run", f"Nuevo trabajo: {goal}", run_id)
+        self.store.meta(f"first:{run_id}", status)
+        self.store.meta(f"minutes:{run_id}", str(minutes))
+        if budget is not None:
+            self.store.meta(f"budget:{run_id}", str(budget))
+        self.store.event("run", f"{'En cola' if waits else 'Nuevo trabajo'}: {title}", run_id)
         return run_id
 
     def uncommitted(self) -> list[str]:
@@ -182,6 +188,8 @@ class Session:
     def _work_left(self) -> bool:
         run = self.store.active_run()
         if not run:
+            return bool(self.store.queue())
+        if run["status"] == "paused":
             return False
         return run["status"] != "review" or any(
             mail.pending(self.store, run["id"], t["key"], waking_only=True) for t in self.store.tasks(run["id"]))
@@ -229,7 +237,50 @@ class Session:
         if not run:
             raise ValueError("No hay ningún trabajo abierto")
         engine.close_run(self.store, run, "cancelled", "Cancelado por el usuario")
+        self._go_on()
         return run
+
+    def pause(self) -> dict:
+        """Stop spending without losing anything: agents end their turn now and continue in the same conversation later."""
+        run = self.store.active_run()
+        if not run:
+            raise ValueError("No hay ningún trabajo abierto")
+        if run["status"] == "paused":
+            raise ValueError("El trabajo ya está en pausa")
+        self.store.meta(f"paused:{run['id']}", run["status"])
+        self.store.update("runs", run["id"], status="paused")
+        self.store.event("run", "En pausa", run["id"])
+        return run
+
+    def resume(self) -> str:
+        """Continue a paused job, wake up its supervisor, or reopen the last one if it was cancelled."""
+        run, text = self.store.active_run(), ""
+        if run is None and (last := self.store.last_run()) and last["status"] == "cancelled":
+            engine.reopen_run(self.store, self.root, last)
+            text = "Reabierto donde estaba."
+        elif run is None and not self.store.queue():
+            raise ValueError("No hay ningún trabajo que continuar")
+        elif run and run["status"] == "paused":
+            self.store.update("runs", run["id"], status=self.store.meta(f"paused:{run['id']}") or "running")
+            self.store.event("run", "Continúa", run["id"])
+            text = "Continúa donde estaba."
+        started = self.ensure_supervisor()
+        return text or ("Supervisor en marcha." if started else "El supervisor ya estaba en marcha.")
+
+    def _go_on(self) -> None:
+        if self.store.queue():
+            self.ensure_supervisor()
+
+    def queued(self, run_id: str, action: str) -> None:
+        """Move a waiting job to the front, or take it out."""
+        waiting = self.store.queue()
+        run = next((r for r in waiting if r["id"] == run_id), None)
+        if not run:
+            raise ValueError(f"'{run_id}' no está en la cola")
+        if action == "first":
+            self.store.update("runs", run_id, place=(waiting[0]["place"] or 0) - 1)
+        else:
+            self.store.update("runs", run_id, status="cancelled", summary="Quitado de la cola", finished_at=time.time())
 
     def cancel_task(self, key: str) -> None:
         run = self.store.active_run()
@@ -244,7 +295,9 @@ class Session:
         run = self.store.active_run()
         if not run or run["status"] != "review":
             raise ValueError("No hay ningún trabajo listo para fusionar")
-        return engine.merge_run(self.store, self.root, run)
+        sha = engine.merge_run(self.store, self.root, run)
+        self._go_on()
+        return sha
 
     # ---------------------------------------------------------------- looking
     def snapshot(self, run_id: str | None = None, events: int = 40) -> dict:
@@ -252,7 +305,8 @@ class Session:
         run = self.store.run(run_id) if run_id else self.store.last_run()
         base = {"project": self.root.name, "path": str(self.root), "supervisor": self.store.supervisor_alive(),
                 "now": time.time(), "run": None, "tasks": [], "questions": mail.open_questions(self.store), "timers": [],
-                "events": [], "gates": {}, "spent": None}
+                "events": [], "gates": {}, "spent": None,
+                "queue": [{k: r[k] for k in ("id", "title", "goal", "created_at")} for r in self.store.queue()]}
         if not run:
             return base
         tasks = self.store.tasks(run["id"])
