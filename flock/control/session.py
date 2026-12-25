@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -206,8 +207,10 @@ class Session:
                 raise ValueError(f"Hay varias preguntas abiertas. Indica cuál:\n{listed}")
             message_id = questions[0]["id"]
         question = next((q for q in questions if q["id"] in (message_id, f"m-{message_id}")), None)
-        if question and text.strip().isdigit() and 1 <= int(text) <= len(question["options"]):
-            text = question["options"][int(text) - 1]
+        if question and text.strip().isdigit():  # An option that carries its own number is called by it, wherever it is on the list.
+            own = next((o for o in question["options"] if o.startswith(f"{int(text)}. ")), None)
+            numbered = any(re.match(r"\d+\. ", o) for o in question["options"])
+            text = own or (question["options"][int(text) - 1] if not numbered and 1 <= int(text) <= len(question["options"]) else text)
         return mail.close(self.store, message_id, text)
 
     def set_level(self, level: str) -> None:

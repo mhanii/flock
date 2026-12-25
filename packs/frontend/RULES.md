@@ -20,7 +20,7 @@ The result must look like the work of a company with a good design team, never l
 ## Interaction
 - Everything that looks clickable works, with hover, active, `focus-visible` and disabled states. Empty, loading and error states exist.
 - Validate inline. Never `alert()`, `confirm()` or `prompt()`.
-- One animation leads and the rest stays quiet. Controls answer in under 300ms. With `prefers-reduced-motion`, fades may stay and travel goes. Install the library that `Technique` names, and no other. If you cannot, say it: never build a smaller version in silence.
+- One animation leads and the rest stays quiet. Controls answer in under 300ms. With `prefers-reduced-motion`, fades may stay and travel goes, but what answers the pointer or the scroll still answers. Install the library that `Technique` names, and no other. If you cannot, say it: never build a smaller version in silence.
 
 ## Mobile and accessibility
 - Works at 390px without horizontal scroll; touch targets of 44x44px. Mobile is composed, not just stacked.
@@ -30,7 +30,7 @@ The result must look like the work of a company with a good design team, never l
 - Purple or cyan gradients, gradient text, glows and blobs, default blue buttons, emojis as icons, raw JSON on screen.
 
 ## Look at your work
-- Build the first screen with its signature, alone, and look at it before you write any other page. If it would not surprise anybody, change it now.
+- Build the first screen with its signature, alone, and look at it before any other page. If it surprises nobody, change it now.
 - When it runs, use the look command of your task context and compare its pictures with `DESIGN.md` as an art director. Fix the three worst things. Two looks at most.
 - Add `data-testid` where it applies: `empty-state`, `empty-state-trigger`, `open-modal`, `primary-form`.
 - Each `Motion` id of `DESIGN.md` is measured: `data-motion="<id>"` on what moves, `data-motion-trigger="<id>"` on what starts it

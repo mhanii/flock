@@ -92,6 +92,9 @@ def build(workspace: Path, task: dict) -> str:
                f'"{PACK / "foundation" / "foundation.py"}" --design DESIGN.md --out <css file>')
     look = (f'Look at your page: "{sys.executable}" "{PACK / "look.py"}" --workspace . '
             'and then open the picture it names. For a page that needs a server add --serve "<command with {port}>".')
+    if taste.ready() and re.search(r"(?m)^Ambition: (showcase|product)$", design):
+        look += (f'\nMotion catalogue, 800 moves measured on admired sites: "{sys.executable}" "{PACK / "moves.py"}" "what you want, in English". '
+                 "Search it for each entrance, hover and transition that matters, take the principle and give it the look of this page.")
     named = re.search(r"(?m)^References: (.+)$", design)
     lent = references.lend([r.strip() for r in named.group(1).split(",")][:2], workspace) if named else []
     study = ("Open these pictures before you start. They set the level of finish; take the principle, never their logos, texts or layout: "

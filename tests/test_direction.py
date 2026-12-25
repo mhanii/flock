@@ -19,10 +19,10 @@ elif step == "check":
 elif step == "prototype":
     names = json.loads(pathlib.Path(answer).read_text(encoding="utf-8"))["names"]
     pieces = []
-    for n in (1, 3):
+    for n in ([int(choice)] if int(choice) else [1, 3]):
         folder = pathlib.Path(answer).parent / f"p{n}"
         folder.mkdir(exist_ok=True)
-        pieces.append({"choice": n, "folder": str(folder), "prompt": f"SMALL {names[n - 1]}", "open": "index.html"})
+        pieces.append({"choice": n, "folder": str(folder), "prompt": f"SMALL {names[n - 1]} {note}", "open": "index.html"})
     print(json.dumps({"pieces": pieces if names[0] == "sol" else []}))
 elif step == "prototype_check":
     if "rough" in pathlib.Path(workspace, "index.html").read_text():
@@ -116,6 +116,42 @@ class Direction(TeamTest):
         self.session.answer("1", question["id"])
         self.question("merge")
         self.assertEqual(self.on_branch("CHOICE.md"), "sol fine", "the chosen one goes with the decision")
+
+    def test_the_chosen_prototype_improves_until_the_person_is_happy(self):
+        """Their words arrive whole, and they see it again each time. Another option can still be chosen."""
+        long = "me gustan los colores del segundo pero " + "que se mueva como el primero, " * 200
+        self.agents({"match": self.ASK, "reply": {"names": ["sol", "mar", "luz"]}},
+                    {"match": "SMALL luz.*más brillo.*y más grande", "write": {"index.html": " v3"}, "reply": reply(summary="Tercera")},
+                    {"match": "SMALL luz " + long.strip() + ".*más brillo", "write": {"index.html": " v2"}, "reply": reply(summary="Segunda")},
+                    {"match": "SMALL", "write": {"index.html": " v1"}, "reply": reply()}, *self.BUILD)
+        self.work("L1")
+        first = self.question("direction")
+        self.session.answer(f"3, {long} y más brillo", first["id"])
+        second = self.wait(lambda: next((q for q in self.session_questions() if q["kind"] == "direction" and q["id"] != first["id"]), None))
+        self.assertIn("Segunda", second["text"])
+        self.assertIn("1. sol", second["text"])
+        self.session.answer("y más grande", second["id"])  # No number: they mean the one they have just seen.
+        third = self.wait(lambda: next((q for q in self.session_questions() if q["kind"] == "direction" and q["id"] not in (first["id"], second["id"])), None))
+        self.assertIn("Tercera", third["text"])
+        self.session.answer("vale, perfecto", third["id"])
+        self.question("merge")
+        self.assertTrue(self.on_branch("CHOICE.md").startswith("luz" + long.strip()))
+        self.assertTrue(self.on_branch("CHOICE.md").endswith("y más grande v3"))
+
+    def test_a_number_means_the_option_that_carries_it(self):
+        from flock.control.direction import _chosen
+        options = ["1. Pliego Topográfico", "2. Observatorio de Campos", "3. Lámina de Campo"]
+        for text, expected in (("3", (3, "")), ("2, con más luz", (2, "con más luz")), ("Observatorio de campos", (2, "")), ("otra cosa", (0, "")),
+                               ("me quedo con el observatorio de campos, más vivo", (2, "me quedo con el observatorio de campos, más vivo")),
+                               ("entre Pliego topográfico y Lámina de campo no sé", (0, ""))):
+            self.assertEqual(_chosen(options, text), expected, text)
+        self.agents({"match": self.ASK, "reply": {"names": ["sol", "mar", "luz"]}}, {"match": "SMALL", "write": {"index.html": " x"}, "reply": reply()}, *self.BUILD)
+        self.work("L1")
+        question = self.question("direction")
+        self.assertEqual(question["options"], ["1. sol", "3. luz"])
+        self.session.answer("3", question["id"])
+        self.question("merge")
+        self.assertEqual(self.on_branch("CHOICE.md"), "luz x", "the third option, not the third place of a list of two")
 
     def test_a_prototype_that_fails_is_left_out(self):
         self.agents({"match": self.ASK, "reply": {"names": ["sol", "mar", "luz"]}},

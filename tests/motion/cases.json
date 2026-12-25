@@ -176,5 +176,15 @@
   "expect": [
    "motion.no_reaction"
   ]
+ },
+ "bad_frozen": {
+  "beat": {
+   "id": "field",
+   "trigger": "pointer",
+   "duration_ms": 400
+  },
+  "expect": [
+   "motion.reduced_dead"
+  ]
  }
 }

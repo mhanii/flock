@@ -11,6 +11,7 @@ from flock.common import io
 from flock.control.store import CLOSED, Store
 
 # These start a turn in an idle worker. The rest wait for a turn that happens anyway.
+MAX_TEXT = 30_000  # Far beyond any useful message: only a runaway agent gets there.
 WAKES = ("request", "answer", "decision", "feedback")
 HUMAN = "human"
 
@@ -22,6 +23,8 @@ def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, t
     text = text.strip()
     if not text:
         raise ValueError("El mensaje está vacío")
+    if len(text) > MAX_TEXT:
+        text = text[:MAX_TEXT] + f"\n(cortado: faltan {len(text) - MAX_TEXT} caracteres)"
     known = {t["key"] for t in store.tasks(run_id)} if run_id else set()
     names = []
     for name in (n.strip().lstrip("@").lower() for n in to.split(",")):
@@ -38,7 +41,7 @@ def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, t
     for name in dict.fromkeys(names):
         message_id = io.new_id("m-")
         store.insert("messages", id=message_id, run_id=run_id, task_id=task_id, type=type, kind=kind, sender=sender,
-                     recipient=name, text=text[:4000], artifact=artifact, urgent=int(urgent), options=list(options),
+                     recipient=name, text=text, artifact=artifact, urgent=int(urgent), options=list(options),
                      reply_to=reply_to, created_at=time.time())
         if not quiet:
             shown = text.split("\n", 1)[0] if type == "question" else text

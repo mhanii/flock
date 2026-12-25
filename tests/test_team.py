@@ -366,6 +366,28 @@ class Mail(TeamTest):
         self.assertLess(time.time() - started, 20)
         self.assertEqual((self.on_branch("a.txt"), self.on_branch("b.txt")), ("1", "2"))
 
+    def test_not_now_costs_nothing(self):
+        """The button of the merge question used to send "ahora no" to an agent as a correction."""
+        self.agents({"match": "Task: a", "write": {"a.txt": "x"}, "reply": reply()})
+        self.session.start("x", level="L0", plan=plan(task("a")))
+        self.start_engine()
+        delivery = self.question("delivery")
+        self.session.answer("ahora no", delivery["id"])
+        time.sleep(1)
+        self.assertEqual(self.question("delivery")["id"], delivery["id"], "nothing was decided, so it is still open")
+        self.session.answer("vale", delivery["id"])
+        self.session.answer("ahora no", self.question("merge")["id"])
+        time.sleep(1)
+        self.assertEqual(self.store.last_run()["status"], "review")
+        self.assertEqual(self.store.one("SELECT COUNT(*) n FROM turns WHERE kind='worker'")["n"], 1)
+        self.session.merge()
+
+    def test_a_long_message_arrives_whole(self):
+        from flock.control import mail
+        run = self.session.start("x", plan=plan(task("a")))
+        mail.send(self.store, run_id=run, sender="human", to="a", type="feedback", text="x" * 9000 + "FIN")
+        self.assertTrue(mail.pending(self.store, run, "a")[0]["text"].endswith("FIN"))
+
     def test_comments_on_the_result_become_work(self):
         self.agents(
             {"match": "Task: a \\(continued.*en mayusculas", "write": {"a.txt": "HOLA"}, "reply": reply()},

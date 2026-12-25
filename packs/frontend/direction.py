@@ -214,7 +214,7 @@ def brand_name(answer: dict, note: str = "") -> tuple[str, bool]:
     brand = answer["brand"]
     if brand["given"]:
         return brand["given"].strip(), True
-    said = re.search(r"(?i)\b(?:nombre|marca|ll[aá]m\w+|name|call it)\b[\s:=]*(?:es\s+|is\s+|ser[aá]\s+)?[«\"'“]?([^«»\"'“”,.;\n]{2,40})", note)
+    said = None if len(note) > 160 else re.search(r"(?i)\b(?:nombre|marca|ll[aá]m\w+|name|call it)\b[\s:=]*(?:es\s+|is\s+|ser[aá]\s+)?[«\"'“]?([^«»\"'“”,.;\n]{2,40})", note)
     if said:
         return said.group(1).strip(), True
     for idea in brand["suggestions"]:
@@ -259,7 +259,7 @@ def render(answer: dict, choice: int, lookup=_google, note: str = "") -> str:
         f"Recipes: {', '.join(dict.fromkeys([*(['living-background'] if o['stage'] == 'background' else []), *answer['recipes']]))}", f"References: {', '.join(o['references'])}", "",
         f"# Design Contract: {_flat(o['name'], 60)} (label of this look, not a brand)", "", "## 0. What this is",
         *_about(answer, note),
-        f"- Visual idea: {_flat(o['idea'], 500)}", *([f"- The person added when choosing: {_flat(note, 400)}"] if note.strip() else []), *[f"- The person asked for: {_flat(a, 420)}" for a in answer["asked"]], "",
+        f"- Visual idea: {_flat(o['idea'], 500)}", *([f"- The person added when choosing: {_flat(note, 12000)}"] if note.strip() else []), *[f"- The person asked for: {_flat(a, 420)}" for a in answer["asked"]], "",
         selector.SECTIONS[0], f"- Font pairing: {pairing}",
         f"- Source: Google Fonts (https://fonts.googleapis.com/css2?{'&'.join('family=' + f for f in families)}&display=swap)",
         f"- Display / Page title: `{size} / {_between(kind['display_leading'], 0.8, 1.4):g}`, weight `{_between(kind['display_weight'], 100, 900)}`, "
@@ -287,22 +287,32 @@ def render(answer: dict, choice: int, lookup=_google, note: str = "") -> str:
 
 
 # ------------------------------------------------------------------ prototypes
-def prototypes(answer: dict, out: Path, lookup=_google) -> list[dict]:
-    """The recommended option and the boldest of the others, each in a folder with its own DESIGN.md and what its author must read."""
-    if answer["ambition"] != "showcase":
+def _piece(answer: dict, choice: int, out: Path, lookup, note: str = "") -> dict:
+    folder = (out / "prototypes" / f"{choice}-{io.slugify(answer['options'][choice - 1]['name'], 32)}").resolve()
+    if not note:
+        shutil.rmtree(folder, ignore_errors=True)  # From an earlier proposal of this same job.
+    folder.mkdir(parents=True, exist_ok=True)
+    io.atomic_write_text(folder / "DESIGN.md", render(answer, choice, lookup, note))
+    task = {"title": "Prototype of the page", "what": "The first screen and the passage to two more sections", "scope": ["index.html"]}
+    parts = [(PACK / "RULES.md").read_text(encoding="utf-8"), (PACK / "prototype.md").read_text(encoding="utf-8"), context.build(folder, task)]
+    if note and (folder / "index.html").is_file():
+        kept = folder / "versions"  # The person may prefer an earlier one.
+        kept.mkdir(exist_ok=True)
+        shutil.copyfile(folder / "index.html", kept / f"{len(list(kept.glob('*.html'))) + 1}.html")
+        parts.append((PACK / "refine.md").read_text(encoding="utf-8") + "\n" + note)
+    return {"choice": choice, "folder": str(folder), "prompt": "\n\n".join(parts), "open": "index.html"}
+
+
+def prototypes(answer: dict, out: Path, lookup=_google, choice: int = 0, note: str = "") -> list[dict]:
+    """The recommended option and the boldest of the others, each in a folder with its own DESIGN.md and what its author must read.
+    With `choice`, only that one, to be improved with what the person said after trying it."""
+    if choice:
+        return [_piece(answer, choice, out, lookup, note)]
+    if answer["ambition"] == "utility":
         return []
     first = answer["recommended"]
     bold = max((n for n in range(1, len(answer["options"]) + 1) if n != first), key=lambda n: sum(answer["options"][n - 1]["dials"][d] for d in ("variance", "motion")))
-    pieces = []
-    for choice in (first, bold):
-        folder = (out / "prototypes" / f"{choice}-{io.slugify(answer['options'][choice - 1]['name'], 32)}").resolve()
-        shutil.rmtree(folder, ignore_errors=True)  # From an earlier proposal of this same job.
-        folder.mkdir(parents=True)
-        io.atomic_write_text(folder / "DESIGN.md", render(answer, choice, lookup))
-        task = {"title": "Prototype of the page", "what": "The first screen and the passage to two more sections", "scope": ["index.html"]}
-        prompt = "\n\n".join(((PACK / "RULES.md").read_text(encoding="utf-8"), (PACK / "prototype.md").read_text(encoding="utf-8"), context.build(folder, task)))
-        pieces.append({"choice": choice, "folder": str(folder), "prompt": prompt, "open": "index.html"})
-    return pieces
+    return [_piece(answer, n, out, lookup) for n in (first, bold)]
 
 
 def prototype_problems(folder: Path) -> list[str]:
@@ -352,7 +362,7 @@ def main() -> int:
         return 1 if wrong else 0
     answer = io.read_json(args.answer)
     if args.step == "prototype":
-        print(json.dumps({"pieces": prototypes(answer, args.out) if args.variant != "light" else []}))
+        print(json.dumps({"pieces": prototypes(answer, args.out, choice=args.choice, note=args.note) if args.variant != "light" else []}))
         return 0
     if args.step == "check":
         goal = args.goal_file.read_text(encoding="utf-8") if args.goal_file else None

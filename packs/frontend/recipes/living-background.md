@@ -16,7 +16,8 @@
 - Pixel ratio at most 1.5, and lower it when the average frame passes 14 ms. Stop when `document.hidden`. Touch: the finger is the pointer, without stopping the scroll.
 - Several pages share it: keep the canvas mounted across navigations (`transition:persist` in Astro, a layout in a router) and move `s` to the section of the new page.
 - Put `data-motion` with the beat ids on the canvas. The check runs a fixed clock and compares the picture with and without the pointer.
-- With reduced motion draw the state of the section, still. Without WebGL leave a drawn SVG of the first state.
+- Reduced motion does not mean dead. Many people have it on without knowing, because Windows turns it on with "animation effects" off. Remove what moves by itself (drift, breathing, long entrances) and keep what the visitor causes: the field still answers the pointer and still changes with the scroll, so the loop keeps running. Add a discreet button that turns everything on and remember it. It is measured.
+- Without WebGL leave a drawn SVG of the first state.
 
 ## Common failures
 - Dots that drift the same whether or not someone is there. A pointer that only drags a glow behind it. Lines so faint that nobody notices. A loop of `sin` that is not a function of anything.

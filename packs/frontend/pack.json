@@ -70,6 +70,8 @@
       "--history-file", "{history_file}",
       "--answer", "{answer_file}",
       "--out", "{artifacts}",
+      "--choice", "{choice}",
+      "--note", "{note}",
       "--variant", "{variant}"
     ],
     "prototype_check": [

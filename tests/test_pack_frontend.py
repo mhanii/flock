@@ -426,8 +426,16 @@ class PackTests(unittest.TestCase):
                 self.assertIn(part, piece["prompt"])
             self.assertTrue((Path(piece["folder"]) / "DESIGN.md").is_file())
             self.assertEqual(direction.prototype_problems(Path(piece["folder"])), ["There is no index.html in this folder"])
-        self.assertEqual(direction.prototypes({**ANSWER, "ambition": "product"}, self.root / "out", exists), [], "a tool does not need them")
+        self.assertEqual(direction.prototypes({**ANSWER, "ambition": "utility"}, self.root / "other", exists), [], "a form does not need them")
         (Path(pieces[0]["folder"]) / "index.html").write_text("elegido", encoding="utf-8")
+        words = "me gusta mucho pero que el nombre aparezca de forma bonita " * 60
+        [again] = direction.prototypes(ANSWER, self.root / "out", exists, choice=2, note=words)
+        self.assertEqual(again["folder"], pieces[0]["folder"], "the same one, not a new start")
+        self.assertIn(words, again["prompt"])
+        self.assertIn("sentence by sentence", again["prompt"])
+        self.assertEqual((Path(again["folder"]) / "versions" / "1.html").read_text(encoding="utf-8"), "elegido", "the earlier one is kept")
+        self.assertIn(words.strip(), (Path(again["folder"]) / "DESIGN.md").read_text(encoding="utf-8"))
+        self.assertIn("Brand name: `Veredia` (provisional", (Path(again["folder"]) / "DESIGN.md").read_text(encoding="utf-8"), "a long text is not a name")
         site = self.root / "site"
         site.mkdir()
         direction.apply(site, ANSWER, 2, self.root / "history.json", exists, prototype=pieces[0]["folder"])
@@ -441,6 +449,17 @@ class PackTests(unittest.TestCase):
         lead = [n for n, _ in skills.choose(design, self.root, composed=True)[0]]
         self.assertEqual(lead, ["impeccable/reference/craft-floor.md", "emil/choreograph/SKILL.md", "three/threejs-shaders/SKILL.md"], "Taste keeps every ground still")
         self.assertEqual(design_recipes.recommend("x", design), ["living-background"], "the other WebGL recipe says low contrast")
+
+    def test_the_motion_catalogue_is_searched_by_what_is_wanted(self):
+        import moves
+        entries = [{"id": "title-assembles", "about": "text bold", "what": "Letters assemble from particles", "how": "900ms", "build": "canvas"},
+                   {"id": "card-tilt", "about": "card quiet", "what": "A card tilts on hover", "how": "200ms", "build": "css"}]
+        self.assertEqual([e["id"] for e in moves.search("cards that tilt when hovered or on hover", 1, entries)], ["card-tilt"])
+        self.assertEqual(moves.search("zzz", 3, entries), [])
+        if TASTE_IS_HERE:
+            mock.patch.stopall()
+            self.assertGreater(len(moves.library()), 600)
+            self.assertTrue(moves.search("hover card preview", 5))
 
     def test_the_library_of_the_design_is_really_there(self):
         design = self.write("DESIGN.md", "Technique: css, gsap\n")
@@ -621,11 +640,11 @@ class PackTests(unittest.TestCase):
         skip = '<a href="#m" style="position:absolute;left:0;top:-90px">Saltar</a>'
         page.write_text(CLEAN.replace("body { margin: 0;", "a { display: inline-block; padding: 14px; color: inherit; } body { margin: 0 auto; max-width: 900px;")
                         .replace("<main>", skip + links + "<main>").replace("</main>", "</main><footer>" + links + "</footer>"), encoding="utf-8")
-        design = self.write("site/DESIGN.md", "Ambition: product\nReferences: linear\nDials: motion=1/10\n")
+        design = self.write("site/DESIGN.md", "Ambition: utility\nReferences: linear\nDials: motion=1/10\n")
         code, result = self.gate("visual_check.py", *args, "--design", design)
         self.assertEqual((code, {i["rule"] for i in result["issues"]}), (0, {"duplicate_link", "narrow_page"}), result)
         self.assertFalse([p for p in result["evidence_paths"] if "fresh_" in p])
-        design.write_text(design.read_text(encoding="utf-8").replace("product", "showcase"), encoding="utf-8")
+        design.write_text(design.read_text(encoding="utf-8").replace("utility", "showcase"), encoding="utf-8")
         code, result = self.gate("visual_check.py", *args, "--design", design)
         self.assertEqual((code, {i["rule"] for i in result["issues"] if i["severity"] == "P0"}), (1, {"duplicate_link", "narrow_page"}))
         fresh = [Path(p).name for p in result["evidence_paths"] if "fresh_" in p]

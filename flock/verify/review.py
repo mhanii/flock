@@ -61,7 +61,7 @@ def code_prompt(worktree: Path, base: str, goal: str, acceptance: list[str], not
 
 def visual_prompt(rubric: str, goal: str, design: str, summary: str) -> str:
     return context.join(rubric + "\n\nJudge only what is seen. Whether the words, names and data are the right ones is checked by others.",
-                        f"What this is: {goal}\n\nDESIGN.md:\n{design[:10000] or '(none)'}\n\n"
+                        f"What this is: {goal}\n\nDESIGN.md:\n{design[:16000] or '(none)'}\n\n"
                                 f"Automatic visual check: {summary[:1200]}")
 
 

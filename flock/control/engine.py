@@ -8,7 +8,6 @@ Every state lives in SQLite, so the supervisor can die at any point and continue
 from __future__ import annotations
 
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 import hashlib
@@ -25,20 +24,13 @@ from flock.budget.quota import Quota
 from flock.budget.routing import Choice, Route, Router
 from flock.common import gate, git, io, paths, proc, schema
 from flock.control import mail, plan as plans, worktrees
+from flock.control.answers import intent
+from flock.control.direction import Directing
 from flock.control.store import CLOSED, Store
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
 
 TICK = 0.25
 SMALL_DIFF = 20       # Changed lines. The final review skips anything smaller.
-YES = {"ok", "si", "sí", "yes", "y", "s", "aprobar", "aprobado", "approve", "fusionar", "merge", "continuar", "ampliar",
-       "reintentar", "retry", "visto"}
-NO = {"no", "n", "cancelar", "parar", "stop", "cancel"}
-
-
-def intent(answer: str) -> str:
-    """'yes', 'no', 'skip' or 'notes' (free text that a worker or the planner should read)."""
-    word = answer.strip().lower().rstrip(".!")
-    return "yes" if word in YES else "no" if word in NO else "skip" if word in ("saltar", "skip") else "notes"
 
 
 @dataclass
@@ -48,7 +40,7 @@ class Job:
     why: str = ""
 
 
-class Engine:
+class Engine(Directing):
     def __init__(self, root: Path, config: dict, store: Store, quota: Quota):
         self.root, self.config, self.store, self.quota = Path(root), config, store, quota
         self.router = Router(config, quota)
@@ -177,8 +169,11 @@ class Engine:
     def _apply_answers(self) -> None:
         for q in self.store.all("SELECT * FROM messages WHERE type IN ('question','blocker') AND closed_at IS NOT NULL "
                                 "AND kind NOT LIKE '%/handled'"):
-            self.store.update("messages", q["id"], kind=q["kind"] + "/handled")
             run = self.store.run(q["run_id"]) if q["run_id"] else None
+            if run and q["type"] == "question" and q["kind"] != "merge" and intent(q["answer"] or "") == "later":
+                self.store.update("messages", q["id"], closed_at=None, answer=None)  # Nothing is decided: the question stays open.
+                continue
+            self.store.update("messages", q["id"], kind=q["kind"] + "/handled")
             if not run or not q["answer"]:
                 continue
             handler = {"plan": self._answer_plan, "merge": self._answer_merge, "budget": self._answer_budget,
@@ -200,25 +195,8 @@ class Engine:
             self.store.meta(f"notes:{run['id']}", answer)
             self.store.update("runs", run["id"], status="planning")
 
-    def _answer_direction(self, run: dict, answer: str) -> None:
-        """A number or a name chooses. Anything else goes back to the director as notes."""
-        state = self._direction(run["id"])
-        if state.get("status") != "asking":
-            return
-        said, options = answer.strip().lower().rstrip("."), [str(o).lower() for o in state["options"]]
-        choice, note = next((n for n, o in enumerate(options, 1) if said in (str(n), o, o.partition(". ")[2])), 0), ""
-        if not choice and (more := re.match(r"\s*(\d)\s*[,.:;)-]?\s+(\S.*)", answer, re.S)) and 1 <= int(more[1]) <= len(options):
-            choice, note = int(more[1]), more[2].strip()  # "2, with this change": chosen, and the pack reads the rest.
-        if not choice and intent(answer) == "yes":
-            choice = state["recommended"]
-        if choice:
-            self._direction(run["id"], {**state, "status": "chosen", "choice": choice, "note": note})
-            return
-        notes = "None of the three. Propose three that are clearly different from these." if intent(answer) in ("no", "skip") else answer
-        self._direction(run["id"], {"status": "todo", "pack": state["pack"], "answer": state["answer"], "notes": notes})
-
     def _answer_merge(self, run: dict, answer: str) -> None:
-        if run["status"] != "review" or intent(answer) in ("no", "skip"):
+        if run["status"] != "review" or intent(answer) in ("no", "skip", "later"):
             return
         if intent(answer) == "yes":
             try:
@@ -547,140 +525,6 @@ class Engine:
         if ask:
             mail.ask_human(self.store, run_id=run["id"], kind="plan", text=text, options=["aprobar", "cancelar"])
 
-    # ================================================================ direction of a pack
-    def _direction(self, run_id: str, value: dict | None = None) -> dict:
-        """State of the choice: {} (nothing yet), todo, asking, chosen, or none when the pack goes on without it."""
-        key = f"direction:{run_id}"
-        if value is not None:
-            self.store.meta(key, json.dumps(value, ensure_ascii=False))
-        return json.loads(self.store.meta(key) or "{}")
-
-    def _needs_direction(self, run: dict, task: dict) -> bool:
-        pack = next((p for p in self.packs if p.direction and p.id not in run["prepared"] and self._uses(p, task)), None)
-        if pack is None:
-            return False
-        state, name = self._direction(run["id"]), f"direction:{run['id']}"
-        if state.get("status") in ("chosen", "none"):
-            return False
-        if state.get("status") != "asking" and name not in self.jobs:
-            self._spawn(name, self._direct, run["id"], pack)
-        reason = "Espera a que elijas una dirección" if state.get("status") == "asking" else "Se prepara la dirección visual"
-        if task["reason"] != reason:
-            self._set(task, reason=reason)
-        return True
-
-    def _pack_files(self, run: dict, pack) -> dict:
-        logs = self._logs(run["id"], "packs")
-        io.atomic_write_text(logs / "goal.txt", run["goal"])
-        return {"goal_file": logs / "goal.txt", "history_file": paths.user_home() / f"pack-{pack.id}-history.json",
-                "artifacts": logs, "answer_file": logs / f"direction-{pack.id}.json"}
-
-    def _direct(self, run_id: str, pack) -> None:
-        """Ask a model for options, check them with the pack, and let the person choose. Any failure falls back to `prepare`."""
-        run, stop = self.store.run(run_id), self.jobs[f"direction:{run_id}"].stop
-        with self.merge_lock:  # Another task may be creating the shared folder at this moment.
-            tree = self._integration(run)
-        state, spec, values = self._direction(run_id), pack.direction, self._pack_files(run, pack)
-
-        def give_up(why: str) -> None:
-            if not stop.is_set():
-                self.store.event("direction", f"Sin propuesta de {pack.manifest['title']}: {io.clip(why, 200)}. Se usa la elección automática", run_id)
-                self._direction(run_id, {"status": "none"})
-
-        self.store.event("direction", "Buscando referencias y preparando la dirección", run_id)
-        done = pack.direct("brief", tree, values)
-        assignment = io.find_json_object(done.output) if done.code == 0 else None
-        if not assignment:
-            if done.code:
-                give_up(done.output[-300:])
-            else:
-                self._direction(run_id, {"status": "none"})  # The project already has what it needs.
-            return
-        dynamic = f"Brief, in the person's words:\n{run['goal']}\n\n{assignment['text']}"
-        if state.get("notes"):
-            before = io.read_json(values["answer_file"], {})
-            dynamic += f"\n\nYour previous proposal:\n{json.dumps(before, ensure_ascii=False)[:9000]}\n\nThe person answered:\n{state['notes']}"
-        prompt = context.join((pack.path / spec["prompt"]).read_text(encoding="utf-8"), dynamic)
-        for attempt in range(2):
-            with review.workspace(tree, []) as folder:
-                copies = []
-                for image in assignment["images"]:
-                    copies.append(str(folder / Path(image).name))
-                    Path(copies[-1]).write_bytes(Path(image).read_bytes())
-                result, problem = self._ask_model(run_id, None, "direction", lambda r: invoke.Turn(
-                    prompt, folder, model=r.model, effort=r.effort, schema=str(pack.path / spec["schema"]), permission="read_only",
-                    images=copies, timeout_s=900, log_path=self._logs(run_id, "packs") / f"{int(time.time())}_direction.log"),
-                    work=(spec["work"], "advanced"), stop=stop)
-            if stop.is_set():
-                return
-            if result is None or not result.ok:
-                give_up(problem or "el modelo no respondió")
-                return
-            io.write_json(values["answer_file"], result.data)
-            done = pack.direct("check", tree, values)
-            if done.code == 0:
-                break
-            prompt += "\n\nYour answer was rejected. Fix this and answer with the whole object again:\n" + done.output[-2000:]
-        else:
-            give_up(done.output)
-            return
-        ask = io.find_json_object(done.output)
-        state = {"pack": pack.id, "answer": str(values["answer_file"]), "options": ask["options"], "recommended": ask["recommended"]}
-        if self.store.run(run_id)["level"] in ("L0", "L1"):
-            text, options, built = ask["text"], ask["options"], self._prototypes(run_id, pack, tree, values, stop)
-            if stop.is_set():
-                return
-            if built:  # What was not built can still be chosen by its number.
-                state["prototypes"] = {str(b["choice"]): b["folder"] for b in built}
-                if state["recommended"] not in [b["choice"] for b in built]:
-                    state["recommended"] = built[0]["choice"]
-                options = [ask["options"][b["choice"] - 1] for b in built]
-                text = "Puedes probarlas antes de elegir. Ábrelas en el navegador:\n" + "\n".join(
-                    f"- {ask['options'][b['choice'] - 1]}: {Path(b['open']).as_uri()}\n  {io.clip(b['summary'], 300)}" for b in built) + "\n\n" + text
-            self._direction(run_id, {**state, "status": "asking"})
-            mail.ask_human(self.store, run_id=run_id, kind="direction", text=text, options=options)
-        else:
-            self._direction(run_id, {**state, "status": "chosen", "choice": ask["recommended"]})
-            self.store.event("direction", f"Dirección elegida: {ask['options'][ask['recommended'] - 1]}", run_id)
-
-    def _prototypes(self, run_id: str, pack, tree: Path, values: dict, stop: threading.Event) -> list[dict]:
-        """Small working versions of some options, made at the same time, so that a person chooses what they have tried and not a description.
-        The pack says which ones and how; one that cannot be used is left out, and with none the choice is made as before."""
-        spec = pack.direction
-        if "prototype" not in spec or "prototype_check" not in spec:
-            return []
-        done = pack.direct("prototype", tree, values)
-        pieces = (io.find_json_object(done.output) or {}).get("pieces", []) if done.code == 0 else []
-        if not pieces:
-            return []
-        self.store.event("direction", f"Construyendo {len(pieces)} prototipos para que elijas probándolos", run_id)
-
-        def build(piece: dict) -> dict | None:
-            folder, prompt, summary = Path(piece["folder"]), piece["prompt"], ""
-            for attempt in range(3):
-                result, problem = self._ask_model(run_id, None, "prototype", lambda r: invoke.Turn(
-                    prompt, folder, model=r.model, effort=r.effort, schema="worker_reply", permission=self.config["permissions"],
-                    timeout_s=float(self.config["limits"]["task_timeout_m"]) * 60,
-                    log_path=self._logs(run_id, "packs") / f"{int(time.time())}_prototype_{piece['choice']}.log"), work=(spec["work"], "advanced"), stop=stop)
-                if stop.is_set():
-                    return None
-                if result is not None and result.ok:
-                    summary = str((result.data or {}).get("summary") or "")
-                elif not attempt:
-                    problem and self.store.event("direction", f"Un prototipo no se ha podido hacer: {io.clip(problem, 160)}", run_id)
-                    return None
-                checked = pack.direct("prototype_check", folder, {**values, "artifacts": folder}, timeout=600)
-                self.store.event("direction", f"Prototipo {piece['choice']}, vuelta {attempt + 1}: "
-                                              + ("listo" if checked.code == 0 else io.clip(checked.output, 400)), run_id)
-                if checked.code == 0:
-                    break
-                prompt = f"{piece['prompt']}\n\n# This folder already holds your version. It was rejected for this. Fix it, keeping what works:\n{checked.output[-3000:]}"
-            file = folder / piece["open"]
-            return {"choice": piece["choice"], "folder": str(folder), "open": str(file), "summary": summary} if file.is_file() else None
-
-        with ThreadPoolExecutor(len(pieces)) as pool:
-            return [b for b in pool.map(build, pieces) if b]
-
     # ================================================================ one worker turn
     def _set(self, task: dict, **values) -> bool:
         """Update a task unless a person cancelled it meanwhile."""
@@ -695,6 +539,10 @@ class Engine:
         if self._set(task, status="waiting_human", reason=io.clip(text, 300), pid=None):
             mail.ask_human(self.store, run_id=task["run_id"], kind=kind, task_id=task["id"], sender=task["key"], text=text,
                            options=options)
+
+    @staticmethod
+    def _history(pack) -> Path:
+        return paths.user_home() / f"pack-{pack.id}-history.json"
 
     def _uses(self, pack, task: dict) -> bool:
         """Before there are changes, judge by the files the task says it will write."""

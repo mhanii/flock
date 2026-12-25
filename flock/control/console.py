@@ -55,7 +55,7 @@ def status(session: Session) -> str:
 
 def render_question(q: dict) -> str:
     head = ui.paint("ALERTA" if q["type"] == "blocker" else "Pregunta", "bold", "red" if q["type"] == "blocker" else "yellow")
-    options = "".join(f"\n  {n}. {o}" for n, o in enumerate(q["options"], 1))
+    options = "".join(f"\n  {o}" if o.startswith(tuple("123456789")) else f"\n  {n}. {o}" for n, o in enumerate(q["options"], 1))
     return f"{head} {ui.paint(q['id'], 'dim')}\n{q['text']}{options}"
 
 

@@ -43,6 +43,7 @@ FIXES = {
     "motion.offscreen": "Stop the loop with an IntersectionObserver and when document.hidden is true.",
     "motion.jank": "Do less in each frame: no layout reads or React renders per frame, smaller canvas, fewer blurs.",
     "motion.error": "Fix the error in the page.",
+    "motion.reduced_dead": "With prefers-reduced-motion stop only what moves by itself. Keep the loop running and let the pointer still change the drawing.",
     "motion.no_reaction": "Let the pointer enter the formula of what is drawn, listening on window, so that it changes shape near it. Make the change big enough to notice.",
     "duplicate_link": "Keep one, where people look for it, and remove the other.",
     "narrow_page": "Let the layout breathe with the screen: a fluid container and margins, with only the running text limited in width.",
@@ -277,7 +278,7 @@ def run(workspace: Path, task: dict, out: Path, design: Path | None) -> dict:
     elif film and not film["gpu"]:
         summary += ". No free GPU here: smoothness was not judged"
     pictures = evidence(checks, film.get("strips", []), out)
-    if design and ambition(design) == "showcase":
+    if design and ambition(design) in ("showcase", "product"):
         pictures += fresh_evidence(checks, film.get("strips", []), design, out)
     return gate.result(GATE, "FAIL" if blocking else "PASS", summary, issues=issues, evidence=pictures, log_path=str(report))
 

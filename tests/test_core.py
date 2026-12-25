@@ -25,6 +25,20 @@ from tests.helpers import plan, task
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class Answers(unittest.TestCase):
+    def test_what_people_really_type(self):
+        from flock.control.answers import intent
+        for wanted, answers in {
+            "yes": ("ok", "vale", "Sí, adelante", "aprobar", "perfecto!", "vale, perfecto", "construir así", "está bien", "visto"),
+            "no": ("no", "No, gracias", "cancelar", "parar"),
+            "later": ("ahora no", "Ahora no.", "luego", "todavía no", "más tarde"),
+            "skip": ("saltar",),
+            "notes": ("no está bien", "sí, pero más oscuro", "vale pero cambia el título", "menos tareas", "api: usa SQLite", "", "no me gusta", "2, más grande"),
+        }.items():
+            for text in answers:
+                self.assertEqual(intent(text), wanted, text)
+
+
 class Scope(unittest.TestCase):
     def test_allowed(self):
         for path, patterns, expected in (

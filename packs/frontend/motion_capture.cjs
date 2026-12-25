@@ -363,6 +363,9 @@ function judge(beat, device, main, extra) {
   if (extra.reaction !== undefined && extra.reaction < 0.004) {
     add("motion.no_reaction", "P0", `The pointer crossed it and ${extra.reaction ? `only ${(100 * extra.reaction).toFixed(2)}% of the picture changed` : "the picture is the same as without it"}`);
   }
+  if (extra.calm !== undefined && extra.calm < 0.004 && !(extra.reaction < 0.004)) {
+    add("motion.reduced_dead", "P0", "With reduced motion, which many people have on without knowing, the pointer no longer changes anything: the page looks broken");
+  }
   for (const message of main.errors.slice(0, 2)) add("motion.error", "P0", message);
   if (beat.id && extra.twice && extra.start && main.elements.length && !sameRest(extra.twice, main) && !sameRest(extra.twice, extra.start)) {
     add("motion.interrupt", "P0", "Triggering it twice quickly leaves it in a state that is neither the start nor the end");
@@ -432,6 +435,9 @@ async function capture(browser, url, beat, device, viewport, out) {
           const [change, alone] = await Promise.all([difference(browser, pair.moved, pair.still), difference(browser, pair.again, pair.still)]);
           extra.reaction = change > 2 * alone ? change : 0;
         }));
+      const calm = {};
+      jobs.push(Promise.all(["moved", "still"].map(name => once({ reduced: true }, run => playPointer(run, beat, { still: name !== "moved", only: true })).then(r => { calm[name] = r.shots; })))
+        .then(async () => { extra.calm = await difference(browser, calm.moved, calm.still); }));
     }
     if (beat.trigger === "click") {
       jobs.push(once({}, run => play(run, beat, { again: Math.max(80, Math.round(end * 0.4)) })).then(r => { extra.twice = r; }));
