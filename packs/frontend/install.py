@@ -20,8 +20,22 @@ def node_home() -> Path:
     return paths.user_home() / "node"
 
 
+def _browsers() -> dict:
+    """Outside Windows, Playwright looks for its browser under HOME, and some accounts have a HOME of their own."""
+    if sys.platform == "win32" or os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        return {}
+    import pwd
+    cache = Path("Library/Caches" if sys.platform == "darwin" else ".cache") / "ms-playwright"
+    try:
+        real = Path(pwd.getpwuid(os.getuid()).pw_dir) / cache
+    except KeyError:  # A container may run as a user without a name.
+        return {}
+    here = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright" if sys.platform != "darwin" else Path.home() / cache
+    return {"PLAYWRIGHT_BROWSERS_PATH": str(real)} if real.is_dir() and not here.is_dir() else {}
+
+
 def node_env(modules: Path) -> dict:
-    return proc.clean_env({"NODE_PATH": os.pathsep.join([str(modules), str(node_home() / "node_modules")])})
+    return proc.clean_env({"NODE_PATH": os.pathsep.join([str(modules), str(node_home() / "node_modules")]), **_browsers()})
 
 
 def ready(modules: Path) -> bool:

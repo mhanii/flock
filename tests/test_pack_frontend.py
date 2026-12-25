@@ -448,6 +448,13 @@ class PackTests(unittest.TestCase):
         self.assertEqual(len(seen["visual_review"]), 8)
         self.assertLessEqual(set(seen["visual_review"]), set(stills))
 
+    @unittest.skipIf(sys.platform == "win32", "Windows does not look for the browser under HOME")
+    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    def test_an_account_with_its_own_home_finds_the_browser(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.root)}):
+            os.environ.pop("XDG_CACHE_HOME", None)
+            self.assertTrue(install.ready(install.node_home() / "node_modules"))
+
     @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
     def test_motion_is_seen(self):
         moving = CLEAN.replace("</main>", """<button data-testid="demo-start" onclick="document.querySelector('#c').style.transform='translateX(300px)'">Ver</button>
