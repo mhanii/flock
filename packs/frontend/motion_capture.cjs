@@ -572,7 +572,7 @@ async function main() {
       }
       result.plain = await plain(url);
       if (result.plain !== null && result.plain < 45) {
-        result.issues.push({ rule: "motion.slow_without_gpu", severity: "P0", beat: beats[0].id || "page", device: "desktop",
+        result.issues.push({ rule: "motion.slow_without_gpu", severity: result.plain < 25 ? "P0" : "P1", beat: beats[0].id || "page", device: "desktop",
           message: `${result.plain} frames per second on a 1920 px screen when hardware acceleration is off, as many people have it without knowing` });
       }
     }

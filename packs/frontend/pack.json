@@ -30,7 +30,7 @@
     "full": {
       "title": "Completa",
       "description": "Además abre las páginas en un navegador, en escritorio y móvil, y un modelo revisa las capturas.",
-      "gates": ["frontend:slop_lint", "frontend:visual_check", "frontend:visual_review", "frontend:motion_review", "frontend:fresh_review"],
+      "gates": ["frontend:slop_lint", "frontend:visual_check", "frontend:visual_review", "frontend:motion_review", "frontend:stranger", "frontend:fresh_review"],
       "requires": ["node"],
       "install": ["{python}", "{pack}/install.py"],
       "check": ["{python}", "{pack}/install.py", "--check"]
@@ -78,7 +78,9 @@
       "{python}", "{pack}/direction.py", "prototype_check",
       "--workspace", "{workspace}",
       "--history-file", "{history_file}"
-    ]
+    ],
+    "prototype_pictures": ".flock/check",
+    "prototype_reviews": ["frontend:stranger", "frontend:fresh_review"]
   },
   "hooks": {
     "prepare": [
@@ -131,6 +133,14 @@
       "attach": ["skills/emil/review-animations/STANDARDS.md"],
       "images_from": "frontend:visual_check",
       "images": "motion_*"
+    },
+    {
+      "id": "frontend:stranger",
+      "stage": "llm",
+      "rubric": "stranger.md",
+      "images_from": "frontend:visual_check",
+      "images": "bare_*",
+      "witness": true
     },
     {
       "id": "frontend:fresh_review",

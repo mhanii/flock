@@ -7,16 +7,17 @@ import json
 from math import log
 from pathlib import Path
 import re
+import shutil
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # The agent runs it from its own folder and shell.
-
-import taste  # noqa: E402
-
+HERE = Path(__file__).resolve().parent
 FAMILIES = ("motion", "cards", "heroes")
 
 
 def library() -> list[dict]:
+    if (HERE / "moves.json").is_file():  # This is the copy that was lent to an agent.
+        return json.loads((HERE / "moves.json").read_text(encoding="utf-8"))
+    import taste
     folder = taste.folder() / "library"
     if not (folder / "studied-moves.json").is_file():
         return []
@@ -27,6 +28,15 @@ def library() -> list[dict]:
         found += [{"id": p["id"], "what": p["what"], "how": p.get("motion") or p["blueprint"]["at1440"], "build": f"On phones: {p.get('phone') or p['blueprint'].get('at390', '')}",
                    "about": f"{family} {p['name']} {p.get('trigger', '')}"} for p in read("patterns.json")["families"][family]]
     return found
+
+
+def lend(workspace: Path) -> str:
+    """Copy the catalogue into the ignored .flock folder of a worktree: a sandboxed agent may only open files of its own folder."""
+    target = workspace / ".flock" / "design" / "moves.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.with_suffix(".json").write_text(json.dumps(library(), ensure_ascii=False), encoding="utf-8")
+    shutil.copyfile(__file__, target)
+    return target.relative_to(workspace).as_posix()
 
 
 def _words(text: str) -> list[str]:

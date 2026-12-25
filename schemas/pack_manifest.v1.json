@@ -185,6 +185,17 @@
           },
           "minItems": 1,
           "description": "Runs in the folder of a prototype. An exit code other than 0 sends its output back to the author."
+        },
+        "prototype_pictures": {
+          "type": "string",
+          "description": "Folder, inside that of the prototype, where its check leaves the pictures."
+        },
+        "prototype_reviews": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Gates of the stage llm that judge a prototype before the person sees it, in order."
         }
       }
     },
@@ -239,6 +250,10 @@
           "blind": {
             "type": "boolean",
             "description": "This reviewer gets neither the protected files nor the result of the checks, only the person's words and the pictures."
+          },
+          "witness": {
+            "type": "boolean",
+            "description": "This one is told nothing, not even the goal, and approves nothing: what it says is given to the reviewers that come after."
           }
         }
       }

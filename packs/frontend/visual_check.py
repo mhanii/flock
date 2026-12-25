@@ -146,6 +146,18 @@ def ambition(design: Path | None) -> str:
     return found.group(1) if found else ""
 
 
+def behind(design: Path | None) -> bool:
+    """Whether the idea of this design lives behind the page."""
+    return bool(design and re.search(r"(?m)^Stage: *background", design.read_text(encoding="utf-8", errors="replace")))
+
+
+def measured(film: dict) -> str:
+    """What Flock saw with its own eyes, for the person. An author's figures are not evidence."""
+    parts = [f"{film['plain']} fps sin tarjeta gráfica, en una pantalla de 1920 px"] if film.get("plain") else []
+    parts += [f"la entrada dura {b['ms'] / 1000:.1f} s".replace(".", ",") for b in film.get("beats", []) if b["trigger"] == "load" and b.get("ms")][:1]
+    return "; ".join(parts)
+
+
 def prioritize(checks: list[dict], showcase: bool = False) -> list[dict]:
     """Merge the findings of every page into one list, worst first and without repeats."""
     merged: dict[tuple, dict] = {}
@@ -221,7 +233,7 @@ def fresh_evidence(checks: list[dict], strips: list[str], design: Path, out: Pat
     ids = [r.strip() for r in named.group(1).split(",")] if named else []
     rivals = [f for f in map(references.image, dict.fromkeys(ids + [s["id"] for s in references.library()])) if f][:3]
     own = [checks[0]["screenshot"], checks[0].get("wide"), checks[0]["fullPage"], checks[1]["screenshot"] if len(checks) > 1 else None,
-           *[c["screenshot"] for c in checks[2::2]][:3], *[s for s in strips if "_mobile_" not in s][:2]]
+           *[c["screenshot"] for c in checks[2::2]][:3], *[s for s in strips if "_mobile_" not in s][:2], *[n for n in read_json(out / "walk.json", []) or [] if n.startswith("walk_")]]
     copies = [(out / name, f"fresh_{n}_{Path(name).stem}{Path(name).suffix}") for n, name in enumerate(own, 1) if name and (out / name).is_file()]
     copies += [(file, f"fresh_admired_{n}{file.suffix}") for n, file in enumerate(rivals, 1)]
     return [shutil.copyfile(source, out / name) and str((out / name).resolve()) for source, name in copies]
@@ -253,6 +265,9 @@ def browse(workspace: Path, task: dict, out: Path, design: Path | None, **option
                                 cwd=out, timeout=MOTION_TIMEOUT, env=install.node_env(modules))
                 if film.code:
                     write_json(out / "motion.json", {"error": film.output[-400:].strip()})
+            if not done.code and not options.get("quick") and ambition(design) in ("showcase", "product"):
+                write_json(out / "walk_config.json", {"url": base.rstrip("/") + routes[0], "out": str(out), "bare": behind(design)})
+                proc.run(["node", str(Path(__file__).with_name("walk.cjs")), str(out / "walk_config.json")], cwd=out, timeout=120, env=install.node_env(modules))
         finally:
             child.kill()
             child.close()
@@ -282,6 +297,7 @@ def run(workspace: Path, task: dict, out: Path, design: Path | None) -> dict:
         summary += ". No free GPU here: smoothness was not judged"
     pictures = evidence(checks, film.get("strips", []), out)
     if design and ambition(design) in ("showcase", "product"):
+        pictures += [str((out / n).resolve()) for n in read_json(out / "walk.json", []) or [] if n.startswith("bare_")]
         pictures += fresh_evidence(checks, film.get("strips", []), design, out)
     return gate.result(GATE, "FAIL" if blocking else "PASS", summary, issues=issues, evidence=pictures, log_path=str(report))
 
@@ -296,7 +312,7 @@ def main() -> int:
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    for old in ("checks.json", "motion.json"):
+    for old in ("checks.json", "motion.json", "walk.json"):
         (out / old).unlink(missing_ok=True)
     task = (read_json(args.task_file, {}) if args.task_file else {}) or {}
     design = args.design.resolve() if args.design and args.design.is_file() else None

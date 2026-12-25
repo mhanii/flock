@@ -417,8 +417,9 @@ class Mail(TeamTest):
             {"match": "Task: a \\(continued.*revisa", "write": {"b.txt": "2"}, "reply": reply()},
             {"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
         self.session.start("x", plan=plan(task("a")))
-        mail.add_timer(self.store, run_id=self.store.last_run()["id"], to="a", text="revisa", delay_s=3)
         self.start_engine()
+        self.wait(lambda: self.store.one("SELECT 1 x FROM tasks WHERE key='a' AND status='done'"))
+        mail.add_timer(self.store, run_id=self.store.last_run()["id"], to="a", text="revisa", delay_s=0.5)
         self.wait(lambda: git.ok(self.repo, "cat-file", "-e", f"{self.store.last_run()['branch']}:b.txt"))
 
 

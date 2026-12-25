@@ -168,6 +168,10 @@ class PackTests(unittest.TestCase):
         self.assertLessEqual(len(rules) + context.LIMIT, 9700, "what a UI task reads at most")
         for step in ("brief", "check", "apply", "prototype", "prototype_check"):
             self.assertTrue((PACK / manifest["direction"][step][1].replace("{pack}/", "")).is_file())
+        self.assertLessEqual(set(manifest["direction"]["prototype_reviews"]), set(gates))
+        self.assertEqual(manifest["direction"]["prototype_pictures"], direction.PICTURES)
+        for name in ("stranger.md", "fresh_review.md", "refine.md", "prototype.md"):
+            self.assertTrue((PACK / name).is_file())
         recipes = json.loads((PACK / manifest["direction"]["schema"]).read_text(encoding="utf-8"))["properties"]["recipes"]["items"]["enum"]
         self.assertEqual(sorted([*recipes, "webgl-in-a-page"]), sorted(design_recipes.RECIPES), "the technique brings WebGL, not the director")
 
@@ -450,6 +454,28 @@ class PackTests(unittest.TestCase):
         self.assertEqual(lead, ["impeccable/reference/craft-floor.md", "emil/choreograph/SKILL.md", "three/threejs-shaders/SKILL.md"], "Taste keeps every ground still")
         self.assertEqual(design_recipes.recommend("x", design), ["living-background"], "the other WebGL recipe says low contrast")
 
+    def test_who_asks_for_sound_gets_its_guide(self):
+        answer = copy.deepcopy(ANSWER)
+        self.write("DESIGN.md", direction.render(answer, 1, exists))
+        site = {"title": "Portada", "what": "La web", "scope": ["index.html"]}
+        self.assertNotIn("sound.md", context.build(self.root, site))
+        self.write("DESIGN.md", direction.render(answer, 1, exists, "al darle a copiar no hay sonido"))
+        self.assertIn("flock/sound.md", context.build(self.root, site))
+
+    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    def test_the_journey_is_filmed(self):
+        """The passage between sections, a jump from the menu, what opens, and the background without a word."""
+        self.write("index.html", """<!doctype html><html lang="es"><meta name="viewport" content="width=device-width"><title>x</title>
+            <style>body{margin:0}section{height:100vh}canvas{position:fixed;inset:0;width:100%;height:100%;z-index:-1;background:#8af}dialog{width:400px;height:300px}</style>
+            <canvas></canvas><header><a href="#a">A</a><a href="#c">C</a></header><main><section id="a"><h1>Uno</h1><button onclick="d.showModal()">Abrir</button></section>
+            <section id="b"><h2>Dos</h2></section><section id="c"><h2>Tres</h2></section></main><dialog id="d">Hola</dialog></html>""")
+        config = self.write("c.json", json.dumps({"url": (self.root / "index.html").as_uri(), "out": str(self.root), "bare": True}))
+        done = subprocess.run(["node", str(PACK / "walk.cjs"), str(config)], capture_output=True, text=True, env=install.node_env(install.node_home() / "node_modules"), timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        made = json.loads((self.root / "walk.json").read_text(encoding="utf-8"))
+        self.assertEqual(made, ["walk_1_scroll.jpg", "walk_2_scroll.jpg", "walk_menu.jpg", "walk_open.jpg", "bare_1.jpg", "bare_2.jpg", "bare_3.jpg"])
+        self.assertTrue(all((self.root / name).stat().st_size > 1000 for name in made))
+
     def test_the_motion_catalogue_is_searched_by_what_is_wanted(self):
         import moves
         entries = [{"id": "title-assembles", "about": "text bold", "what": "Letters assemble from particles", "how": "900ms", "build": "canvas"},
@@ -460,6 +486,8 @@ class PackTests(unittest.TestCase):
             mock.patch.stopall()
             self.assertGreater(len(moves.library()), 600)
             self.assertTrue(moves.search("hover card preview", 5))
+            lent = subprocess.run([sys.executable, moves.lend(self.root), "hover card preview"], cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+            self.assertIn("Measured:", lent.stdout, lent.stderr)
 
     def test_the_library_of_the_design_is_really_there(self):
         design = self.write("DESIGN.md", "Technique: css, gsap\n")
@@ -556,10 +584,21 @@ class PackTests(unittest.TestCase):
         for rule in ("no_motion", "axe:color-contrast"):
             self.assertIn(f"Fix before delivering: {rule}", seen.stdout)
 
+    def test_motion_faults_1(self):
+        self.motion_faults(0)
+
+    def test_motion_faults_2(self):
+        self.motion_faults(1)
+
+    def test_motion_faults_3(self):
+        self.motion_faults(2)
+
     @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
-    def test_motion_faults(self):
-        """One page per fault and clean pages made with different techniques. Each must get exactly its own verdict."""
+    def motion_faults(self, part: int):
+        """One page per fault and clean pages made with different techniques. Each must get exactly its own verdict.
+        In three parts, which can run at the same time."""
         cases = json.loads((ROOT / "tests" / "motion" / "cases.json").read_text(encoding="utf-8"))
+        cases = dict(list(cases.items())[part::3])
         server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(ROOT / "tests" / "motion")))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -574,7 +613,7 @@ class PackTests(unittest.TestCase):
                                   env=install.node_env(install.node_home() / "node_modules"), timeout=120)
             self.assertEqual(done.returncode, 0, done.stderr)
             return name, json.loads((out / "motion.json").read_text(encoding="utf-8"))
-        with ThreadPoolExecutor(4) as pool:
+        with ThreadPoolExecutor(2) as pool:
             for name, seen in pool.map(film, cases):
                 unsure = {*([] if seen["gpu"] else ["motion.jank"]), *([] if seen["plain"] is not None else ["motion.slow_without_gpu"])}  # A busy computer.
                 expected = set(cases[name]["expect"]) - unsure

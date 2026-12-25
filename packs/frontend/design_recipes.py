@@ -24,6 +24,7 @@ RECIPES: dict[str, set[str]] = {
         "showcase", "demo", "story", "storytelling", "hackathon", "launch", "impressive", "interactive", "wow", "hero",
     },
     "living-background": {"cursor", "raton"},
+    "sound": {"sonido", "sound", "audio"},
     "webgl-in-a-page": {
         "3d", "three", "threejs", "webgl", "shader", "shaders", "canvas", "sculpture",
     },

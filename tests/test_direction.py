@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import time
 
 from flock.common import git, paths
 from tests.helpers import TeamTest, plan, reply, task
@@ -38,6 +40,8 @@ elif step == "prepare" and not pathlib.Path(workspace, "CHOICE.md").exists():
 class Direction(TeamTest):
     settings = {"packs": {"taste": True}}
     ASK = "You propose names"
+    GATES: list = []
+    JUDGED: dict = {}
 
 
     def agents(self, *rules):
@@ -51,9 +55,9 @@ class Direction(TeamTest):
         (folder / "names.json").write_text(json.dumps({"type": "object", "required": ["names"]}), encoding="utf-8")
         (folder / "pack.json").write_text(json.dumps({
             "schema_version": 1, "id": "taste", "version": "1", "title": "Taste", "description": "x", "applies_to": ["**/*.html"],
-            "default_variant": "all", "variants": {"all": {"title": "All", "gates": []}}, "gates": [],
+            "default_variant": "all", "variants": {"all": {"title": "All", "gates": []}}, "gates": self.GATES,
             "protected_files": ["CHOICE.md"], "hooks": {"prepare": argv("prepare")},
-            "direction": {"work": "frontend", "prompt": "ask.md", "schema": "names.json", **{s: argv(s) for s in ("brief", "check", "apply", "prototype", "prototype_check")}}}),
+            "direction": {"work": "frontend", "prompt": "ask.md", "schema": "names.json", **self.JUDGED, **{s: argv(s) for s in ("brief", "check", "apply", "prototype", "prototype_check")}}}),
             encoding="utf-8")
         super().agents(*rules)
 
@@ -197,3 +201,46 @@ class Direction(TeamTest):
         self.question("merge")
         self.assertEqual(self.on_branch("CHOICE.md"), "mine")
         self.assertEqual(self.store.one("SELECT COUNT(*) n FROM turns WHERE kind='direction'")["n"], 0)
+
+    def test_what_they_say_meanwhile_is_heard_at_once(self):
+        """They said "another function" while the agent was still busy with the previous request."""
+        self.agents({"match": self.ASK, "reply": {"names": ["sol", "mar", "luz"]}},
+                    {"match": "SMALL luz.*más brillo.*sin rayos", "write": {"index.html": " both"}, "reply": reply(summary="Las dos cosas")},
+                    {"match": "SMALL luz.*más brillo", "sleep": 60, "reply": reply()},
+                    {"match": "SMALL", "write": {"index.html": " v1"}, "reply": reply()}, *self.BUILD)
+        self.work("L1")
+        first = self.question("direction")
+        self.session.answer("3, más brillo", first["id"])
+        self.wait(lambda: self.store.one("SELECT 1 x FROM events WHERE text LIKE 'Mejorando%'"))
+        time.sleep(1.5)
+        self.session.answer("y sin rayos")
+        second = self.wait(lambda: next((q for q in self.session_questions() if q["kind"] == "direction" and q["id"] != first["id"]), None), timeout=30)
+        self.assertIn("Las dos cosas", second["text"])
+        self.assertEqual(self.store.one("SELECT COUNT(*) n FROM events WHERE text LIKE 'Mejorando%'")["n"], 2, "once per answer")
+        with self.assertRaises(ValueError):
+            self.session.answer("ya no hay nadie escuchando", "m-nada")
+
+
+    def test_a_stranger_speaks_and_the_author_corrects_before_the_person_sees_it(self):
+        self.GATES = [{"id": "taste:stranger", "stage": "llm", "rubric": "who.md", "images_from": "taste:shot", "images": "bare*", "witness": True},
+                      {"id": "taste:fresh", "stage": "llm", "rubric": "judge.md", "images_from": "taste:shot", "images": "page*", "blind": True}]
+        self.JUDGED = {"prototype_pictures": "shots", "prototype_reviews": ["taste:stranger", "taste:fresh"]}
+        fine = {"verdict": "PASS", "summary": "bien", "issues": []}
+        shot = {"shots/bare_1.png": "x", "shots/page_1.png": "x"}
+        self.agents({"match": "WHO ARE YOU", "reply": {**fine, "summary": "1: a map (90%)"}},
+                    {"match": "JUDGE.*una web.*told nothing.*1: a map", "times": 1, "reply": {"verdict": "REVISE", "summary": "no", "issues": [
+                        {"severity": "P0", "file": None, "line": None, "rule": "subject", "message": "they saw a map", "fix_hint": "draw neurons"}]}},
+                    {"match": "JUDGE", "reply": fine},
+                    {"match": self.ASK + ".*una web", "reply": {"names": ["sol", "mar", "luz"]}},
+                    {"match": "SMALL.*they saw a map.*draw neurons", "write": {"index.html": " neurons", **shot}, "reply": reply()},
+                    {"match": "SMALL", "write": {"index.html": " hills", **shot}, "reply": reply()}, *self.BUILD)
+        for name, text in (("who.md", "WHO ARE YOU"), ("judge.md", "JUDGE")):
+            (paths.user_home() / "packs" / "taste" / name).write_text(text, encoding="utf-8")
+        self.session.config["critic"]["mode"] = "final"
+        self.work("L1")
+        question = self.question("direction")
+        self.assertEqual(self.store.one("SELECT COUNT(*) n FROM events WHERE text LIKE '%taste:fresh: FAIL%'")["n"], 1)
+        self.assertEqual(self.store.one("SELECT COUNT(*) n FROM turns WHERE kind='prototype'")["n"], 3, "one of the two went back to its author")
+        self.assertNotIn("aún le ve", question["text"], "what was corrected is not told as pending")
+        made = [json.loads(self.store.meta(f"direction:{self.store.last_run()['id']}"))["prototypes"][n] for n in ("1", "3")]
+        self.assertEqual(sorted(Path(m, "index.html").read_text() for m in made), [" hills", " neurons"])

@@ -10,6 +10,7 @@ from flock.common.io import read_json
 
 import catalog
 import design_recipes
+import moves
 import references
 import skills
 import taste
@@ -93,13 +94,15 @@ def build(workspace: Path, task: dict) -> str:
     look = (f'Look at your page: "{sys.executable}" "{PACK / "look.py"}" --workspace . '
             'and then open the picture it names. For a page that needs a server add --serve "<command with {port}>".')
     if taste.ready() and re.search(r"(?m)^Ambition: (showcase|product)$", design):
-        look += (f'\nMotion catalogue, 800 moves measured on admired sites: "{sys.executable}" "{PACK / "moves.py"}" "what you want, in English". '
+        look += (f'\nMotion catalogue, 800 moves measured on admired sites: "{sys.executable}" "{moves.lend(workspace)}" "what you want, in English", one query each time. '
                  "Search it for each entrance, hover and transition that matters, take the principle and give it the look of this page.")
     named = re.search(r"(?m)^References: (.+)$", design)
     lent = references.lend([r.strip() for r in named.group(1).split(",")][:2], workspace) if named else []
     study = ("Open these pictures before you start. They set the level of finish; take the principle, never their logos, texts or layout: "
              + ", ".join(lent)) if lent else ""
     recipes = design_recipes.recommend(about, design)
+    if re.search(r"\b(sonidos?|sounds?|audio)\b", " ".join(said), re.I) and "sound" not in recipes:
+        recipes.append("sound")
     # Skills and recipes are files to open; the design itself is what the prompt carries.
     tail = "\n\n".join(filter(None, (study, command, look))) + skills.block(
         design, recipes, workspace, composed=not chosen and taste.start(workspace, design)) + catalog.block(design, recipes, workspace)

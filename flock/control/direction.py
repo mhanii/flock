@@ -12,10 +12,13 @@ import threading
 import time
 
 from flock.adapters import invoke
-from flock.common import io
+from flock.common import gate, io
 from flock.control import mail
 from flock.control.answers import intent
 from flock.verify import context, review
+
+
+REVIEWS = 2  # Of a prototype, before the person sees it. More would only delay the opinion that counts.
 
 
 class Directing:
@@ -28,6 +31,12 @@ class Directing:
             self.store.meta(key, json.dumps(value, ensure_ascii=False))
         return json.loads(self.store.meta(key) or "{}")
 
+    def _heard(self, run_id: str) -> dict:
+        """Take everything that the person has said so far. They may be writing at this moment."""
+        with self.store.tx():
+            state = self._direction(run_id)
+            return self._direction(run_id, {**state, "heard": len(state["notes"])}) if state.get("status") == "refine" else state
+
     def _needs_direction(self, run: dict, task: dict) -> bool:
         pack = next((p for p in self.packs if p.direction and p.id not in run["prepared"] and self._uses(p, task)), None)
         if pack is None:
@@ -35,7 +44,11 @@ class Directing:
         state, name = self._direction(run["id"]), f"direction:{run['id']}"
         if state.get("status") in ("chosen", "none"):
             return False
-        if state.get("status") != "asking" and name not in self.jobs:
+        if state.get("status") == "refine" and name in self.jobs and state.get("heard", len(state["notes"])) < len(state["notes"]):
+            self.jobs[name].stop.set()  # They have said something else: start again with all their words, on what is already made.
+        elif state.get("status") != "asking" and name not in self.jobs:
+            if state.get("status") == "refine":
+                self._heard(run["id"])
             self._spawn(name, self._direct, run["id"], pack)
         reason = {"asking": "Espera a que elijas una dirección", "refine": "Se mejora el prototipo que elegiste"}.get(
             state.get("status"), "Se prepara la dirección visual")
@@ -78,7 +91,8 @@ class Directing:
         run, stop = self.store.run(run_id), self.jobs[f"direction:{run_id}"].stop
         with self.merge_lock:  # Another task may be creating the shared folder at this moment.
             tree = self._integration(run)
-        state, spec, values = self._direction(run_id), pack.direction, self._pack_files(run, pack)
+        spec, values = pack.direction, self._pack_files(run, pack)
+        state = self._heard(run_id)
         if state.get("status") == "refine":
             self._refine(run_id, pack, tree, values, state, stop)
             return
@@ -135,7 +149,7 @@ class Directing:
         if pieces:
             self.store.event("direction", f"Construyendo {len(pieces)} prototipos para que elijas probándolos", run_id)
         with ThreadPoolExecutor(max(1, len(pieces))) as pool:
-            built = [b for b in pool.map(lambda p: self._build(run_id, pack, values, p, stop), pieces) if b]
+            built = [b for b in pool.map(lambda p: self._build(run_id, pack, values, p, stop, run["goal"]), pieces) if b]
         if stop.is_set():
             return
         text, options = ask["text"], ask["options"]
@@ -152,7 +166,8 @@ class Directing:
     # ---------------------------------------------------------------- prototypes
     @staticmethod
     def _line(options: list[str], built: dict) -> str:
-        return f"- {options[built['choice'] - 1]}: {Path(built['open']).as_uri()}\n  {io.clip(built['summary'], 300)}"
+        extra = "".join(f"\n  {title}: {built[key]}" for key, title in (("measured", "Medido por Flock"), ("left", "El revisor aún le ve")) if built.get(key))
+        return f"- {options[built['choice'] - 1]}: {Path(built['open']).as_uri()}\n  {io.clip(built['summary'], 1200)}{extra}"
 
     @staticmethod
     def _pieces(pack, tree: Path, values: dict) -> list[dict]:
@@ -162,10 +177,13 @@ class Directing:
         done = pack.direct("prototype", tree, values)
         return (io.find_json_object(done.output) or {}).get("pieces", []) if done.code == 0 else []
 
-    def _build(self, run_id: str, pack, values: dict, piece: dict, stop: threading.Event) -> dict | None:
-        """Have a model make one prototype and correct what the pack's check rejects. None if there is nothing to show."""
-        folder, prompt, summary = Path(piece["folder"]), piece["prompt"], ""
-        for attempt in range(3):
+    def _build(self, run_id: str, pack, values: dict, piece: dict, stop: threading.Event, words: str) -> dict | None:
+        """Have a model make one prototype and correct what the pack's check and its reviewers reject. None if there is nothing to show.
+        `words`: everything that the person has said about it."""
+        folder, prompt, summary, measured, left, looks, fails = Path(piece["folder"]), piece["prompt"], "", "", "", 0, 0
+        attempt = -1
+        while fails < 3:
+            attempt += 1
             result, problem = self._ask_model(run_id, None, "prototype", lambda r: invoke.Turn(
                 prompt, folder, model=r.model, effort=r.effort, schema="worker_reply", permission=self.config["permissions"],
                 timeout_s=float(self.config["limits"]["task_timeout_m"]) * 60,
@@ -180,26 +198,54 @@ class Directing:
             checked = pack.direct("prototype_check", folder, {**values, "artifacts": folder}, timeout=600)
             self.store.event("direction", f"Prototipo {piece['choice']}, vuelta {attempt + 1}: "
                                           + ("listo" if checked.code == 0 else io.clip(checked.output, 400)), run_id)
-            if checked.code == 0:
-                break
-            prompt = f"{piece['prompt']}\n\n# This folder already holds your version. It was rejected for this. Fix it, keeping what works:\n{checked.output[-3000:]}"
+            wrong = checked.output[-3000:]
+            if checked.code:
+                fails += 1
+            else:
+                measured, left = checked.output.strip().splitlines()[-1] if checked.output.strip() else "", ""
+                issues = self._judge(run_id, pack, piece, folder, words)
+                if stop.is_set():
+                    return None
+                if not issues:
+                    break
+                left, looks = "; ".join(io.clip(i["message"], 160) for i in issues if i["severity"] == "P0")[:600], looks + 1
+                if looks > REVIEWS:
+                    break
+                wrong = "\n".join(gate.issue_line(i) for i in issues)
+            prompt = f"{piece['prompt']}\n\n# This folder already holds your version. It was rejected for this. Fix it, keeping what works:\n{wrong}"
         file = folder / piece["open"]
-        return {"choice": piece["choice"], "folder": str(folder), "open": str(file), "summary": summary} if file.is_file() else None
+        return {"choice": piece["choice"], "folder": str(folder), "open": str(file), "summary": summary, "measured": measured, "left": left} if file.is_file() else None
+
+    def _judge(self, run_id: str, pack, piece: dict, folder: Path, words: str) -> list[dict]:
+        """What somebody finds who has not made it and has not read its design. A review that fails says nothing."""
+        wanted, where = pack.direction.get("prototype_reviews") or [], folder / (pack.direction.get("prototype_pictures") or ".")
+        if self.config["critic"]["mode"] == "off" or not wanted:
+            return []
+        shown = sorted(str(p) for p in where.glob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"))
+        specs = [g for name in wanted for g in pack.manifest["gates"] if g["id"] == name]
+        run, found = {**self.store.run(run_id), "goal": words}, []
+        for res in self._pack_reviews(run, None, folder, [_Only(pack, specs)], [
+                gate.result(source, "PASS", evidence=shown) for source in {s["images_from"] for s in specs if s.get("images_from")}]):
+            self.store.event("direction", f"Prototipo {piece['choice']}, {res['gate']}: {res['verdict']}. {io.clip(res['summary'], 400)}", run_id)
+            found += res["issues"] if res["verdict"] == "FAIL" else []
+        return found
 
     def _refine(self, run_id: str, pack, tree: Path, values: dict, state: dict, stop: threading.Event) -> None:
         """Improve the prototype that the person chose, with their words whole, and show it to them again."""
-        choice, options = state["choice"], state["options"]
+        choice, options, run = state["choice"], state["options"], self.store.run(run_id)
         name = options[choice - 1].partition(". ")[2] or options[choice - 1]
         self.store.event("direction", f"Mejorando «{name}» con lo que has dicho", run_id)
         piece = next((p for p in self._pieces(pack, tree, {**values, "choice": choice, "note": "\n\n".join(state["notes"])}) if p["choice"] == choice), None)
-        built = self._build(run_id, pack, values, piece, stop) if piece else None
-        if stop.is_set():
-            return
+        said = "\n\n---\n\n".join([f"(At the beginning)\n{run['goal']}", *(f"({'The latest, which rules' if n == len(state['notes']) else 'Later'})\n{note}" for n, note in enumerate(state["notes"], 1))])
+        built = self._build(run_id, pack, values, piece, stop, said) if piece else None
         head = f"«{name}» está mejorada. Pruébala otra vez:\n{self._line(options, built)}" if built else (
             f"No he podido mejorar «{name}», así que sigue como estaba. Puedes construir con ella o repetir qué cambiarías.")
-        self._direction(run_id, {**state, "status": "asking"})
-        mail.ask_human(self.store, run_id=run_id, kind="direction", options=["construir así"], text=(
-            head + "\n\nEscribe qué más cambiarías, las veces que quieras. También puedes elegir otra: " + ", ".join(o for n, o in enumerate(options, 1) if n != choice)))
+        with self.store.tx():
+            if stop.is_set() or len(self._direction(run_id)["notes"]) > len(state["notes"]):
+                return  # Still to be refined: the next pass takes everything they have said.
+            self._direction(run_id, {**state, "status": "asking"})
+            mail.ask_human(self.store, run_id=run_id, kind="direction", options=["construir así"], text=(
+                head + "\n\nEscribe qué más cambiarías, las veces que quieras. También puedes elegir otra: " + ", ".join(o for n, o in enumerate(options, 1) if n != choice)))
 
 
 def _chosen(options: list[str], answer: str) -> tuple[int, str]:
@@ -214,3 +260,22 @@ def _chosen(options: list[str], answer: str) -> tuple[int, str]:
         return int(more[1]), more[2].strip()  # "2, with this change"
     named = [n for n, name in enumerate(names, 1) if len(name) > 3 and name.lower() in text.lower()]
     return (named[0], text) if len(named) == 1 else (0, "")
+
+
+class _Only:
+    """A pack with only some of its gates."""
+
+    def __init__(self, pack, gates: list[dict]):
+        self.path, self.protected, self.gates, self.id = pack.path, [], gates, pack.id
+
+
+def hear(store, run: dict | None, text: str) -> bool:
+    """Add what the person says while their prototype is being improved. False if nobody is on it."""
+    key = f"direction:{run['id']}" if run else ""
+    with store.tx():
+        state = json.loads(store.meta(key) or "{}") if run else {}
+        if state.get("status") != "refine" or not text.strip():
+            return False
+        store.meta(key, json.dumps({**state, "heard": state.get("heard", len(state["notes"])), "notes": [*state["notes"], text.strip()]}, ensure_ascii=False))
+        store.event("answer", f"human → flock: {text}", run["id"])
+    return True

@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import shutil
 import sys
-import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
@@ -22,6 +21,7 @@ import taste
 import visual_check
 
 PACK = Path(__file__).resolve().parent
+PICTURES = ".flock/check"
 CHOSEN = context.CHOSEN
 SCHEMA = Path(__file__).with_name("direction.schema.json")
 RECENT = 6
@@ -316,14 +316,16 @@ def prototypes(answer: dict, out: Path, lookup=_google, choice: int = 0, note: s
 
 
 def prototype_problems(folder: Path) -> list[str]:
-    """What would spoil the choice: it does not open, it breaks, or it does not answer the visitor. Taste is for the person."""
+    """What would spoil the choice: it does not open, it breaks, or it does not answer the visitor. Its pictures stay for the reviewers."""
     if not (folder / "index.html").is_file():
         return ["There is no index.html in this folder"]
-    with tempfile.TemporaryDirectory(prefix="flock-prototype-", ignore_cleanup_errors=True) as scratch:
-        try:
-            result = visual_check.run(folder, {}, Path(scratch), folder / "DESIGN.md")
-        except (visual_check.Skip, visual_check.ServerError, RuntimeError, OSError):
-            return []  # Nobody could look at it here, and that is not its fault.
+    out = folder / PICTURES
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    try:
+        result = visual_check.run(folder, {}, out, folder / "DESIGN.md")
+    except (visual_check.Skip, visual_check.ServerError, RuntimeError, OSError):
+        return []  # Nobody could look at it here, and that is not its fault.
     return [f"{i['rule']}: {i['message']}" + (f" Fix: {i['fix_hint']}" if i.get("fix_hint") else "") for i in result["issues"] if i["severity"] == "P0"][:8]
 
 
@@ -358,7 +360,8 @@ def main() -> int:
         return 0
     if args.step == "prototype_check":
         wrong = prototype_problems(args.workspace)
-        print("\n".join(f"- {w}" for w in wrong))
+        film = io.read_json(args.workspace / PICTURES / "motion.json", {}) or {}
+        print("\n".join(f"- {w}" for w in wrong) or visual_check.measured(film))
         return 1 if wrong else 0
     answer = io.read_json(args.answer)
     if args.step == "prototype":

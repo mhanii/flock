@@ -3,6 +3,8 @@
 ## Essentials
 - It is the subject of the page, not a decoration: one fixed canvas behind everything, the size of the window, never inside a box, a card or a figure with a caption.
 - It answers the visitor. Within 100 ms of moving the pointer something near it has changed, and it goes back slowly. Scrolling carries it from one state to the next and stops where the scroll stops.
+- A stranger recognizes the subject without reading a word. Level lines alone are a map and loose dots are dust, whatever formula they come from. Show the thing itself: for machine learning, layers of neurons with the signal running through them, the words of a sentence joined by their attention, words that gather by meaning, noise that becomes a figure. It is tested: people see each section without its text and say what it is about.
+- All sections are one drawing that transforms, never one thing laid over another. The same points and lines become the next idea, and the previous one is gone.
 - What it draws is true. If it shows a function, the code evaluates that function: lines, points and forces come from the same formula, and the pointer enters the formula as one more term.
 - The author's first version is always too timid. It must be seen at arm's length on a laptop: big shapes that cross the whole screen, a clear main line, points of several sizes.
 - Words win where there are words: lower the drawing under the text column with a mask that moves with the layout, not with a dark box. Elsewhere it is bright.

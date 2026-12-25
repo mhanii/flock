@@ -19,4 +19,6 @@ How to work:
 3. Then the words, the menu and the other sections. Look again, on desktop and phone.
 4. Before you finish: no text hard to read over the drawing at any point of the scroll, nothing offered twice, no error in the console, 60 frames per second.
 
+Another person will judge it before the one who asked: literally against their words, and by showing the background without text to strangers. Do not give figures in `summary`: Flock measures them.
+
 Do not create other files. In `summary` answer in the language of the person, two sentences at most: what it is and what to try first.

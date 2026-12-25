@@ -65,9 +65,14 @@ def visual_prompt(rubric: str, goal: str, design: str, summary: str) -> str:
                                 f"Automatic visual check: {summary[:1200]}")
 
 
-def blind_prompt(rubric: str, goal: str) -> str:
-    """For who must judge the result and not how well it follows the plan: the author's own document is not an argument."""
-    return context.join(rubric, f"The person's words:\n{goal}")
+def blind_prompt(rubric: str, goal: str, witnesses: list[str] = ()) -> str:
+    """For who must judge the result and not how well it follows the plan: the author's own document is not an argument.
+    `witnesses`: what others said who were told nothing."""
+    return context.join(rubric, f"The person's words:\n{goal}" + "".join(f"\n\nWhat somebody said who was told nothing:\n{w}" for w in witnesses))
+
+
+def witness_prompt(rubric: str) -> str:
+    return context.join(rubric, "Look at the pictures.")
 
 
 def to_gate(name: str, data: dict | None, *, duration_s: float, cost_usd: float) -> dict:

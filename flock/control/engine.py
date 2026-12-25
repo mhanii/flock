@@ -892,6 +892,7 @@ class Engine(Directing):
     def _pack_reviews(self, run: dict, task: dict | None, tree: Path, packs: list, results: list[dict]):
         if self.config["critic"]["mode"] == "off":
             return
+        said: list[str] = []
         for pack, spec in [(p, s) for p in packs for s in p.gates if s["stage"] == "llm"]:
             source = next((r for r in results if r["gate"] == spec.get("images_from")), None)
             images = [p for p in (source or {}).get("evidence_paths", []) if Path(p).is_file() and fnmatch(Path(p).name, spec.get("images", "*"))]
@@ -900,7 +901,12 @@ class Engine(Directing):
                 continue
             design = next((tree / f for f in pack.protected if (tree / f).is_file()), None)
             rubric = "\n\n".join((pack.path / f).read_text(encoding="utf-8") for f in (spec["rubric"], *spec.get("attach", [])))
-            prompt = review.blind_prompt(rubric, run["goal"]) if spec.get("blind") else review.visual_prompt(
+            if spec.get("witness"):
+                res = self._review(run, task, spec["id"], review.witness_prompt(rubric), tree, [], images)
+                said.append(res["summary"])
+                yield {**res, "verdict": "PASS", "issues": []} if res["verdict"] == "FAIL" else res
+                continue
+            prompt = review.blind_prompt(rubric, run["goal"], said) if spec.get("blind") else review.visual_prompt(
                 rubric, run["goal"], design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""))
             yield self._review(run, task, spec["id"], prompt, tree, [], images)
 

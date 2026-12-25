@@ -11,7 +11,7 @@ import time
 from flock.budget import routing
 from flock.budget.quota import Quota
 from flock.common import config as cfg, git, io, paths, proc
-from flock.control import engine, mail, plan as plans, projects
+from flock.control import direction, engine, mail, plan as plans, projects
 from flock.control.store import ACTIVE_RUN, Store
 from flock.guards import hooks
 from flock.verify import packs
@@ -210,6 +210,8 @@ class Session:
         questions = mail.open_questions(self.store)
         if message_id is None:
             if not questions:
+                if direction.hear(self.store, self.store.active_run(), text):
+                    return {"sender": "flock", "answer": "lo tendrá en cuenta ahora mismo"}
                 raise ValueError("No hay nada pendiente de respuesta")
             if len(questions) > 1:
                 listed = "\n".join(f"  {q['id']}  {io.clip(q['text'], 80)}" for q in questions)
