@@ -675,6 +675,11 @@ class PackTests(unittest.TestCase):
         self.assertIn("broken_image", found)
         self.assertIn("axe:color-contrast", found)
 
+        # Two pixels are told, but nobody rebuilds a page for them.
+        page.write_text(CLEAN.replace("<main>", '<main><div style="position:absolute;left:0;width:calc(100vw + 2px);height:9px"></div>'), encoding="utf-8")
+        code, result = self.gate("visual_check.py", *args)
+        self.assertEqual({(i["rule"], i["severity"]) for i in result["issues"] if i["rule"] == "horizontal_overflow"}, {("horizontal_overflow", "P1")}, result)
+
         # In a showcase, two empty margins and the same link twice are reasons to send it back.
         links = '<nav><a href="/x">Proyectos</a></nav>'
         skip = '<a href="#m" style="position:absolute;left:0;top:-90px">Saltar</a>'

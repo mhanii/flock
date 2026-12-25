@@ -74,7 +74,8 @@ function auditLayout() {
     // The deepest elements are the cause; their parents only follow.
     const causes = wide.filter(el => !wide.some(other => other !== el && el.contains(other)));
     result.overflow = causes.slice(0, 5).map(el => `${name(el)} (${Math.round(el.getBoundingClientRect().right - width)}px over)`);
-    if (!result.overflow.length) result.overflow = ["an element outside the normal flow"];
+    if (!result.overflow.length) result.overflow = ["an element outside the normal flow, or a shadow, a pseudo-element or a transform"];
+    result.over = Math.round(document.scrollingElement.scrollWidth - width);
   }
   result.missingViewport = !document.querySelector('meta[name="viewport"]');
   for (const img of document.images) {

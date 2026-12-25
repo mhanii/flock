@@ -172,7 +172,7 @@ def prioritize(checks: list[dict], showcase: bool = False) -> list[dict]:
         for error in check["errors"]:
             add(error["severity"], "runtime_error", check, error["message"])
         if check["overflow"]:
-            add("P0", "horizontal_overflow", check, f"The page is wider than the screen because of {', '.join(check['overflow'][:3])}")
+            add("P0" if check.get("over", 99) > 4 else "P1", "horizontal_overflow", check, f"The page is {check.get('over', 'some')}px wider than the screen because of {', '.join(check['overflow'][:3])}")
         if check["brokenImages"]:
             add("P0", "broken_image", check, f"Images that do not load: {', '.join(check['brokenImages'][:4])}")
         if check["missingViewport"]:

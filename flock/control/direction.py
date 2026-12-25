@@ -200,7 +200,7 @@ class Directing:
                                           + ("listo" if checked.code == 0 else io.clip(checked.output, 400)), run_id)
             wrong = checked.output[-3000:]
             if checked.code:
-                fails += 1
+                fails, left = fails + 1, io.clip(wrong, 400)
             else:
                 measured, left = checked.output.strip().splitlines()[-1] if checked.output.strip() else "", ""
                 issues = self._judge(run_id, pack, piece, folder, words)
