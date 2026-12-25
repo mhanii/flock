@@ -11,6 +11,7 @@ import sqlite3
 import threading
 import time
 
+from flock.adapters import registry
 from flock.common import io, paths
 
 FRESH_S = 30 * 60  # An older automatic reading only counts until its window resets.
@@ -90,6 +91,15 @@ class Quota:
     def models(self, account: str) -> list[str]:
         row = self._all("SELECT models FROM probes WHERE account=?", account)
         return [m for m in (row[0]["models"] or "").split("\n") if m] if row else []
+
+    def offers(self, account: str, model: str) -> bool:
+        """False only if the CLI listed this account's models and this one is not there. A name without its effort
+        ('gemini-4-hydrogen' for 'gemini-4-hydrogen-high') counts as listed."""
+        tool = self.config["accounts"].get(account, {}).get("tool")
+        if not model or not tool or not registry.get(tool).get("usage_probe"):  # Without a probe, they are only suggestions.
+            return True
+        known = self.models(account)
+        return not known or any(m == model or m.startswith(model + "-") for m in known)
 
     def probe_age(self, account: str) -> float:
         row = self._all("SELECT at FROM probes WHERE account=?", account)

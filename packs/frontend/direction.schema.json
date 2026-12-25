@@ -1,0 +1,399 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "DirectionV1",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "subject",
+  "brand",
+  "asked",
+  "ambition",
+  "recipes",
+  "options",
+  "recommended"
+ ],
+ "properties": {
+  "subject": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "what",
+    "offer",
+    "audience",
+    "proof",
+    "understand"
+   ],
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "company",
+      "product",
+      "tool",
+      "content"
+     ]
+    },
+    "what": {
+     "type": "string"
+    },
+    "offer": {
+     "type": "string"
+    },
+    "audience": {
+     "type": "string"
+    },
+    "proof": {
+     "type": "string"
+    },
+    "understand": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 2,
+     "maxItems": 5
+    }
+   }
+  },
+  "brand": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "given",
+    "suggestions"
+   ],
+   "properties": {
+    "given": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "suggestions": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "name",
+       "why"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "why": {
+        "type": "string"
+       }
+      }
+     },
+     "minItems": 0,
+     "maxItems": 4
+    }
+   }
+  },
+  "asked": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   },
+   "minItems": 0,
+   "maxItems": 8
+  },
+  "ambition": {
+   "type": "string",
+   "enum": [
+    "utility",
+    "product",
+    "showcase"
+   ]
+  },
+  "recipes": {
+   "type": "array",
+   "items": {
+    "type": "string",
+    "enum": [
+     "agentic-ui",
+     "anti-slop-craft",
+     "characters",
+     "charts-data-viz",
+     "components-registry",
+     "motion-physics",
+     "procedural-3d-shaders",
+     "showcase-story"
+    ]
+   },
+   "minItems": 1,
+   "maxItems": 3
+  },
+  "options": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "name",
+     "idea",
+     "why",
+     "references",
+     "story",
+     "palette",
+     "type",
+     "shape",
+     "dials",
+     "composition",
+     "first_view_desktop",
+     "first_view_mobile",
+     "signature",
+     "motion",
+     "characters",
+     "avoid"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "idea": {
+      "type": "string"
+     },
+     "why": {
+      "type": "string"
+     },
+     "references": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 3
+     },
+     "story": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 7
+     },
+     "palette": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "bg",
+       "surface",
+       "surface_elevated",
+       "border",
+       "text_primary",
+       "text_secondary",
+       "accent",
+       "accent_fg",
+       "success",
+       "warn",
+       "danger",
+       "extra"
+      ],
+      "properties": {
+       "bg": {
+        "type": "string"
+       },
+       "surface": {
+        "type": "string"
+       },
+       "surface_elevated": {
+        "type": "string"
+       },
+       "border": {
+        "type": "string"
+       },
+       "text_primary": {
+        "type": "string"
+       },
+       "text_secondary": {
+        "type": "string"
+       },
+       "accent": {
+        "type": "string"
+       },
+       "accent_fg": {
+        "type": "string"
+       },
+       "success": {
+        "type": "string"
+       },
+       "warn": {
+        "type": "string"
+       },
+       "danger": {
+        "type": "string"
+       },
+       "extra": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "name",
+          "hex",
+          "use"
+         ],
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "hex": {
+           "type": "string"
+          },
+          "use": {
+           "type": "string"
+          }
+         }
+        },
+        "minItems": 0,
+        "maxItems": 8
+       }
+      }
+     },
+     "type": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "display_font",
+       "body_font",
+       "mono_font",
+       "display_px",
+       "display_mobile_px",
+       "display_weight",
+       "display_leading",
+       "display_tracking_em",
+       "heading_px",
+       "body_px"
+      ],
+      "properties": {
+       "display_font": {
+        "type": "string"
+       },
+       "body_font": {
+        "type": "string"
+       },
+       "mono_font": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "display_px": {
+        "type": "integer"
+       },
+       "display_mobile_px": {
+        "type": "integer"
+       },
+       "display_weight": {
+        "type": "integer"
+       },
+       "display_leading": {
+        "type": "number"
+       },
+       "display_tracking_em": {
+        "type": "number"
+       },
+       "heading_px": {
+        "type": "integer"
+       },
+       "body_px": {
+        "type": "integer"
+       }
+      }
+     },
+     "shape": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "control_px",
+       "panel_px",
+       "edges"
+      ],
+      "properties": {
+       "control_px": {
+        "type": "integer"
+       },
+       "panel_px": {
+        "type": "integer"
+       },
+       "edges": {
+        "type": "string"
+       }
+      }
+     },
+     "dials": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "variance",
+       "motion",
+       "density"
+      ],
+      "properties": {
+       "variance": {
+        "type": "integer"
+       },
+       "motion": {
+        "type": "integer"
+       },
+       "density": {
+        "type": "integer"
+       }
+      }
+     },
+     "composition": {
+      "type": "string"
+     },
+     "first_view_desktop": {
+      "type": "string"
+     },
+     "first_view_mobile": {
+      "type": "string"
+     },
+     "signature": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "motion": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 0,
+      "maxItems": 6
+     },
+     "characters": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "avoid": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 0,
+      "maxItems": 4
+     }
+    }
+   },
+   "minItems": 3,
+   "maxItems": 3
+  },
+  "recommended": {
+   "type": "integer",
+   "enum": [
+    1,
+    2,
+    3
+   ]
+  }
+ }
+}

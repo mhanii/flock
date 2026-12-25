@@ -3,7 +3,7 @@ const { chromium } = require("playwright");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { base, routes, out, design } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const { base, routes, out, design, motion = 0, quick = false } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const DEVICES = [["desktop", 1440, 900], ["mobile", 390, 844]];
 
 function expectedFonts() {
@@ -303,7 +303,74 @@ async function checkPage(browser, route, prefix, [device, width, height], fonts,
   return check;
 }
 
+// Six moments with the animations on, so that somebody finally sees them. Returns the frames and whether anything moved.
+async function filmstrip(browser, route) {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 750 }, reducedMotion: "no-preference" });
+  const page = await context.newPage();
+  const frames = [];
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message.slice(0, 300)));
+  const take = async label => frames.push({ label, data: await page.screenshot({ type: "jpeg", quality: 70 }) });
+  try {
+    await page.goto(new URL(route, base).href, { waitUntil: "load", timeout: 30000 });
+    const start = Date.now();
+    const at = async ms => { await page.waitForTimeout(Math.max(0, start + ms - Date.now())); };
+    await take("on load");
+    await at(900);
+    await take("0.9s");
+    const trigger = page.locator('[data-testid="demo-start"]').first();
+    const click = (await trigger.count()) && (await trigger.isVisible());
+    if (click) await trigger.click({ timeout: 2000 }).catch(() => {});
+    const begin = Date.now();
+    for (const ms of [700, 2200, 4500, 8000]) {
+      await page.waitForTimeout(Math.max(0, begin + ms - Date.now()));
+      await take(`${click ? "after start " : ""}+${ms / 1000}s`);
+    }
+    // Two shots of a still page are identical byte by byte.
+    const moved = frames.slice(1).some((f, i) => !f.data.equals(frames[i].data));
+    return { frames, moved, errors };
+  } catch (e) {
+    return { frames, moved: true, errors };
+  } finally {
+    await context.close();
+  }
+}
+
+async function grid(browser, frames, file, columns) {
+  const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
+  const cells = frames.map(f => `<figure><img src="data:image/jpeg;base64,${f.data.toString("base64")}"><figcaption>${f.label}</figcaption></figure>`);
+  await page.setContent(`<!doctype html><style>body{margin:0;padding:8px;background:#777;font:700 15px sans-serif}main{display:grid;gap:8px;grid-template-columns:${columns};align-items:start}
+    figure{margin:0;background:#fff}img{display:block;width:100%;max-height:1500px;object-fit:cover;object-position:top}figcaption{padding:3px 6px}</style><main>${cells.join("")}</main>`);
+  await page.locator("body").screenshot({ path: path.join(out, file), type: "jpeg", quality: 80 });
+  await page.close();
+}
+
+// For the author: the first screen on both devices and the animation, in one picture.
+async function look(browser, route) {
+  const shots = [];
+  for (const [device, width, height] of DEVICES) {
+    const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce", hasTouch: device === "mobile" });
+    const page = await context.newPage();
+    await page.goto(new URL(route, base).href, { waitUntil: "load", timeout: 30000 });
+    await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+    shots.push({ label: device, data: await page.screenshot({ type: "jpeg", quality: 80 }) });
+    if (device === "desktop") {
+      await scrollThrough(page);
+      shots.push({ label: "whole page", data: await page.screenshot({ type: "jpeg", quality: 60, fullPage: true }) });
+    }
+    await context.close();
+  }
+  const [desktop, whole, mobile] = shots;
+  await grid(browser, [desktop, mobile, whole], "look.jpg", "2.6fr 0.75fr 1fr");
+  if (motion >= 4) await grid(browser, (await filmstrip(browser, route)).frames, "look-motion.jpg", "repeat(3, 1fr)");
+}
+
 async function main() {
+  if (quick) {
+    const browser = await chromium.launch();
+    try { await look(browser, routes[0]); } finally { await browser.close(); }
+    return;
+  }
   const fonts = expectedFonts();
   const Axe = axeBuilder();
   const browser = await chromium.launch();
@@ -311,7 +378,15 @@ async function main() {
   try {
     for (const [index, route] of routes.entries()) {
       const slug = route.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "home";
+      const film = index === 0 && motion >= 4 ? await filmstrip(browser, route) : null;
+      if (film && film.frames.length) await grid(browser, film.frames, `${index + 1}_${slug}_motion.jpg`, "repeat(3, 1fr)");
       for (const device of DEVICES) checks.push(await checkPage(browser, route, `${index + 1}_${slug}`, device, fonts, Axe));
+      if (film) {
+        const desktop = checks[checks.length - DEVICES.length];
+        desktop.motion = film.frames.length ? `${index + 1}_${slug}_motion.jpg` : null;
+        desktop.still = !film.moved;
+        for (const message of film.errors) if (!desktop.errors.some(e => e.message === message)) desktop.errors.push({ severity: "P0", message });
+      }
     }
   } finally {
     await browser.close();

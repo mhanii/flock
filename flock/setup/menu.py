@@ -277,16 +277,17 @@ class Menu:
             return
         # The first account of a CLI without a known folder is the one it already uses for you.
         first = name == tool and not (manifest.get("profile_env") and manifest.get("home_glob"))
+        existed = detect.has_profile(name)
         account = {"tool": tool} if first else detect.new_account(tool, name)
         print(f"Se abre el inicio de sesión de {manifest['title']}. Flock no ve tus credenciales.")
-        detect.login(account)
-        if twin := detect.same_login(account, self.data["accounts"]):
-            print(ui.paint(f"Es la misma cuenta que {twin}: comparten cuota, así que no la añado. Repite y entra con otra.", "yellow"))
-            detect.discard(name)
+        if problem := detect.sign_in(account, self.data["accounts"]):
+            print(ui.paint(f"{problem} No la he añadido: repite cuando quieras.", "yellow"))
+            if not existed:  # Never throw away a login that was there before.
+                detect.discard(name)
             return
         self.status.pop(name, None)
         self.include(name, account)
-        if name not in self.data["accounts"]:
+        if name not in self.data["accounts"] and not existed:
             detect.discard(name)
 
     def account(self, name: str) -> None:
@@ -330,7 +331,8 @@ class Menu:
             elif index == 4:
                 account["billing"] = "subscription" if account.get("billing") == "api" else "api"
             elif index == 5:
-                detect.login(account)
+                if problem := detect.sign_in(account, {n: x for n, x in self.data["accounts"].items() if n != name}):
+                    print(ui.paint(f"{problem} Vuelve a iniciar sesión en {name}.", "yellow"))
                 self.probe(only=[name])
             elif ui.confirm(f"¿Quitar {name}?", False):
                 self.forget(name)

@@ -59,6 +59,11 @@ def new_account(tool: str, name: str) -> dict:
     return {"tool": tool, "env": _profile(manifest["profile_env"], folder)}
 
 
+def has_profile(name: str) -> bool:
+    """There is already a folder with this name, maybe with a login that works."""
+    return (paths.user_home() / "accounts" / name).is_dir()
+
+
 def discard(name: str) -> None:
     """Forget the login of an account that was not added in the end."""
     folder = (paths.user_home() / "accounts" / name).resolve()
@@ -70,13 +75,22 @@ def _environment(account: dict) -> dict:
     return proc.clean_env(account.get("env"), drop_store_aliases=registry.get(account["tool"]).get("drop_store_aliases", False))
 
 
+def _status(account: dict) -> proc.Done | None:
+    """What the CLI says about its session. The text may have an address: never print or store it."""
+    status, command = registry.get(account["tool"]).get("login_status_args"), registry.find_command(account["tool"], account.get("command"))
+    return proc.run([command, *status], cwd=Path.home(), timeout=30, env=_environment(account)) if status and command else None
+
+
+def signed_in(account: dict) -> bool:
+    """True also when the CLI has no way to tell, or did not manage to answer."""
+    done = _status(account)
+    return done is None or done.code in (0, 124, 127)
+
+
 def who(account: dict) -> str:
     """The address that is signed in, if the CLI tells. Only for comparing: never print or store it."""
-    status, command = registry.get(account["tool"]).get("login_status_args"), registry.find_command(account["tool"], account.get("command"))
-    if not status or not command:
-        return ""
-    text = proc.run([command, *status], cwd=Path.home(), timeout=30, env=_environment(account)).output
-    match = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", text)
+    done = _status(account)
+    match = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", done.output) if done else None
     return match[0].casefold() if match else ""
 
 
@@ -93,6 +107,17 @@ def login(account: dict) -> int:
     if not command:
         raise ValueError(f"{manifest['title']} no está instalado")
     return subprocess.run([command, *manifest.get("login_args", [])], env=_environment(account)).returncode
+
+
+def sign_in(account: dict, others: dict[str, dict]) -> str:
+    """Open the CLI's sign-in and check how it went. Returns why the account cannot be used like this, or ''."""
+    if code := login(account):
+        return f"No se completó el inicio de sesión (la CLI terminó con el código {code}): se canceló o caducó la espera."
+    if not signed_in(account):
+        return "El inicio de sesión terminó, pero la CLI dice que no hay ninguna sesión abierta."
+    if twin := same_login(account, others):
+        return f"Es la misma cuenta que {twin}: comparten cuota, así que no suma nada."
+    return ""
 
 
 def best_model(tool: str, models: list[str]) -> str:

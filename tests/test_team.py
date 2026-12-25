@@ -1,6 +1,7 @@
 """The team end to end, with fake agents: order, checks, mail, people, quota, crashes and conflicts."""
 from __future__ import annotations
 
+import json
 import time
 import unittest
 
@@ -153,6 +154,26 @@ class Checks(TeamTest):
         self.assertIn("y = 1", self.on_branch("a.py"))
         self.assertEqual(len(self.store.tasks(self.store.last_run()["id"])), 2)
 
+    def review(self, *rules: dict) -> list[str]:
+        """Run a job whose first review comes back empty. Returns the conversation of each review turn."""
+        self.session.config["critic"]["mode"] = "final"
+        self.agents({"match": "You review a change", "reply": ""}, *rules, {"match": "Task: a", "write": {"a.py": self.BODY}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("merge")
+        logs = (self.repo / ".flock" / "runs" / self.store.last_run()["id"] / "final").glob("*_critic.log")
+        lines = [json.loads(ln) for log in logs for ln in log.read_text(encoding="utf-8").splitlines() if ln.startswith("{")]
+        return [e["thread_id"] for e in lines if e["type"] == "thread.started"]
+
+    def test_an_empty_review_is_asked_again_in_the_same_conversation(self):
+        turns = self.review({"match": "ended without a review", "reply": {"verdict": "PASS", "summary": "Leído y correcto", "issues": []}})
+        self.assertEqual((len(turns), len(set(turns))), (2, 1))
+        self.assertIn("revisión final: PASS · Leído y correcto", self.events("gate")[-1])
+
+    def test_a_review_that_stays_empty_is_not_an_approval(self):
+        self.assertEqual(len(self.review({"match": "ended without a review", "reply": ""})), 2, "it insists only once")
+        self.assertIn("revisión final: ESCALATE", self.events("gate")[-1])
+
     def test_each_finding_goes_to_the_author_of_that_file(self):
         self.session.config["critic"]["mode"] = "final"
         both = {**self.REVISE, "issues": [*self.REVISE["issues"], {**self.REVISE["issues"][0], "file": "b.py", "message": "no define z"}]}
@@ -295,6 +316,25 @@ class Limits(TeamTest):
         self.question("merge")
         self.assertEqual([t["account"] for t in self.store.all("SELECT * FROM turns ORDER BY id")], ["uno", "dos"])
         self.assertEqual(self.on_branch("a.txt"), "1", "partial work survives the change of account")
+
+    NO_MODEL = 'invalid model selection (--model "mock" --effort ""): model mock is not recognized as a known model or custom model in settings'
+
+    def test_an_account_without_the_model_passes_the_task_on_at_once(self):
+        self.agents({"match": "Task: a", "times": 1, "fail": self.NO_MODEL}, {"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a"), task("b", after=["a"])))
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual([t["account"] for t in self.store.all("SELECT * FROM turns ORDER BY id")], ["uno", "dos", "dos"], "asked only once")
+        self.assertEqual(self.store.find_task(self.store.last_run()["id"], "a")["attempt"], 0, "it does not spend an attempt")
+        self.assertIn("uno no ofrece el modelo mock", self.events("account")[0])
+        self.assertIn("No usa uno: mock no está entre sus modelos", self.events("turn")[1])
+
+    def test_when_no_account_has_the_model_the_person_knows_why(self):
+        self.agents({"match": "Goal:", "reply": plan(task("a"))}, {"match": "Task: a", "fail": self.NO_MODEL})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.assertIn("dos: mock no está entre sus modelos", self.question("stalled")["text"])
+        self.assertEqual(len(self.store.all("SELECT * FROM turns")), 2)
 
     def test_budget_pauses_until_extended(self):
         for account in self.session.config["accounts"].values():

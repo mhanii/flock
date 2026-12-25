@@ -25,6 +25,11 @@ _QUOTA = re.compile(
 _AUTH = re.compile(
     r"not\s+logged\s+in|please\s+(?:log|sign)\s*in|login\s+required|unauthori[sz]ed|\b401\b|authentication[\s_-]*"
     r"(?:failed|error|required)|invalid\s+api\s+key|token\s+(?:has\s+)?expired", re.I)
+_NAME = r"[`'\"]?[\w./:@-]+[`'\"]?"
+_MODEL = re.compile(
+    r"invalid\s+model\s+(?:selection|name|id)\b|not\s+recogni[sz]ed\s+as\s+a\s+known\s+model|unknown\s+model\b|model[\s_]not[\s_]found|"
+    rf"\bmodel:?\s+(?:{_NAME}\s+)?(?:was\s+not\s+found|not\s+found|does\s+not\s+exist|is\s+not\s+supported)|"
+    r"selected\s+model\b.{0,90}may\s+not\s+exist", re.I)
 _RETRY = re.compile(
     r"(?:retry[-_\s]*after\s*[:=]?\s*|try\s+again\s+in\s+|resets?\s+in\s+)((?:\d+(?:\.\d+)?\s*[a-z]*\s*)+)", re.I)
 _PART = re.compile(r"(\d+(?:\.\d+)?)\s*(d|h|m|s)?", re.I)
@@ -65,6 +70,7 @@ class TurnResult:
     error_kind: str = "none"  # none | quota | auth | timeout | interrupted | cli_missing | unknown
     error: str = ""
     retry_after_s: float | None = None
+    wrong_model: bool = False  # An "unknown" error that repeating cannot fix: this account does not offer the model.
 
 
 def _classify(error: str) -> str:
@@ -186,7 +192,8 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         ok=error_kind == "none", text=parsed.text,
         data=parsed.structured or (io.find_json_object(parsed.text) if turn.schema else None),
         session_id=parsed.session_id, usage=parsed.usage, duration_s=time.monotonic() - start, exit_code=code,
-        error_kind=error_kind, error=error, retry_after_s=retry_after(error) if error_kind == "quota" else None)
+        error_kind=error_kind, error=error, retry_after_s=retry_after(error) if error_kind == "quota" else None,
+        wrong_model=error_kind == "unknown" and bool(_MODEL.search(error)))
 
 
 def _plain_schema(name: str) -> dict:

@@ -180,6 +180,18 @@ class Money(unittest.TestCase):
         del self.config["work"]["review"]
         self.assertEqual(self.router.pick("review", avoid_tool="codex").route.account, "b")
 
+    def test_a_model_that_the_account_does_not_offer_is_passed_over(self):
+        self.quota.record_probe("b", "", ["gemini-helium-medium", "gemini-4-hydrogen-high"])
+        choice = self.router.pick("frontend", "advanced")
+        self.assertEqual((str(choice.route), choice.reason), ("a/luna@high", "b: gemini-4-neon-high no está entre sus modelos"))
+        self.assertTrue(self.quota.offers("b", "gemini-4-hydrogen"), "agy also takes the name without its effort")
+        self.assertTrue(self.quota.offers("a", "luna"), "no list, no opinion")
+        self.quota.record_probe("m", "", ["mock"])
+        self.assertTrue(self.quota.offers("m", "otro"), "without a probe the models are only suggestions")
+        last = self.router.pick("tests")
+        self.assertEqual((str(last.route), last.reason), ("b/claude-x", ""), "the list may be old: with nobody else, the CLI decides")
+        self.assertIsNone(self.router.pick("tests", refused={("b", "claude-x")}).route)
+
     def test_each_account_has_its_own_ceiling(self):
         self.config["accounts"]["a"]["use_up_to"] = 50
         self.quota.record_windows("a", [{"pool": "default", "window": "7d", "used_pct": 60, "resets_at": time.time() + 999}])
@@ -252,6 +264,10 @@ class Adapters(unittest.TestCase):
         # Seen with agy 1.6.4: --disable-slash-commands silently turns plan mode off.
         manifest = registry.get("agy")
         self.assertNotIn("--disable-slash-commands", manifest["argv"] + manifest["permission_modes"]["read_only"])
+        # Also seen: a command that would need permission ends the turn with an empty answer. One that a rule denies does not.
+        argv = registry.build_argv(manifest, "agy", permission="read_only", images=[], values={"workspace_json": '"/w"'})
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        self.assertEqual(settings, {"trustedWorkspaces": ["/w"], "permissions": {"deny": ["command(*)", "write_file(*)"]}})
 
     def test_old_versions_say_how_to_update(self):
         with mock.patch.object(probes.registry, "find_command", lambda *a: "opencode"), \
@@ -277,6 +293,12 @@ class Adapters(unittest.TestCase):
         self.assertEqual(invoke.retry_after("try again in 3h 5m"), 11100)
         self.assertEqual(invoke._classify("Not logged in. Run login"), "auth")
         self.assertEqual(invoke._classify("panic"), "unknown")
+        for text in ('invalid model selection (--model "x" --effort ""): model x is not recognized as a known model or custom model in settings',
+                     "The 'x' model is not supported when using Codex with a ChatGPT account.", "The model `x` does not exist or you do not have access to it.",
+                     "There's an issue with the selected model (x). It may not exist or you may not have access to it.", "Model not found: a/x"):
+            self.assertTrue(invoke._MODEL.search(text), text)
+        for text in ("The model is overloaded, try again", "the model called read_file: path not found", "panic"):
+            self.assertFalse(invoke._MODEL.search(text), text)
 
 
 class Contracts(unittest.TestCase):

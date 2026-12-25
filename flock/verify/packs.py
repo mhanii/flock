@@ -57,6 +57,14 @@ class Pack:
         done = self.run(argv, cwd, values) if argv else None
         return done.output.strip() if done and done.code == 0 else ""
 
+    @property
+    def direction(self) -> dict | None:
+        """An optional choice that a model prepares and a person makes before the pack's first task."""
+        return self.manifest.get("direction")
+
+    def direct(self, step: str, cwd: Path, values: dict, timeout: float = 240) -> proc.Done:
+        return self.run(self.direction[step], cwd, values, timeout)
+
     def run_gate(self, spec: dict, cwd: Path, values: dict) -> dict:
         done = self.run(spec["command"], cwd, values, timeout=spec.get("timeout_s", 120))
         lines = [ln for ln in done.output.splitlines() if ln.startswith("{")]

@@ -26,6 +26,15 @@ cuenta".
 interno de `agy` que Google no documenta y que una actualización podría cambiar. Prueba `flk accounts login agy-2`; si sigue igual,
 desactívala con `flk accounts disable agy-2` y avísanos.
 
+**"No se completó el inicio de sesión".** Cerraste el navegador o pasó el tiempo de espera. La cuenta no se añade a medias: repite la
+orden y termina de entrar.
+
+**"Es la misma cuenta que...".** Has entrado con una cuenta que Flock ya usa con otro nombre, y las dos gastarían la misma cuota.
+Repite `flk accounts login` y elige otra en el navegador.
+
+**"No ofrece el modelo".** Cada cuenta tiene los modelos de su plan. Flock pasa a la siguiente de tu lista. Mira los de cada una con
+`flk models` y corrige tu orden con `flk prefer`, que avisa si pides uno que no está.
+
 **Una cuenta no se usa nunca.** Mira `flk quota` y `flk prefer`. Suele ser que ha llegado a su tope o que está al final de tu
 orden. Si no aparece en ninguna lista, añádela en `flk config preferencias`.
 

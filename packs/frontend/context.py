@@ -9,8 +9,10 @@ import sys
 from flock.common.io import read_json
 
 import design_recipes
+import references
 
-LIMIT = 6000
+LIMIT = 6500
+SHOWCASE = 9400   # A page that must impress carries its story, its characters and their recipes.
 PACK = Path(__file__).resolve().parent
 UI_SCOPE = re.compile(r"\.(html?|css|scss|sass|less|tsx|jsx|vue|svelte|astro)\b|(^|/)(components|pages|views|styles|public|ui|frontend)(/|$)", re.I)
 UI_WORDS = re.compile(
@@ -34,14 +36,33 @@ def _section(design: str, number: int) -> str:
 
 def design_extract(design: str) -> str:
     """Typography, palette, space and first viewport. Another kind of DESIGN.md is quoted from its start."""
-    parts = [_section(design, n) for n in range(1, 5)]
-    if not all(parts):
+    parts = [_section(design, n) for n in range(0, 6)]
+    if not all(parts[1:5]):
         return design[:3200].strip()
     dials = re.search(r"(?m)^Dials: .*$", design)
-    text = "\n".join(([dials.group(0)] if dials else []) + parts)
+    ambition = re.search(r"(?m)^Ambition: .*$", design)
+    text = "\n".join([m.group(0) for m in (ambition, dials) if m] + [p for p in parts if p])
     # The font URL is long and the foundation command already uses it.
     text = re.sub(r"(?m)^- (Source|Banned defaults): .*\n", "", text)
     return text.replace("```css\n", "").replace("```\n", "").replace("```", "")
+
+
+def _shorter(line: str, limit: int) -> str:
+    """Cut a long line where a sentence or a clause ends, never in the middle of a thought."""
+    if len(line) <= limit:
+        return line
+    cut = max(line.rfind(mark, limit // 2, limit) for mark in (". ", "; ", ", "))
+    return line[:cut if cut > 0 else limit].rstrip(" ,;.") + " …"
+
+
+def fit(text: str, room: int) -> str:
+    """The whole design if there is room. If not, every long line gives up a little, so that no section is lost."""
+    text = re.sub(r"(?m)^- The person asked for: .*\n?", "", text) if len(text) > room else text  # The task says it too.
+    for limit in range(900, 119, -40):
+        if len(text) <= room:
+            return text
+        text = "\n".join(_shorter(line, limit) for line in text.split("\n"))
+    return text[:room].rstrip()
 
 
 def build(workspace: Path, task: dict) -> str:
@@ -50,13 +71,23 @@ def build(workspace: Path, task: dict) -> str:
         return ""
     design = design_file.read_text(encoding="utf-8", errors="replace")
     about = " ".join([str(task.get("title", "")), str(task.get("what", "")), *map(str, task.get("acceptance") or [])])
-    head = "# Design for this task (from DESIGN.md, read-only)\n\n" + design_extract(design)
+    limit = SHOWCASE if re.search(r"(?m)^Ambition: showcase$", design) else LIMIT
+    title = "# Design for this task (from DESIGN.md, read-only; open it for the lines that end in …)\n\n"
     command = (f'Tokens and reset as CSS, run once if the project has none: "{sys.executable}" '
                f'"{PACK / "foundation" / "foundation.py"}" --design DESIGN.md --out <css file>')
-    text = head[: LIMIT - len(command) - 2].rstrip() + "\n\n" + command
-    for recipe in design_recipes.recommend(about, design):
-        block = f"\n\n## Recipe: {recipe}\n{design_recipes.essentials(recipe)}"
-        if len(text) + len(block) < LIMIT:
+    look = (f'Look at your page: "{sys.executable}" "{PACK / "look.py"}" --workspace . '
+            'and then open the picture it names. For a page that needs a server add --serve "<command with {port}>".')
+    named = re.search(r"(?m)^References: (.+)$", design)
+    lent = references.lend([r.strip() for r in named.group(1).split(",")][:2], workspace) if named else []
+    study = ("Open these pictures before you start. They set the level of finish; take the principle, never their logos, texts or layout: "
+             + ", ".join(lent)) if lent else ""
+    tail = "\n\n".join(filter(None, (study, command, look)))
+    blocks = [f"\n\n## Recipe: {r}\n{design_recipes.essentials(r)}" for r in design_recipes.recommend(about, design)]
+    room = limit - len(title) - len(tail) - 3
+    # Two recipes always enter; the design takes the rest.
+    text = title + fit(design_extract(design), room - sum(map(len, blocks[:2]))) + "\n\n" + tail
+    for block in blocks:
+        if len(text) + len(block) < limit:
             text += block
     return text + "\n"
 

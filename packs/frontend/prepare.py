@@ -19,7 +19,7 @@ def prepare(workspace: Path, goal: str, history_file: Path, preset: str = "") ->
     history = [str(p) for p in saved] if isinstance(saved, list) else []
     chosen, text = design_selector.select(goal, history, preset)
     atomic_write_text(target, text)
-    write_json(history_file, (history + [chosen])[-50:])
+    write_json(history_file, ((saved if isinstance(saved, list) else []) + [chosen])[-50:])
     return chosen
 
 

@@ -29,6 +29,12 @@ RECIPES: dict[str, set[str]] = {
         "agent", "agents", "agentic", "copilot", "chat", "chatbot", "assistant", "trace", "diff", "approval",
         "cockpit", "workflow", "orchestrator", "audit", "citation", "provenance", "review",
     },
+    "characters": {
+        "character", "characters", "avatar", "avatars", "mascot", "animal", "animals", "illustration", "cartoon", "funny",
+    },
+    "showcase-story": {
+        "showcase", "demo", "story", "storytelling", "hackathon", "launch", "impressive", "interactive", "wow", "hero",
+    },
     "procedural-3d-shaders": {
         "3d", "three", "threejs", "webgl", "shader", "shaders", "canvas", "showcase", "sculpture",
     },
@@ -64,6 +70,8 @@ _SPANISH = {
     "formulario": "form", "boton": "button", "animac": "animation", "transicion": "transition",
     "portada": "hero landing", "pagina de inicio": "landing", "aterrizaje": "landing", "precios": "pricing",
     "minimalista": "minimal", "elegante": "elegant luxury", "divertid": "playful", "oscuro": "dark",
+    "personaje": "character", "animal": "animal", "gracios": "funny character", "ilustra": "illustration", "impactante": "impressive",
+    "impresion": "impressive", "interactu": "interactive", "historia": "story", "lanzamiento": "launch",
     "museo": "museum", "galeria": "gallery", "foto": "photography", "cafeteria": "cafe", "panaderia": "bakery", "artesan": "artisan handmade",
 }
 _SPANISH_RE = re.compile(r"\b(" + "|".join(sorted(map(re.escape, _SPANISH), key=len, reverse=True)) + r")\w*")
@@ -88,12 +96,14 @@ def tokens(text: str) -> set[str]:
 
 def recommend(text: str, design_text: str = "", limit: int = 2) -> list[str]:
     """Recipes for a task. Its own words win; the ones named in DESIGN.md are the fallback."""
+    header = re.search(r"(?im)^Recipes:\s*(.+)$", design_text)
+    named = [r for r in (n.strip(" `").lower() for n in header.group(1).split(",")) if r in RECIPES] if header else []
+    if re.search(r"(?m)^Source: director$", design_text) and named:
+        return named[:3]  # Chosen for this project by someone who read the brief.
     words = tokens(text)
     ranked = sorted(((len(words & tags), rid) for rid, tags in RECIPES.items()), key=lambda p: (-p[0], p[1]))
     chosen = [rid for score, rid in ranked if score]
-    header = re.search(r"(?im)^Recipes:\s*(.+)$", design_text)
-    named = [r.strip(" `").lower() for r in header.group(1).split(",")] if header else []
-    for rid in [r for r in named if r in RECIPES] + ["anti-slop-craft", "motion-physics"]:
+    for rid in named + ["anti-slop-craft", "motion-physics"]:
         if rid not in chosen:
             chosen.append(rid)
     return chosen[:limit]

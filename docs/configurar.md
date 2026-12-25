@@ -83,7 +83,7 @@ cambiarlo.
 ### Cómo se usa tu orden
 
 1. Flock empieza por tu primera opción.
-2. Pasa a la siguiente solo si esa cuenta no tiene cuota, está ocupada o no responde. En la actividad verás el motivo:
+2. Pasa a la siguiente solo si esa cuenta no tiene cuota, está ocupada, no responde o no ofrece ese modelo. En la actividad verás el motivo:
    `api empieza en codex-2/gpt-6-luna@medium. No usa codex-1: 7d al 92%, tope 90%`.
 3. Si se acaba tu lista, sigue con la general. Con **"Si no pueden: espera"** se queda esperando a los que has elegido.
 4. Si un trabajo falla una comprobación, el siguiente intento va a tu lista de avanzado. Si no tienes, sube el esfuerzo del
@@ -147,8 +147,25 @@ se encarga "Quién hace qué". Están apagados y se activan en `flk config avanz
 | Completa | Revisa el código, abre las páginas en un navegador, en escritorio y móvil, y un modelo juzga las capturas |
 | Ligera | Solo revisa el código. No necesita Node.js |
 
-La primera tarea visual de un proyecto crea `DESIGN.md`, con su paleta, su tipografía y su ritmo. Es tuyo: edítalo o escribe el
-tuyo antes de empezar, y los agentes lo seguirán. Con `flk pack enable frontend --project` se activa solo en un proyecto.
+Antes de la primera tarea visual, un modelo hace de director de arte: entiende primero qué es, qué ofrece y para quién, mira capturas de
+unas 40 webs reales y propone tres direcciones. En `L0` y `L1` eliges tú, con un número o escribiendo qué cambiarías; en `L2` y `L3` se
+usa la recomendada.
+
+Si no has dicho cómo se llama tu empresa o producto, te sugiere nombres en vez de inventarse uno. Contesta por ejemplo `2, nombre Faro`.
+Usa tu primer modelo de frontend avanzado.
+
+La elegida queda en `DESIGN.md`: idea, letra, paleta, composición, momento estrella, movimiento y personajes. Es tuyo: edítalo, o escribe
+el tuyo antes de empezar y no se propondrá nada.
+
+Para que se parezca a algo concreto:
+
+- pon la dirección de la web en tu petición, por ejemplo `como https://linear.app`;
+- o deja imágenes en `design/references/`.
+
+Tus referencias cuentan más que las demás. Las capturas se hacen y se guardan en tu equipo, en `~/.flock/references`; la primera vez tarda
+alrededor de un minuto. Se usan para aprender el principio, no para copiar logos, textos ni ilustraciones.
+
+La variante ligera también propone direcciones, pero sin ver capturas. Con `flk pack enable frontend --project` se activa solo en un proyecto.
 
 ## El archivo
 

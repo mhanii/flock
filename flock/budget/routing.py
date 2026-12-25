@@ -1,7 +1,8 @@
 """Choose which account and model does a piece of work.
 
 The person sets the order in [work.<kind>], for normal and for advanced work. Flock keeps that order and
-moves on only for a reason: no quota, a paused or busy account, or a failure that calls for more power.
+moves on only for a reason: no quota, a paused or busy account, a model that the account does not offer, or a
+failure that calls for more power.
 When a list runs out, the general one follows, unless the person asked for `only`.
 """
 from __future__ import annotations
@@ -100,13 +101,14 @@ class Router:
         return list(first.values())
 
     def pick(self, kind: str = "general", difficulty: str = "normal", *, escalated: bool = False, override: str | None = None,
-             busy: dict[str, int] | None = None, skip: set[str] | None = None, avoid_tool: str | None = None,
-             session: tuple[str, bool] | None = None) -> Choice:
+             busy: dict[str, int] | None = None, skip: set[str] | None = None, refused: set[tuple[str, str]] | None = None,
+             avoid_tool: str | None = None, session: tuple[str, bool] | None = None) -> Choice:
         """First candidate with quota and a free slot.
 
         session is the account that holds a worker's conversation, and whether it was already the stronger one.
         Staying there is cheaper, except when a first failure sends the work to a model the person chose for it.
         avoid_tool gives reviews to another vendor, unless the person decided who reviews.
+        refused has the (account, model) pairs that the CLI itself has rejected.
         """
         found = self.candidates(kind, difficulty, escalated=escalated, override=override)
         if not found:
@@ -121,7 +123,15 @@ class Router:
                 return c.route.account == session[0] and (not escalated or session[1] or not (c.chosen or c.fallback))
             found.sort(key=lambda c: not stays(c))
         wake, reasons, saturated = [], [], False
-        for c in found:
+        for n, c in enumerate(queue := list(found)):
+            missing = f"{c.route.account}: {c.route.model} no está entre sus modelos"
+            if (c.route.account, c.route.model) in (refused or ()):
+                reasons.append(missing)
+                continue
+            if n < len(found) and not self.quota.offers(c.route.account, c.route.model):
+                reasons.append(missing)
+                queue.append(c)  # Lists can be out of date: the CLI has the last word, but only when nobody else can.
+                continue
             route, limit = c.route, int(self.config["accounts"][c.route.account].get("max_parallel", 2))
             if skip and route.account in skip:
                 reasons.append(f"{route.account}: no responde")
@@ -134,7 +144,7 @@ class Router:
                 saturated = True
                 reasons.append(f"{route.account}: ocupada con {limit} agente{'s' if limit > 1 else ''}")
             else:
-                return Choice(route, reason="; ".join(dict.fromkeys(reasons)))
+                return Choice(route, reason="; ".join(dict.fromkeys(r for r in reasons if r != missing)))
         when = time.time() + 2 if saturated else min(wake, default=0.0)
         return Choice(None, when, "; ".join(dict.fromkeys(reasons)))
 

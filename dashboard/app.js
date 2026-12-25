@@ -18,7 +18,7 @@ const LEVELS = {
 };
 const KINDS = { general: "General", frontend: "Frontend", backend: "Backend", data: "Datos", tests: "Pruebas", docs: "Documentación" };
 const DIFFICULTY = { normal: "Normal", advanced: "Avanzado" };
-const TITLES = { plan: "Aprueba el plan", merge: "Listo para fusionar", budget: "Presupuesto agotado", worker: "Un agente te pregunta",
+const TITLES = { plan: "Aprueba el plan", direction: "Elige la dirección visual", merge: "Listo para fusionar", budget: "Presupuesto agotado", worker: "Un agente te pregunta",
   delivery: "Revisa esta entrega", stalled: "Un agente está atascado", alert: "Alerta de seguridad" };
 const OPEN = ["planning", "awaiting_plan", "running", "review"];
 
@@ -152,7 +152,7 @@ function need(q) {
     h("div", { class: "row" }, options.map((option, n) =>
       h("button", { type: "button", class: n === 0 ? "main" : null, onclick: () => reply(option) }, option[0].toUpperCase() + option.slice(1)))),
     h("form", { onsubmit: (e) => { e.preventDefault(); const text = (drafts.get(id) || "").trim(); if (text) reply(text); } },
-      field(id, "Respuesta", q.kind === "merge" || q.kind === "plan" ? "O escribe qué cambiarías" : "O responde con tus palabras"),
+      field(id, "Respuesta", ["merge", "plan", "direction"].includes(q.kind) ? "O escribe qué cambiarías" : "O responde con tus palabras"),
       h("button", {}, "Enviar")));
 }
 

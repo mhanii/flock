@@ -9,10 +9,12 @@ import shutil
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from flock.common import config, git, paths, ui
+from flock import cli
+from flock.budget.quota import Quota
+from flock.common import config, git, paths, proc, ui
 from flock.guards import hooks
 from flock.setup import detect, menu
 from flock.verify import packs
@@ -64,7 +66,7 @@ class Config(TeamTest):
         def snapshot(accounts, max_age_s=0, only=None):
             return {n: {"account": n, "error": "", "windows": [], "models": self.MODELS.get(n, [])} for n in accounts if not only or n in only}
         with mock.patch.multiple(ui, _key=lambda: next(feed), interactive=lambda: True, _color=lambda: True), \
-                mock.patch.multiple(detect, accounts=lambda: self.FOUND if found is None else found, login=lambda account: 0,
+                mock.patch.multiple(detect, accounts=lambda: self.FOUND if found is None else found, login=lambda account: 0, _status=lambda account: None,
                                     tools=lambda: {"codex": "x", "agy": "x", "claude": None}), \
                 mock.patch.object(menu, "snapshot", snapshot), mock.patch.object(packs, "available", lambda root=None: {}), \
                 mock.patch("builtins.input", lambda prompt="": next(typed)), redirect_stdout(out):
@@ -160,6 +162,56 @@ class Profiles(TeamTest):
         for tool in ("opencode", "copilot"):
             with self.assertRaises(ValueError):
                 detect.new_account(tool, f"{tool}-2")
+
+    def flk_accounts(self, *args, login=0, status=0, mails=None) -> tuple[int, str]:
+        """flk accounts, with a pretend sign-in. mails: {account folder: address that the CLI says}."""
+        def says(account):
+            folder = account.get("env", {}).get("HOME", "").rsplit("/", 1)[-1]
+            return proc.Done(status, f"Signed in as {(mails or {}).get(folder, folder + '@example.com')} (Google OAuth).", False, 0.0)
+        out = stdio.StringIO()
+        with mock.patch.multiple(detect, login=lambda account: login, _status=says, tools=lambda: {}), \
+                mock.patch.object(ui, "interactive", lambda: True), mock.patch.object(ui, "setup", lambda: None), \
+                mock.patch.object(menu, "snapshot", lambda a: {n: {"account": n, "error": "", "windows": [], "models": []} for n in a}), \
+                redirect_stdout(out), redirect_stderr(out):
+            code = cli.main(["accounts", *args])
+        self.assertNotIn("@", out.getvalue() + paths.user_config().read_text(encoding="utf-8"), "addresses are never shown or stored")
+        return code, out.getvalue()
+
+    def test_an_unfinished_login_adds_nothing(self):
+        for result in ({"login": 1}, {"status": 1}):
+            code, text = self.flk_accounts("add", "agy-2", "--tool", "agy", **result)
+            self.assertEqual(code, 1)
+            self.assertIn("No se ha añadido agy-2", text)
+            self.assertNotIn("agy-2", config.load()["accounts"])
+            self.assertFalse(detect.has_profile("agy-2"), "nothing is left behind")
+        self.assertEqual(self.flk_accounts("add", "agy-2", "--tool", "agy")[0], 0)
+        code, text = self.flk_accounts("login", "agy-2", login=1)
+        self.assertEqual(code, 1)
+        self.assertIn("No se completó", text)
+        self.flk_accounts("add", "agy-2", "--tool", "agy", login=1)
+        self.assertTrue(detect.has_profile("agy-2"), "a login that was there before is not thrown away")
+
+    def test_the_same_login_twice_is_said_and_not_added(self):
+        self.assertEqual(self.flk_accounts("add", "agy-2", "--tool", "agy")[0], 0)
+        same = {"agy-2": "una@example.com", "agy-3": "una@example.com"}
+        code, text = self.flk_accounts("add", "agy-3", "--tool", "agy", mails=same)
+        self.assertEqual((code, "agy-3" in config.load()["accounts"]), (1, False))
+        self.assertIn("Es la misma cuenta que agy-2", text)
+        self.assertEqual(self.flk_accounts("add", "agy-3", "--tool", "agy")[0], 0)
+        code, text = self.flk_accounts("login", "agy-3", mails=same)
+        self.assertEqual(code, 1)
+        self.assertIn("Es la misma cuenta que agy-2", text)
+        self.assertEqual(self.flk_accounts("login", "agy-3"), (0, "agy-3: sesión iniciada.\n"))
+
+    def test_prefer_warns_about_a_model_that_the_account_does_not_have(self):
+        self.flk_accounts("add", "agy-2", "--tool", "agy")
+        out, quota = stdio.StringIO(), Quota(config.load())
+        quota.record_probe("agy-2", "", ["gemini-4-hydrogen-high"])
+        quota.close()
+        with mock.patch.object(ui, "setup", lambda: None), redirect_stdout(out):
+            self.assertEqual(cli.main(["prefer", "general", "agy-2/gemini-4-neon-medium", "agy-2/gemini-4-hydrogen-high"]), 0)
+        self.assertIn("agy-2 no tiene gemini-4-neon-medium", out.getvalue())
+        self.assertEqual(out.getvalue().count("Aviso"), 1)
 
     def test_a_signed_in_profile_is_found_again(self):
         folder = paths.user_home() / "accounts" / "agy-2" / ".gemini" / "antigravity-cli"

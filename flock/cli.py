@@ -303,13 +303,14 @@ def cmd_accounts(a) -> int:
         if a.name in found and not a.tool:
             accounts[a.name] = found[a.name]
         elif a.tool:
-            others = {n: x for n, x in accounts.items() if n != a.name}
+            existed = detect.has_profile(a.name)
             accounts[a.name] = detect.new_account(a.tool, a.name) if a.name != a.tool else {"tool": a.tool}
             if ui.interactive():
-                detect.login(accounts[a.name])
-                if twin := detect.same_login(accounts[a.name], others):
-                    detect.discard(a.name)
-                    raise ValueError(f"Es la misma cuenta que {twin}: comparten cuota. Repite y entra con otra")
+                if problem := detect.sign_in(accounts[a.name], {n: x for n, x in accounts.items() if n != a.name}):
+                    if not existed:  # Never throw away a login that was there before.
+                        detect.discard(a.name)
+                    raise ValueError(f"{problem} No se ha añadido {a.name}. Repite: flk accounts add {a.name} --tool {a.tool}, y entra con otra cuenta "
+                                     "o termina antes el inicio de sesión")
         else:
             raise ValueError(f"Indica la herramienta: flk accounts add {a.name} --tool codex")
         if a.api:
@@ -321,7 +322,10 @@ def cmd_accounts(a) -> int:
     elif a.name not in accounts:
         raise ValueError(f"No existe la cuenta '{a.name}'")
     elif a.action == "login":
-        return detect.login(accounts[a.name])
+        if problem := detect.sign_in(accounts[a.name], {n: x for n, x in accounts.items() if n != a.name}):
+            raise ValueError(f"{a.name}: {problem} Repite: flk accounts login {a.name}")
+        print(f"{a.name}: sesión iniciada.")
+        return exit_codes.PASS
     elif a.action == "remove":
         del accounts[a.name]
         for prefs in data.get("work", {}).values():
@@ -366,7 +370,23 @@ def cmd_prefer(a) -> int:
     level = "advanced" if a.advanced else "normal"
     menu.save_work(kind, level, a.route if a.route or a.clear else None, a.only)
     print(menu.work_table(cfg.load(_root())))
+    _warn_missing_models([routing.parse(r, config) for r in a.route])
     return exit_codes.PASS
+
+
+def _warn_missing_models(routes: list) -> None:
+    """Say it now, and not in the middle of a job."""
+    from flock.budget import probes
+    if not routes:
+        return
+    q = _quota()
+    try:
+        probes.refresh(q, max_age_s=3600, only=[r.account for r in routes])
+        for r in routes:
+            if not q.offers(r.account, r.model):
+                print(ui.paint(f"Aviso: {r.account} no tiene {r.model}, así que se saltará. Los que tiene: {', '.join(q.models(r.account))}", "yellow"))
+    finally:
+        q.close()
 
 
 def cmd_change(a) -> int:

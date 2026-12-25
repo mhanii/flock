@@ -5,7 +5,7 @@
 - Animate only `transform`, `opacity` and `clip-path`. Never `width`, `height`, `top`, `left`, `margin` or `padding`.
 - Press feedback is `:active { transform: scale(0.97) }`. Cards do not grow on hover: change the border or the surface instead.
 - Popovers and menus grow from their trigger: set `transform-origin` to the edge they come from.
-- Every animation explains a state change. No idle loops, bounces, pings or breathing glows.
+- Every animation explains a state change or gives life to a character. No loops on interface elements, no pings or breathing glows.
 - Users can interrupt anything: prefer transitions over keyframes on interactive elements.
 - `prefers-reduced-motion: reduce` removes movement and leaves the final state visible.
 

@@ -69,6 +69,9 @@ SOFTWARE.
 Algunas reglas y recetas se inspiran en estos trabajos. Sus licencias están sin comprobar: revísalas antes de publicar.
 
 pbakaus/impeccable, heydamir/unslop, emilkowalski/skills, Leonxlnx/taste-skill, VoltAgent/awesome-design-md,
-transitions.dev, design.mhanii.com, Evil Charts, BoardUI, affectUI, Kobra, img2threejs y HorizonX.
+anthropics/skills (frontend-design), google-gemini/demolab (gemini-frontend-design), transitions.dev, design.mhanii.com, Evil Charts, BoardUI, affectUI, Kobra, img2threejs y HorizonX.
+
+`packs/frontend/references.json` enlaza webs de terceros para estudiarlas. Flock no distribuye capturas ni contenido suyo: cada usuario
+las visita desde su equipo. Los nombres y marcas son de sus dueños.
 
 Las fuentes del panel, Schibsted Grotesk y JetBrains Mono, incluyen su licencia en `dashboard/fonts`.

@@ -8,8 +8,9 @@ Every state lives in SQLite, so the supervisor can die at any point and continue
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
+import json
 from pathlib import Path
 import re
 import threading
@@ -20,7 +21,7 @@ from flock.adapters import invoke, registry
 from flock.budget import pricing, probes
 from flock.budget.quota import Quota
 from flock.budget.routing import Choice, Route, Router
-from flock.common import gate, git, io, paths, proc
+from flock.common import gate, git, io, paths, proc, schema
 from flock.control import mail, plan as plans, worktrees
 from flock.control.store import CLOSED, Store
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
@@ -54,6 +55,7 @@ class Engine:
         self.jobs: dict[str, Job] = {}
         self.busy: Counter[str] = Counter()
         self.broken: dict[str, str] = {}   # Accounts that cannot run: not logged in or not installed.
+        self.refused: set[tuple[str, str]] = set()  # (account, model) that its CLI says it does not have.
         self.pick_lock, self.merge_lock = threading.Lock(), threading.Lock()
         self.env = ""
         self.stopping = threading.Event()
@@ -114,6 +116,9 @@ class Engine:
             text = f"Error interno en {name}: {type(exc).__name__}: {io.clip(str(exc), 300)}"
             if kind == "task" and (task := self.store.task(ident)):
                 self._pause(task, "stalled", text, ["reintentar", "saltar", "parar"])
+            elif kind == "direction":  # It is an extra: the work goes on without it.
+                self.store.event("direction", text, ident)
+                self._direction(ident, {"status": "none"})
             else:
                 run_id = ident
                 self.store.update("runs", run_id, status="failed", finished_at=time.time(), summary=text)
@@ -175,7 +180,8 @@ class Engine:
             run = self.store.run(q["run_id"]) if q["run_id"] else None
             if not run or not q["answer"]:
                 continue
-            handler = {"plan": self._answer_plan, "merge": self._answer_merge, "budget": self._answer_budget}.get(q["kind"])
+            handler = {"plan": self._answer_plan, "merge": self._answer_merge, "budget": self._answer_budget,
+                       "direction": self._answer_direction}.get(q["kind"])
             if handler:
                 handler(run, q["answer"])
             elif q["task_id"] and (task := self.store.task(q["task_id"])):
@@ -192,6 +198,23 @@ class Engine:
         else:
             self.store.meta(f"notes:{run['id']}", answer)
             self.store.update("runs", run["id"], status="planning")
+
+    def _answer_direction(self, run: dict, answer: str) -> None:
+        """A number or a name chooses. Anything else goes back to the director as notes."""
+        state = self._direction(run["id"])
+        if state.get("status") != "asking":
+            return
+        said, options = answer.strip().lower().rstrip("."), [str(o).lower() for o in state["options"]]
+        choice, note = next((n for n, o in enumerate(options, 1) if said in (str(n), o, o.partition(". ")[2])), 0), ""
+        if not choice and (more := re.match(r"\s*(\d)\s*[,.:;)-]?\s+(\S.*)", answer, re.S)) and 1 <= int(more[1]) <= len(options):
+            choice, note = int(more[1]), more[2].strip()  # "2, with this change": chosen, and the pack reads the rest.
+        if not choice and intent(answer) == "yes":
+            choice = state["recommended"]
+        if choice:
+            self._direction(run["id"], {**state, "status": "chosen", "choice": choice, "note": note})
+            return
+        notes = "None of the three. Propose three that are clearly different from these." if intent(answer) in ("no", "skip") else answer
+        self._direction(run["id"], {"status": "todo", "pack": state["pack"], "answer": state["answer"], "notes": notes})
 
     def _answer_merge(self, run: dict, answer: str) -> None:
         if run["status"] != "review" or intent(answer) in ("no", "skip"):
@@ -311,9 +334,13 @@ class Engine:
                 self._spawn(name, self._check, t["id"])
             elif t["status"] == "approved":
                 self._spawn(name, self._integrate, t["id"])
+            elif t["status"] == "pending" and spend and not frozen:
+                self._needs_direction(run, t)  # Ask at the start, while other tasks work, and not halfway.
             elif t["status"] == "ready" and t["wake_at"] <= now and spend:
                 if frozen and not t["worktree"]:
                     continue  # An unacknowledged alert stops new workers, not those already at it.
+                if self._needs_direction(run, t):
+                    continue  # Only the tasks of that pack wait. The rest go on.
                 last = self.store.one("SELECT escalated FROM turns WHERE task_id=? AND kind='worker' ORDER BY id DESC LIMIT 1", t["id"])
                 choice = self._reserve(t["kind"], t["difficulty"], escalated=bool(t["escalated"]), override=t["route"],
                                        session=(t["session_account"], bool(last and last["escalated"])) if t["session_id"] else None)
@@ -330,6 +357,7 @@ class Engine:
                     self._pause(t, "stalled", f"No hay ninguna cuenta que pueda trabajar: {choice.reason}",
                                 ["reintentar", "parar"])
                     self.broken.clear()
+                    self.refused.clear()
 
     def _settle(self, run: dict) -> None:
         """Nothing is moving: finish the run, or break a deadlock between workers waiting for each other."""
@@ -373,7 +401,7 @@ class Engine:
     # ================================================================ accounts
     def _reserve(self, kind: str, difficulty: str = "normal", **options) -> Choice:
         with self.pick_lock:
-            choice = self.router.pick(kind, difficulty, busy=self.busy, skip=set(self.broken), **options)
+            choice = self.router.pick(kind, difficulty, busy=self.busy, skip=set(self.broken), refused=set(self.refused), **options)
             if choice.route:
                 self.busy[choice.route.account] += 1
             return choice
@@ -403,16 +431,23 @@ class Engine:
             self.broken[route.account] = result.error
             self.store.event("account", f"{route.account} no puede trabajar ({io.clip(result.error, 160)}). "
                                         f"Revisa con: flk accounts login {route.account}", run_id, task_id)
+        elif result.wrong_model:
+            self.refused.add((route.account, route.model))
+            self.store.event("account", f"{route.account} no ofrece el modelo {route.model}, así que se salta en este trabajo. "
+                                        f"Los que tiene: flk models {route.account}", run_id, task_id)
         elif result.ok:
             self.quota.reset_breaker(route.account, route.pool)
         return result
 
     def _ask_model(self, run_id: str, task_id: str | None, kind: str, make_turn, *, avoid_tool: str | None = None,
+                   work: tuple[str, str] | None = None, insist: str = "",
                    stop: threading.Event | None = None) -> tuple[invoke.TurnResult | None, str]:
-        """Planner and reviewers: try accounts in order until one answers. Returns (result, problem)."""
+        """Planner, directors and reviewers: try accounts in order until one answers. Returns (result, problem).
+        work borrows the person's preferences for a kind of task and its difficulty.
+        insist is what to say, once and in the same conversation, to a model that ends without a valid answer."""
         problem = ""
         for _ in range(6):
-            choice = self._reserve(kind, avoid_tool=avoid_tool)
+            choice = self._reserve(*(work or (kind,)), avoid_tool=avoid_tool)
             if not choice.route:
                 if choice.wake_at and choice.wake_at - time.time() < 5:  # Only busy: a slot opens soon.
                     if (stop or self.stopping).wait(2):
@@ -420,13 +455,20 @@ class Engine:
                     continue
                 return None, choice.reason or problem
             try:
-                result = self._invoke(run_id, task_id, kind, choice.route, make_turn(choice.route), stop=stop)
+                turn = make_turn(choice.route)
+                result = self._invoke(run_id, task_id, kind, choice.route, turn, stop=stop)
+                if insist and result.ok and result.session_id and registry.get(choice.route.tool)["capabilities"]["resume"] \
+                        and schema.check(result.data or {}, turn.schema):
+                    self.store.event("nudge", f"{choice.route.account} terminó sin una respuesta válida. Se le pide otra vez, "
+                                              "en la misma conversación", run_id, task_id)
+                    again = replace(turn, prompt=insist, session_id=result.session_id, images=[])
+                    result = self._invoke(run_id, task_id, kind, choice.route, again, stop=stop)
             finally:
                 self._release(choice.route)
             if result.ok or result.error_kind == "interrupted":
                 return result, ""
             problem = f"{choice.route.account}: {io.clip(result.error, 200)}"
-            if result.error_kind not in ("quota", "auth", "cli_missing"):
+            if result.error_kind not in ("quota", "auth", "cli_missing") and not result.wrong_model:
                 return None, problem
         return None, problem
 
@@ -499,6 +541,92 @@ class Engine:
         if ask:
             mail.ask_human(self.store, run_id=run["id"], kind="plan", text=text, options=["aprobar", "cancelar"])
 
+    # ================================================================ direction of a pack
+    def _direction(self, run_id: str, value: dict | None = None) -> dict:
+        """State of the choice: {} (nothing yet), todo, asking, chosen, or none when the pack goes on without it."""
+        key = f"direction:{run_id}"
+        if value is not None:
+            self.store.meta(key, json.dumps(value, ensure_ascii=False))
+        return json.loads(self.store.meta(key) or "{}")
+
+    def _needs_direction(self, run: dict, task: dict) -> bool:
+        pack = next((p for p in self.packs if p.direction and p.id not in run["prepared"] and self._uses(p, task)), None)
+        if pack is None:
+            return False
+        state, name = self._direction(run["id"]), f"direction:{run['id']}"
+        if state.get("status") in ("chosen", "none"):
+            return False
+        if state.get("status") != "asking" and name not in self.jobs:
+            self._spawn(name, self._direct, run["id"], pack)
+        reason = "Espera a que elijas una dirección" if state.get("status") == "asking" else "Se prepara la dirección visual"
+        if task["reason"] != reason:
+            self._set(task, reason=reason)
+        return True
+
+    def _pack_files(self, run: dict, pack) -> dict:
+        logs = self._logs(run["id"], "packs")
+        io.atomic_write_text(logs / "goal.txt", run["goal"])
+        return {"goal_file": logs / "goal.txt", "history_file": paths.user_home() / f"pack-{pack.id}-history.json",
+                "artifacts": logs, "answer_file": logs / f"direction-{pack.id}.json"}
+
+    def _direct(self, run_id: str, pack) -> None:
+        """Ask a model for options, check them with the pack, and let the person choose. Any failure falls back to `prepare`."""
+        run, stop = self.store.run(run_id), self.jobs[f"direction:{run_id}"].stop
+        with self.merge_lock:  # Another task may be creating the shared folder at this moment.
+            tree = self._integration(run)
+        state, spec, values = self._direction(run_id), pack.direction, self._pack_files(run, pack)
+
+        def give_up(why: str) -> None:
+            if not stop.is_set():
+                self.store.event("direction", f"Sin propuesta de {pack.manifest['title']}: {io.clip(why, 200)}. Se usa la elección automática", run_id)
+                self._direction(run_id, {"status": "none"})
+
+        self.store.event("direction", "Buscando referencias y preparando la dirección", run_id)
+        done = pack.direct("brief", tree, values)
+        assignment = io.find_json_object(done.output) if done.code == 0 else None
+        if not assignment:
+            if done.code:
+                give_up(done.output[-300:])
+            else:
+                self._direction(run_id, {"status": "none"})  # The project already has what it needs.
+            return
+        dynamic = f"Brief, in the person's words:\n{run['goal']}\n\n{assignment['text']}"
+        if state.get("notes"):
+            before = io.read_json(values["answer_file"], {})
+            dynamic += f"\n\nYour previous proposal:\n{json.dumps(before, ensure_ascii=False)[:9000]}\n\nThe person answered:\n{state['notes']}"
+        prompt = context.join((pack.path / spec["prompt"]).read_text(encoding="utf-8"), dynamic)
+        for attempt in range(2):
+            with review.workspace(tree, []) as folder:
+                copies = []
+                for image in assignment["images"]:
+                    copies.append(str(folder / Path(image).name))
+                    Path(copies[-1]).write_bytes(Path(image).read_bytes())
+                result, problem = self._ask_model(run_id, None, "direction", lambda r: invoke.Turn(
+                    prompt, folder, model=r.model, effort=r.effort, schema=str(pack.path / spec["schema"]), permission="read_only",
+                    images=copies, timeout_s=900, log_path=self._logs(run_id, "packs") / f"{int(time.time())}_direction.log"),
+                    work=(spec["work"], "advanced"), stop=stop)
+            if stop.is_set():
+                return
+            if result is None or not result.ok:
+                give_up(problem or "el modelo no respondió")
+                return
+            io.write_json(values["answer_file"], result.data)
+            done = pack.direct("check", tree, values)
+            if done.code == 0:
+                break
+            prompt += "\n\nYour answer was rejected. Fix this and answer with the whole object again:\n" + done.output[-2000:]
+        else:
+            give_up(done.output)
+            return
+        ask = io.find_json_object(done.output)
+        state = {"pack": pack.id, "answer": str(values["answer_file"]), "options": ask["options"], "recommended": ask["recommended"]}
+        if self.store.run(run_id)["level"] in ("L0", "L1"):
+            self._direction(run_id, {**state, "status": "asking"})
+            mail.ask_human(self.store, run_id=run_id, kind="direction", text=ask["text"], options=ask["options"])
+        else:
+            self._direction(run_id, {**state, "status": "chosen", "choice": ask["recommended"]})
+            self.store.event("direction", f"Dirección elegida: {ask['options'][ask['recommended'] - 1]}", run_id)
+
     # ================================================================ one worker turn
     def _set(self, task: dict, **values) -> bool:
         """Update a task unless a person cancelled it meanwhile."""
@@ -526,10 +654,10 @@ class Engine:
             for pack in self.packs:
                 if pack.id in run["prepared"] or not self._uses(pack, task):
                     continue
-                logs = self._logs(run["id"], "packs")
-                io.atomic_write_text(logs / "goal.txt", run["goal"])
-                history = paths.user_home() / f"pack-{pack.id}-history.json"
-                pack.hook("prepare", tree, {"goal_file": logs / "goal.txt", "history_file": history})
+                values, chosen = self._pack_files(run, pack), self._direction(run["id"])
+                if chosen.get("status") == "chosen" and chosen["pack"] == pack.id:
+                    pack.direct("apply", tree, {**values, "choice": chosen["choice"], "note": chosen.get("note", "")})
+                pack.hook("prepare", tree, values)  # Does nothing if the direction already left its result.
                 if git.commit_all(tree, f"chore: preparar {pack.manifest['title']}"):
                     self.store.meta(f"good:{run['id']}", git.head(tree))
                 run["prepared"].append(pack.id)
@@ -613,6 +741,8 @@ class Engine:
             self._set(task, status="ready", note="" if why == "shutdown" else (
                 "Your previous turn was interrupted by an urgent message. Check `git status` and `git diff` for partial "
                 "edits before you answer or change direction."))
+        elif result.wrong_model:  # Nothing ran, so nothing is lost: the next route on the list takes it, without spending an attempt.
+            self._set(task, status="ready", wake_at=0)
         elif kind in ("quota", "auth", "cli_missing"):
             # Another account cannot open this session: it starts fresh, on top of the partial work.
             self._set(task, status="ready", wake_at=0, session_id=None, session_account=None, note=(
@@ -796,7 +926,7 @@ class Engine:
                 copies.append(str(copy))
             result, problem = self._ask_model(run["id"], task["id"] if task else None, "review", lambda r: invoke.Turn(
                 prompt, folder, model=r.model, effort=r.effort, schema="review", permission="read_only", images=copies,
-                timeout_s=600, log_path=logs / f"{int(time.time())}_{io.slugify(name)}.log"), avoid_tool=author)
+                timeout_s=600, log_path=logs / f"{int(time.time())}_{io.slugify(name)}.log"), avoid_tool=author, insist=review.INSIST)
         if result is None or not result.ok:
             return gate.result(name, "ESCALATE", f"No hubo revisión: {problem}")
         return review.to_gate(name, result.data, duration_s=result.duration_s, cost_usd=0.0)

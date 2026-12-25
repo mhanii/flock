@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "id": "frontend",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "title": "Interfaces con acabado profesional",
-  "description": "Elige una dirección visual propia para el proyecto y comprueba que la interfaz la respeta, sin aspecto de plantilla.",
-  "planner_hint": "Add this pack to every task that creates or changes what users see in a browser: pages, components, styles, charts or copy on screen. If the page needs a server, fill `preview`, in the task that builds that server, with a command argv that uses {port}, a url such as http://127.0.0.1:{port}, and the routes to check; plain static HTML does not need it. Do not describe colors, fonts or style in the task unless the human asked for them: DESIGN.md decides.",
+  "description": "Propone una dirección visual para tu proyecto a partir de webs reales, y comprueba en pantallas y animaciones que la interfaz la cumple.",
+  "planner_hint": "Add this pack to every task that creates or changes what users see in a browser: pages, components, styles, charts or copy on screen. If the page needs a server, fill `preview`, in the task that builds that server, with a command argv that uses {port}, a url such as http://127.0.0.1:{port}, and the routes to check; plain static HTML does not need it. Copy into `what` everything the human asked about look, characters, feel and interaction, in their words; do not add style, layout, tabs, sections, metric strips or component names of your own. First decide what is being made. If the human speaks as a company or a brand, it is a site that presents that company to its public: start `what` with who they are, what they offer, to whom and how it works, and treat teams, use cases and demos as parts that prove it, not as the whole page. Then say what people can do, with which data and states; a design director decides what it looks like in DESIGN.md. If the human gave no brand name, do not invent one: write that the name is in DESIGN.md. One task for one coherent screen: do not split its visuals among agents. Mark as advanced any interface meant to impress.",
   "applies_to": [
     "**/*.html",
     "**/*.css",
@@ -35,6 +35,34 @@
       "install": ["{python}", "{pack}/install.py"],
       "check": ["{python}", "{pack}/install.py", "--check"]
     }
+  },
+  "direction": {
+    "work": "frontend",
+    "prompt": "director.md",
+    "schema": "direction.schema.json",
+    "brief": [
+      "{python}", "{pack}/direction.py", "brief",
+      "--workspace", "{workspace}",
+      "--goal-file", "{goal_file}",
+      "--history-file", "{history_file}",
+      "--out", "{artifacts}",
+      "--variant", "{variant}"
+    ],
+    "check": [
+      "{python}", "{pack}/direction.py", "check",
+      "--workspace", "{workspace}",
+      "--history-file", "{history_file}",
+      "--goal-file", "{goal_file}",
+      "--answer", "{answer_file}"
+    ],
+    "apply": [
+      "{python}", "{pack}/direction.py", "apply",
+      "--workspace", "{workspace}",
+      "--history-file", "{history_file}",
+      "--answer", "{answer_file}",
+      "--choice", "{choice}",
+      "--note", "{note}"
+    ]
   },
   "hooks": {
     "prepare": [

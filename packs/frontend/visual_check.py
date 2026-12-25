@@ -29,6 +29,7 @@ FIXES = {
     "touch_target": "Give it at least 44x44px on mobile, with padding or min-height.",
     "clipped_text": "Let the text wrap or give it more room.",
     "overlap": "Separate the controls.",
+    "no_motion": "Build the motion that DESIGN.md describes, and put data-testid=\"demo-start\" on the control that starts it.",
 }
 
 
@@ -38,6 +39,12 @@ class Skip(Exception):
 
 class ServerError(Exception):
     pass
+
+
+def motion_dial(design: Path | None) -> int:
+    """How much motion DESIGN.md promises, from 0 to 10."""
+    found = re.search(r"(?m)^Dials:.*motion=(\d+)", design.read_text(encoding="utf-8", errors="replace")) if design else None
+    return int(found.group(1)) if found else 0
 
 
 def free_port() -> int:
@@ -106,7 +113,7 @@ def find_modules(workspace: Path) -> Path:
     raise Skip("The browser is not installed. Install it with: flk pack install frontend")
 
 
-def prioritize(checks: list[dict]) -> list[dict]:
+def prioritize(checks: list[dict], motion: int = 0) -> list[dict]:
     """Merge the findings of every page into one list, worst first and without repeats."""
     merged: dict[tuple, dict] = {}
 
@@ -133,6 +140,8 @@ def prioritize(checks: list[dict]) -> list[dict]:
             add(slop["severity"], f"dom_slop:{slop['id']}", check, slop["detail"])
         if check["missingFonts"]:
             add("P1", "missing_font", check, f"Fonts not loaded: {', '.join(check['missingFonts'])}")
+        if check.get("still") and motion >= 6:
+            add("P0" if motion >= 7 else "P1", "no_motion", check, "DESIGN.md promises motion, but nothing moved on screen in 9 seconds")
         for category, key in (("clipped_text", "clipped"), ("overlap", "overlaps"), ("touch_target", "touchTargets")):
             if check[key]:
                 add("P1", category, check, f"{len(check[key])}: {', '.join(check[key][:4])}")
@@ -140,15 +149,16 @@ def prioritize(checks: list[dict]) -> list[dict]:
 
 
 def evidence(checks: list[dict], out: Path) -> list[str]:
-    """Up to six images: first viewports, then full pages, then states."""
+    """Up to six images: first viewports, the animation frame by frame, full pages and states."""
     shots = []
     for order, check in enumerate(checks):
-        shots += [(rank, order, name) for rank, name in enumerate([check["screenshot"], check["fullPage"]]) if name]
-        shots += [(2, order, name) for name in check["states"]]
+        shots += [(rank, order, name) for rank, name in ((0, check["screenshot"]), (1, check.get("motion")), (2, check["fullPage"])) if name]
+        shots += [(3, order, name) for name in check["states"]]
     return [str((out / name).resolve()) for _, _, name in sorted(shots) if (out / name).is_file()][:6]
 
 
-def run(workspace: Path, task: dict, out: Path, design: Path | None) -> dict:
+def browse(workspace: Path, task: dict, out: Path, design: Path | None, **options) -> tuple[proc.Done, list[str]]:
+    """Start the server, run the browser script against it, and stop everything."""
     modules = find_modules(workspace)
     port = free_port()
     argv, url, routes, cwd = plan_server(workspace, task, port)
@@ -161,16 +171,22 @@ def run(workspace: Path, task: dict, out: Path, design: Path | None) -> dict:
             raise ServerError(f"Could not run {argv[0]}: {exc}") from exc
         try:
             base = wait_ready(child, url)
-            write_json(out / "config.json", {"base": base, "routes": routes, "out": str(out), "design": str(design or "")})
+            write_json(out / "config.json", {"base": base, "routes": routes, "out": str(out), "design": str(design or ""),
+                                              "motion": motion_dial(design), **options})
             done = proc.run(["node", str(Path(__file__).with_name("visual_check.cjs")), str(out / "config.json")],
                             cwd=out, timeout=BROWSER_TIMEOUT, env=install.node_env(modules))
         finally:
             child.kill()
             child.close()
+    return done, routes
+
+
+def run(workspace: Path, task: dict, out: Path, design: Path | None) -> dict:
+    done, routes = browse(workspace, task, out, design)
     checks = read_json(out / "checks.json")
     if done.code or not checks:
         raise RuntimeError(f"The browser check failed: {done.output[-800:].strip()}")
-    failures = prioritize(checks)
+    failures = prioritize(checks, motion_dial(design))
     report = out / "visual_report.json"
     write_json(report, {"prioritizedFailures": failures, "checks": checks})
     issues = []

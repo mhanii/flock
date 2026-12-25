@@ -1,6 +1,7 @@
 """The frontend pack honours its contract with the core and catches what it promises to catch."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,9 @@ import re
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "packs" / "frontend"
@@ -19,11 +22,13 @@ for entry in (ROOT, PACK, PACK / "foundation"):
 from flock.common import schema  # noqa: E402
 
 import context  # noqa: E402
+import direction  # noqa: E402
 import design_recipes  # noqa: E402
 import design_selector as selector  # noqa: E402
 import foundation  # noqa: E402
 import install  # noqa: E402
 import palette  # noqa: E402
+import references  # noqa: E402
 import slop_lint  # noqa: E402
 import visual_check  # noqa: E402
 
@@ -65,6 +70,38 @@ FINE = {
 }
 
 
+def option(name: str, font: str, bg: str, accent: str, *, dark: bool = False) -> dict:
+    ink, paper = ("#F4F4F0", "#1B1D22") if dark else ("#17181A", "#FFFFFF")
+    return {
+        "name": name, "idea": "El expediente viaja por la mesa de pata en pata hasta la persona que decide. " * 2, "why": "Se entiende sin leer.",
+        "references": ["family", "sentry"], "story": ["Hero: what the company does", "How data becomes a decision", "The team at work on a case", "Try it"],
+        "palette": {"bg": bg, "surface": paper, "surface_elevated": paper, "border": "#8A8A80", "text_primary": ink, "text_secondary": ink,
+                    "accent": accent, "accent_fg": "#FFFFFF", "success": "#15803D", "warn": "#92600A", "danger": "#B42318",
+                    "extra": [{"name": "Cangrejo", "hex": "#D9482B", "use": "The crab"}, {"name": "Caballo", "hex": "#7A5230", "use": "The horse"}]},
+        "type": {"display_font": font, "body_font": "Figtree", "mono_font": None, "display_px": 104, "display_mobile_px": 44, "display_weight": 800,
+                 "display_leading": 0.95, "display_tracking_em": -0.03, "heading_px": 28, "body_px": 17},
+        "shape": {"control_px": 14, "panel_px": 24, "edges": "2px ink outline, hard bottom edge on buttons"},
+        "dials": {"variance": 8, "motion": 8, "density": 4}, "composition": "One long desk crosses the screen and bleeds off both sides. " * 6,
+        "first_view_desktop": "The desk with four animals at work and the letter in flight. " * 5, "first_view_mobile": "One animal at a time. " * 6,
+        "signature": "The letter lands, each animal stamps it and passes it on. " * 6, "motion": ["Letter: translate along the desk, 600ms ease-out"] * 5,
+        "characters": "Round heads, two dots for eyes, one prop each. " * 9, "avoid": ["robots", "chat bubbles"]}
+
+
+ANSWER = {
+    "subject": {"kind": "company", "what": "Una empresa cuyos agentes usan los datos del cliente para decidir", "offer": "Decisiones preparadas con pruebas",
+                "audience": "Equipos de operaciones", "proof": "Cada propuesta cita los registros que ha leído",
+                "understand": ["Convertimos tus datos en decisiones", "Siempre decides tú"]},
+    "brand": {"given": None, "suggestions": [{"name": n, "why": "Corto y serio"} for n in ("Veredia", "Datum Uno", "Criba")]},
+    "asked": ["Avatares de animales muy graciosos y amigables", "Que el usuario acepte o modifique la sugerencia"], "ambition": "showcase",
+          "recipes": ["characters", "showcase-story"], "recommended": 2, "options": [
+              option("La mesa larga", "Bagel Fat One", "#FFFFFF", "#B4441C"), option("Turno de noche", "Unbounded", "#14161B", "#F2A65A", dark=True),
+              option("Sello de goma", "Rubik Mono One", "#BFE3C6", "#1F3D8A")]}
+
+
+def exists(font: str) -> str:
+    return "" if font == "Nope Sans" else font.replace(" ", "+") + ":wght@400;700"
+
+
 class PackTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -99,7 +136,12 @@ class PackTests(unittest.TestCase):
         for argv in argvs:
             self.assertTrue((PACK / argv[1].replace("{pack}/", "")).is_file(), argv[1])
         self.assertTrue((PACK / gates["frontend:visual_review"]["rubric"]).is_file())
-        self.assertLessEqual(len((PACK / manifest["rules"]).read_text(encoding="utf-8").splitlines()), 70)
+        rules = (PACK / manifest["rules"]).read_text(encoding="utf-8")
+        self.assertLessEqual(len(rules) + context.LIMIT, 9400, "what a UI task reads at most")
+        for step in ("brief", "check", "apply"):
+            self.assertTrue((PACK / manifest["direction"][step][1].replace("{pack}/", "")).is_file())
+        recipes = json.loads((PACK / manifest["direction"]["schema"]).read_text(encoding="utf-8"))["properties"]["recipes"]["items"]["enum"]
+        self.assertEqual(sorted(recipes), sorted(design_recipes.RECIPES))
 
     def test_import_boundary(self):
         for path in PACK.rglob("*.py"):
@@ -189,6 +231,108 @@ class PackTests(unittest.TestCase):
                 self.assertIn(part, text, item["id"])
         backend = self.write("task.json", json.dumps({"title": "Add login endpoint", "what": "JWT", "scope": ["api/auth.py"], "role": "backend"}))
         self.assertEqual(self.pack("context.py", "--workspace", self.root, "--task-file", backend).stdout, "")
+
+    def test_direction_becomes_a_design_that_the_task_can_read(self):
+        self.assertEqual(direction.problems(ANSWER, lookup=exists), [])
+        asked = direction.question(ANSWER)
+        self.assertEqual((asked["recommended"], len(asked["options"])), (2, 3))
+        for part in ("Lo que he entendido: Una empresa cuyos agentes", "No me has dado el nombre", "- Criba:", "«2, nombre Veredia»"):
+            self.assertIn(part, asked["text"])
+        self.assertLess(len(asked["text"]), 4000)
+        for choice in (1, 2, 3):
+            text = direction.render(ANSWER, choice, exists)
+            self.assertEqual(palette.contrast_errors(selector.read_tokens(text)), [])
+            self.assertLess(len(text), 10000, "the reviewer reads it whole")
+            css = foundation.tokens_css(text)
+            for part in ("--cangrejo: #D9482B", "clamp(44px", "family=Figtree", "--radius-panel: 24px"):
+                self.assertIn(part, css)
+            self.assertEqual(slop_lint.scan(Path("t.css"), "t.css", css, set()), [])
+            self.write("DESIGN.md", text)
+            seen = context.build(self.root, {"title": "Portada", "what": "La web", "scope": ["index.html"]})
+            self.assertLessEqual(len(seen), context.SHOWCASE)
+            for part in ("This is: Una empresa cuyos agentes", "must understand (2)", "Brand name: `Veredia` (provisional", "Part 4:", "Signature moment", "Characters:", "--cangrejo", "Recipe: characters", "Recipe: showcase-story", "look.py", "foundation.py"):
+                self.assertIn(part, seen)
+        self.assertEqual(visual_check.motion_dial(self.root / "DESIGN.md"), 8)
+
+    def test_direction_rejects_what_a_director_must_fix(self):
+        def wrong(change, **more):
+            answer = copy.deepcopy(ANSWER)
+            change(answer)
+            return " ".join(direction.problems(answer, lookup=exists, **more))
+        self.assertIn("not on Google Fonts", wrong(lambda a: a["options"][0]["type"].update(body_font="Nope Sans")))
+        self.assertIn("no character", wrong(lambda a: a["options"][0]["type"].update(display_font="Inter")))
+        self.assertIn("signature", wrong(lambda a: a["options"][1].update(signature=None)))
+        self.assertIn("options 1 and 3 share", wrong(lambda a: a["options"].__setitem__(2, copy.deepcopy(a["options"][0]))))
+        self.assertIn("recent project", wrong(lambda a: None, recent=[{"font": "Unbounded"}]))
+        self.assertIn("falta", wrong(lambda a: a.pop("asked")))
+        self.assertIn("never says 'Oficina de Patas'", wrong(lambda a: a["brand"].update(given="Oficina de Patas"), goal="Somos una empresa de agentes"))
+        self.assertEqual(wrong(lambda a: a["brand"].update(given="Criba", suggestions=[]), goal="Somos Criba, una empresa"), "")
+        self.assertIn("suggest at least three", wrong(lambda a: a["brand"].update(suggestions=[])))
+        self.assertIn("title of an option", wrong(lambda a: a["brand"]["suggestions"][0].update(name="Turno de noche")))
+        self.assertIn("at least four parts", wrong(lambda a: a["options"][0].update(story=["Demo"])))
+        faint = copy.deepcopy(ANSWER["options"][0]["palette"]) | {"text_secondary": "#CCCCCC", "accent": "#FFE9A8"}
+        self.assertEqual(palette.contrast_errors(direction.tokens(faint)), [], "contrast is repaired, not argued about")
+
+    def test_the_person_names_the_brand(self):
+        for note, expected in (("nombre Criba", ("Criba", True)), ("Datum Uno", ("Datum Uno", True)), ("llámala «Faro Azul», y más oscuro", ("Faro Azul", True)),
+                               ("más contraste", ("Veredia", False)), ("", ("Veredia", False))):
+            self.assertEqual(direction.brand_name(ANSWER, note), expected, note)
+        text = direction.render(ANSWER, 1, exists, "nombre Criba, y más contraste")
+        self.assertIn("- Brand name: `Criba`\n", text)
+        self.assertIn("The person added when choosing: nombre Criba, y más contraste", text)
+
+    def test_direction_steps_from_the_command_line(self):
+        goal, history, answer = self.write("goal.txt", "Una web de agentes"), self.root / "history.json", self.write("answer.json", json.dumps(ANSWER))
+        home = {"FLOCK_HOME": str(self.root / "home")}
+        base = ("--workspace", self.root, "--history-file", history)
+        with mock.patch.dict(os.environ, home):
+            done = self.pack("direction.py", "brief", *base, "--goal-file", goal, "--out", self.root / "out", "--variant", "light")
+            assignment = json.loads(done.stdout)
+            self.assertEqual(assignment["images"], [], "the light variant needs no browser")
+            self.assertIn("family [playful, characters]", assignment["text"])
+            history.write_text('["swiss-data-first"]', encoding="utf-8")
+            self.assertEqual(direction.apply(self.root, ANSWER, 3, history, exists), "Sello de goma")
+            self.assertEqual(json.loads(history.read_text(encoding="utf-8"))[1]["font"], "Rubik Mono One")
+            self.assertIn("accent #1F3D8A", direction.brief(self.root / "site", "x", history, self.root / "out", pictures=False)["text"])
+            self.assertEqual(self.pack("direction.py", "brief", *base, "--goal-file", goal, "--out", self.root / "out").stdout.strip(), "",
+                             "an existing DESIGN.md is respected")
+        self.assertTrue(answer.is_file())
+
+    def test_references(self):
+        library = references.library()
+        self.assertGreaterEqual(len(library), 40)
+        self.assertEqual(len({s["id"] for s in library}), len(library))
+        self.assertTrue(all(s["url"].startswith("https://") and s["learn"] and s["tags"] for s in library))
+        self.write("design/references/Mi boceto.png", "x")
+        sites, files = references.given(self.root, "Como https://www.ejemplo.com/inicio. Y (https://otra.dev)")
+        self.assertEqual([s["id"] for s in sites], ["yours-ejemplo", "yours-otra"])
+        self.assertEqual([s["url"] for s in sites], ["https://www.ejemplo.com/inicio", "https://otra.dev"])
+        self.assertEqual([m["id"] for m in references.adopt(files)], ["yours-mi-boceto"])
+        with mock.patch.dict(os.environ, {"FLOCK_HOME": str(self.root / "home")}):
+            self.assertEqual(references.lend(["yours-mi-boceto", "nada"], self.root), [".flock/design/yours-mi-boceto.png"])
+
+    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    def test_motion_is_seen(self):
+        moving = CLEAN.replace("</main>", """<button data-testid="demo-start" onclick="document.querySelector('#c').style.transform='translateX(300px)'">Ver</button>
+            <div id="c" style="width:60px;height:60px;background:#B4441C;transition:transform 900ms ease-out"></div></main>""")
+        page = self.write("site/index.html", moving)
+        self.write("site/DESIGN.md", "Dials: variance=8/10 | motion=8/10 | density=4/10\n")
+        args = ("--workspace", page.parent, "--out", self.root / "visual", "--design", page.parent / "DESIGN.md")
+        with ThreadPoolExecutor() as pool:
+            check, look = pool.submit(self.gate, "visual_check.py", *args), pool.submit(self.pack, "look.py", "--workspace", page.parent)
+            code, result = check.result()
+            seen = look.result()
+        self.assertEqual((code, result["verdict"]), (0, "PASS"), result)
+        self.assertEqual([Path(p).name for p in result["evidence_paths"]][2], "1_home_motion.jpg")
+        self.assertEqual(seen.stdout.strip(), "Open: .flock/design/look.jpg, .flock/design/look-motion.jpg", seen.stderr)
+        page.write_text(CLEAN.replace("<main>", '<main><p style="color:#CCC">Casi invisible</p>'), encoding="utf-8")
+        with ThreadPoolExecutor() as pool:
+            check, look = pool.submit(self.gate, "visual_check.py", *args), pool.submit(self.pack, "look.py", "--workspace", page.parent)
+            code, result = check.result()
+            seen = look.result()
+        self.assertEqual((code, {i["rule"] for i in result["issues"] if i["severity"] == "P0"}), (1, {"no_motion", "axe:color-contrast"}))
+        for rule in ("no_motion", "axe:color-contrast"):
+            self.assertIn(f"Fix before delivering: {rule}", seen.stdout)
 
     def test_recipes_and_foundation(self):
         for recipe in design_recipes.RECIPES:

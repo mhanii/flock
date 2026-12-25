@@ -1,0 +1,288 @@
+"""The design direction of a project: the assignment for the director, the check of its answer, and DESIGN.md."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote_plus
+from urllib.request import Request, urlopen
+
+from flock.common import io, schema
+
+import design_selector as selector
+import palette as colors
+import references
+
+SCHEMA = Path(__file__).with_name("direction.schema.json")
+RECENT = 6
+AMBITION = {"utility": "utilidad", "product": "producto", "showcase": "escaparate"}
+
+
+# ------------------------------------------------------------------ the assignment
+def _history(file: Path) -> list[dict]:
+    saved = io.read_json(file, [])
+    return [e for e in saved if isinstance(e, dict)][-RECENT:] if isinstance(saved, list) else []
+
+
+def brief(workspace: Path, goal: str, history_file: Path, out: Path, *, pictures: bool = True) -> dict | None:
+    """Text and images for the director, or None when the project already has its design."""
+    if (workspace / "DESIGN.md").exists():
+        return None
+    out.mkdir(parents=True, exist_ok=True)
+    sites, files = references.given(workspace, goal)
+    library = references.library()
+    known = references.ensure(sites + library) if pictures else {}
+    mine = references.adopt(files) + [
+        {"id": s["id"], "image": str(references.image(s["id"])), "learn": s["learn"], **known[s["id"]]} for s in sites if s["id"] in known]
+    shelf = [{**s, "image": str(references.image(s["id"])), **known[s["id"]]} for s in library if s["id"] in known]
+    images = (references.sheets(mine, out / "yours") if mine else []) + (references.sheets(shelf, out / "library") if shelf else [])
+    lines = []
+    if mine:
+        lines += ["References given by the person. They count more than the rest:"]
+        lines += [f"- {m['id']}: {m['learn']}" + (f" ({m['facts']})" if m.get("facts") else "") for m in mine] + [""]
+    lines += ["Real sites" + (" in the contact sheets, by id:" if shelf else " (no pictures here: use what you know of them), by id:")]
+    lines += [f"- {s['id']} [{s['tags']}]: {s['learn']}" for s in (shelf or library)]
+    if recent := _history(history_file):
+        lines += ["", "This person's latest projects. Do not repeat their type or color world:"]
+        lines += [f"- {e['name']}: {e['font']}, accent {e['accent']} on {e['bg']}" for e in recent]
+    return {"text": "\n".join(lines), "images": [str(i) for i in images]}
+
+
+# ------------------------------------------------------------------ checking the answer
+def _google(font: str) -> str | None:
+    """The css2 parameter of a font with the weights it really has, '' if it does not exist, None without network."""
+    for axis in (":wght@400;500;600;700;800", ":wght@400;500;600;700", ":wght@400;700", ""):
+        url = f"https://fonts.googleapis.com/css2?family={quote_plus(font)}{axis}"
+        try:
+            with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=8):
+                return quote_plus(font) + axis
+        except HTTPError as exc:
+            if exc.code not in (400, 404):
+                return None
+        except (URLError, OSError):
+            return None
+    return ""
+
+
+def _known_offline(font: str) -> bool:
+    return any(font in (r["Heading Font"].strip(), r["Body Font"].strip()) for r in selector._table("typography"))
+
+
+def _fonts(option: dict) -> list[str]:
+    kind = option["type"]
+    return list(dict.fromkeys(f.strip() for f in (kind["display_font"], kind["body_font"], kind["mono_font"]) if f and f.strip()))
+
+
+def tokens(pal: dict) -> dict[str, str]:
+    """The palette as CSS variables, with every text moved to a readable tone if it was not."""
+    t = {"--" + k.replace("_", "-"): str(v).strip().upper() for k, v in pal.items() if k != "extra"}
+    if any(not colors.HEX.match(v) for v in t.values()):
+        return t
+    levels = [t["--bg"], t["--surface"], t["--surface-elevated"]]
+    for name in ("--text-primary", "--text-secondary", "--success", "--warn", "--danger"):
+        if any(colors.contrast(t[name], level) < 4.5 for level in levels):
+            t[name] = colors.readable(t[name], levels, 4.5)
+    if colors.contrast(t["--accent"], t["--bg"]) < 3:
+        t["--accent"] = colors.readable(t["--accent"], [t["--bg"]], 3.0)
+    if colors.contrast(t["--accent-fg"], t["--accent"]) < 4.5:
+        t["--accent-fg"] = colors.ink_on(t["--accent"])
+    return t
+
+
+def _alike(a: dict, b: dict) -> bool:
+    """Same display type, or the same color world: canvas and accent that nobody would tell apart."""
+    if a["type"]["display_font"].strip().lower() == b["type"]["display_font"].strip().lower():
+        return True
+    x, y = tokens(a["palette"]), tokens(b["palette"])
+    if not all(colors.HEX.match(t[k]) for t in (x, y) for k in ("--bg", "--accent")):
+        return False
+
+    def close(c: str, d: str, limit: int) -> bool:
+        return sum(abs(p - q) for p, q in zip(colors.rgb(c), colors.rgb(d))) < limit
+    return close(x["--bg"], y["--bg"], 40) and close(x["--accent"], y["--accent"], 90)
+
+
+def problems(answer: dict, recent: list[dict] = (), lookup=_google, goal: str | None = None) -> list[str]:
+    """What the director must correct, in its own terms. An empty list means the answer can be used."""
+    out = schema.errors(answer, json.loads(SCHEMA.read_text(encoding="utf-8")))
+    if out:
+        return out[:6]
+    asked = " ".join(answer["asked"]).lower()
+    kind, given, ideas = answer["subject"]["kind"], (answer["brand"]["given"] or "").strip(), answer["brand"]["suggestions"]
+    titles = {o["name"].strip().lower() for o in answer["options"]}
+    if given and goal is not None and given.lower() not in goal.lower():
+        out.append(f"brand.given: the brief never says '{given}'. Use null and suggest names")
+    if not given and kind in ("company", "product") and len(ideas) < 3:
+        out.append("brand.suggestions: the brief gives no name, so suggest at least three")
+    out += [f"brand.suggestions: '{i['name']}' is the title of an option, not a brand" for i in ideas if i["name"].strip().lower() in titles]
+    if kind == "company":
+        out += [f"option {n}: a company site needs at least four parts in `story`" for n, o in enumerate(answer["options"], 1) if len(o["story"]) < 4]
+    found: dict[str, str | None] = {}
+    for n, option in enumerate(answer["options"], 1):
+        pal = tokens(option["palette"])
+        extra = [e["hex"] for e in option["palette"]["extra"] if not colors.HEX.match(e["hex"].strip())]
+        bad = [f"palette: {e}" for e in colors.contrast_errors(pal)] + [f"palette.extra: {h} is not #RRGGBB" for h in extra]
+        for font in _fonts(option):
+            if font not in found:
+                found[font] = lookup(font)
+            if found[font] == "" or found[font] is None and not _known_offline(font):
+                bad.append(f"the font '{font}' is not on Google Fonts under that name")
+        display = option["type"]["display_font"].strip()
+        if display.lower() in selector.GENERIC_FONTS and display.lower() not in asked:
+            bad.append(f"'{display}' has no character as a display font")
+        if any(display.lower() == e["font"].lower() for e in recent) and display.lower() not in asked:
+            bad.append(f"'{display}' was the display font of a recent project of this person")
+        if answer["ambition"] == "showcase" and not option["signature"]:
+            bad.append("a showcase needs a signature moment")
+        out += [f"option {n}: {b}" for b in bad]
+    for a, b in ((0, 1), (0, 2), (1, 2)):
+        if _alike(answer["options"][a], answer["options"][b]):
+            out.append(f"options {a + 1} and {b + 1} share their display font or color world: make them clearly different")
+    return out[:10]
+
+
+def question(answer: dict) -> dict:
+    """The three options for a person, in a few lines each."""
+    subject, brand = answer["subject"], answer["brand"]
+    lines = [f"Lo que he entendido: {io.clip(subject['what'], 220)}", f"Ofrece: {io.clip(subject['offer'], 200)}",
+             f"Para: {io.clip(subject['audience'], 160)}", "", f"Tres direcciones visuales. Nivel: {AMBITION[answer['ambition']]}."]
+    for n, o in enumerate(answer["options"], 1):
+        pal = tokens(o["palette"])
+        lines += ["", f"{n}. {o['name']}" + (" (recomendada)" if n == answer["recommended"] else ""), f"   {io.clip(o['idea'], 320)}",
+                  f"   Por qué: {io.clip(o['why'], 200)}",
+                  f"   Letra {' + '.join(_fonts(o))} · fondo {pal['--bg']} · acento {pal['--accent']} · inspirada en {', '.join(o['references'])}"]
+    if not brand["given"] and brand["suggestions"]:
+        lines += ["", "No me has dado el nombre. Sugerencias:"] + [f"- {i['name']}: {io.clip(i['why'], 120)}" for i in brand["suggestions"]]
+        lines += ["", f"Responde con un número y el nombre, por ejemplo «{answer['recommended']}, nombre {brand['suggestions'][0]['name']}». "
+                      "Puede ser otro. También puedes escribir qué cambiarías."]
+    else:
+        lines += ["", "Responde con un número, o escribe qué cambiarías."]
+    return {"text": "\n".join(lines), "options": [f"{n}. {io.clip(o['name'], 40)}" for n, o in enumerate(answer["options"], 1)],
+            "recommended": answer["recommended"]}
+
+
+# ------------------------------------------------------------------ DESIGN.md
+def _flat(text: str | None, limit: int) -> str:
+    return io.clip(re.sub(r"\s+", " ", (text or "").replace("`", "'")).strip(), limit)
+
+
+def _between(value, low, high):
+    return max(low, min(high, value))
+
+
+def brand_name(answer: dict, note: str = "") -> tuple[str, bool]:
+    """The name to use, and whether the person chose it."""
+    brand = answer["brand"]
+    if brand["given"]:
+        return brand["given"].strip(), True
+    said = re.search(r"(?i)\b(?:nombre|marca|ll[aá]m\w+|name|call it)\b[\s:=]*(?:es\s+|is\s+|ser[aá]\s+)?[«\"'“]?([^«»\"'“”,.;\n]{2,40})", note)
+    if said:
+        return said.group(1).strip(), True
+    for idea in brand["suggestions"]:
+        if re.search(rf"(?i)(?<!\w){re.escape(idea['name'].strip())}(?!\w)", note):
+            return idea["name"].strip(), True
+    return (brand["suggestions"][0]["name"].strip(), False) if brand["suggestions"] else ("", False)
+
+
+def _about(answer: dict, note: str) -> list[str]:
+    subject, (name, chosen) = answer["subject"], brand_name(answer, note)
+    lines = [f"- This is: {_flat(subject['what'], 260)}", f"- It offers: {_flat(subject['offer'], 260)}", f"- For: {_flat(subject['audience'], 200)}",
+             f"- Evidence: {_flat(subject['proof'], 320)}",
+             *[f"- A visitor must understand ({n}): {_flat(u, 200)}" for n, u in enumerate(subject["understand"], 1)]]
+    if name:
+        lines.insert(0, f"- Brand name: `{name}`" + ("" if chosen else " (provisional: the person has not chosen it, so say it in your summary)"))
+    else:
+        lines.insert(0, "- Brand name: none. Do not invent one; use a plain descriptive title")
+    return lines
+
+
+def render(answer: dict, choice: int, lookup=_google, note: str = "") -> str:
+    o = answer["options"][choice - 1]
+    kind, shape, dials, pal = o["type"], o["shape"], {k: _between(v, 1, 10) for k, v in o["dials"].items()}, tokens(o["palette"])
+    fonts = _fonts(o)
+    families = [lookup(f) or f"{quote_plus(f)}" for f in fonts]
+    display, body = kind["display_font"].strip(), kind["body_font"].strip()
+    big, small = _between(kind["display_px"], 22, 200), _between(kind["display_mobile_px"], 22, 72)
+    size = f"clamp({small}px, {big / 14.4:.1f}vw, {big}px)" if big > small else f"{big}px"
+    space = "4, 8, 12, 16, 20, 24, 32" if dials["density"] >= 8 else "4, 8, 16, 24, 32, 48, 72, 112" if dials["density"] <= 3 \
+        else "4, 8, 12, 16, 24, 32, 48, 64"
+    extra = [(f"--{io.slugify(e['name'], 20)}", e["hex"].strip().upper(), _flat(e["use"], 110)) for e in o["palette"]["extra"]]
+    extra = [e for e in dict((e[0], e) for e in extra).values() if e[0] not in pal]
+    pairing = f"`{display}` (display and headings)" + (f" + `{body}` (body and UI)" if body != display else "")
+    if kind["mono_font"]:
+        pairing += f" + `{kind['mono_font'].strip()}` (figures and code)"
+    lines = [
+        f"Preset: {io.slugify(o['name'])}", "Source: director", f"Ambition: {answer['ambition']}",
+        f"Dials: variance={dials['variance']}/10 | motion={dials['motion']}/10 | density={dials['density']}/10",
+        f"Recipes: {', '.join(dict.fromkeys(answer['recipes']))}", f"References: {', '.join(o['references'])}", "",
+        f"# Design Contract: {_flat(o['name'], 60)} (label of this look, not a brand)", "", "## 0. What this is",
+        *_about(answer, note),
+        f"- Visual idea: {_flat(o['idea'], 500)}", *([f"- The person added when choosing: {_flat(note, 400)}"] if note.strip() else []), *[f"- The person asked for: {_flat(a, 260)}" for a in answer["asked"]], "",
+        selector.SECTIONS[0], f"- Font pairing: {pairing}",
+        f"- Source: Google Fonts (https://fonts.googleapis.com/css2?{'&'.join('family=' + f for f in families)}&display=swap)",
+        f"- Display / Page title: `{size} / {_between(kind['display_leading'], 0.8, 1.4):g}`, weight `{_between(kind['display_weight'], 100, 900)}`, "
+        f"tracking `{_between(kind['display_tracking_em'], -0.08, 0.1):g}em`",
+        f"- Section heading: `{_between(kind['heading_px'], 15, 64)}px / 1.2`, weight `{_between(kind['display_weight'], 400, 800)}`, tracking `-0.01em`",
+        f"- Body copy: `{_between(kind['body_px'], 14, 21)}px / 1.55`, weight `400`, measure `<= 66ch`",
+        "- UI label / Meta: `13px / 1.4`, weight `500`",
+        f"- Numeric values: `{_between(kind['body_px'], 14, 21)}px / 1.4`, `font-variant-numeric: tabular-nums`", "",
+        selector.SECTIONS[1], "```css", ":root {", *[f"  {t}: {pal[t]};" for t in selector.TOKENS], *[f"  {n}: {h};" for n, h, _ in extra], "}", "```",
+        "- `--accent` marks the main action, the active state and the focus ring. Status colors only describe real states.",
+        *[f"- `{n}`: {use}" for n, _, use in extra], "- No colors outside these tokens, except tints of them.", "",
+        selector.SECTIONS[2], *[f"- Part {n}: {_flat(s, 260)}" for n, s in enumerate(o["story"], 1)], f"- Composition: {_flat(o['composition'], 900)}", f"- Spacing scale (4px base): `{space}`",
+        f"- Border radius: `{_between(shape['control_px'], 0, 40)}px` controls, `{_between(shape['panel_px'], 0, 64)}px` panels",
+        f"- Edges: {_flat(shape['edges'], 260)}", "",
+        selector.SECTIONS[3], f"- Desktop (`1440x900`): {_flat(o['first_view_desktop'], 800)}",
+        f"- Mobile (`390x844`): {_flat(o['first_view_mobile'], 600)}", "", "## 5. Signature, Motion & Characters"]
+    if o["signature"] and answer["ambition"] != "utility":
+        lines.append(f"- Signature moment: {_flat(o['signature'], 1000)}")
+    lines += [f"- Motion: {_flat(m, 320)}" for m in o["motion"][:6]] or ["- Motion: only feedback on controls, `160ms`"]
+    if o["characters"]:
+        lines.append(f"- Characters: {_flat(o['characters'], 1100)}")
+    lines += [f"- Avoid: {_flat(a, 200)}" for a in o["avoid"]]
+    return "\n".join(lines) + "\n"
+
+
+def apply(workspace: Path, answer: dict, choice: int, history_file: Path, lookup=_google, note: str = "") -> str:
+    chosen = answer["options"][choice - 1]
+    io.atomic_write_text(workspace / "DESIGN.md", render(answer, choice, lookup, note))
+    pal, saved = tokens(chosen["palette"]), io.read_json(history_file, [])
+    entry = {"name": chosen["name"], "font": chosen["type"]["display_font"].strip(), "accent": pal["--accent"], "bg": pal["--bg"]}
+    io.write_json(history_file, ((saved if isinstance(saved, list) else []) + [entry])[-50:])
+    return chosen["name"]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("step", choices=("brief", "check", "apply"))
+    parser.add_argument("--workspace", type=Path, required=True)
+    parser.add_argument("--history-file", type=Path, required=True)
+    parser.add_argument("--goal-file", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--variant", default="full")
+    parser.add_argument("--answer", type=Path)
+    parser.add_argument("--choice", type=int, default=0)
+    parser.add_argument("--note", default="", help="What the person added to the choice, such as a name")
+    args = parser.parse_args()
+    if args.step == "brief":
+        result = brief(args.workspace, args.goal_file.read_text(encoding="utf-8"), args.history_file, args.out, pictures=args.variant != "light")
+        print(json.dumps(result, ensure_ascii=False) if result else "")
+        return 0
+    answer = io.read_json(args.answer)
+    if args.step == "check":
+        goal = args.goal_file.read_text(encoding="utf-8") if args.goal_file else None
+        if wrong := problems(answer, _history(args.history_file), goal=goal):
+            print("\n".join(f"- {w}" for w in wrong))
+            return 1
+        print(json.dumps(question(answer), ensure_ascii=False))
+        return 0
+    print(apply(args.workspace, answer, args.choice or answer["recommended"], args.history_file, note=args.note))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    raise SystemExit(main())

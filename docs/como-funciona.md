@@ -123,6 +123,29 @@ que otra tarea haga el servidor, se revisa al final, con todo junto.
 La **revisión final** trabaja sobre copias en una carpeta temporal y no puede cambiar nada. Mejor si es de otro proveedor: no
 comparte los mismos puntos ciegos. Si falla o responde algo ilegible, no cuenta como aprobado.
 
+### Interfaces: decidir, construir y mirar
+
+Con el pack de interfaces, lo que pides manda sobre cualquier regla de estilo. El camino es este:
+
+```mermaid
+flowchart LR
+    Ask["Tu petición"] --> Dir["Director: 3 direcciones"]
+    Refs["Webs reales y tus referencias"] --> Dir
+    Dir --> You{"Eliges"}
+    You -->|cambios| Dir
+    You --> Design["DESIGN.md"]
+    Design --> Build["El agente construye y mira su página"]
+    Build --> Check["Navegador: errores, móvil y animación"]
+    Check --> Review["Revisión de las imágenes"]
+    Review -->|1 a 3 cambios| Build
+```
+
+- El director decide también la **ambición**. Una herramienta interna busca claridad; una presentación lleva un momento estrella y una
+  historia contada con movimiento.
+- El código corrige el contraste, comprueba que las fuentes existen y rechaza tres opciones parecidas o repetidas de tus últimos proyectos.
+- Las animaciones se fotografían en seis momentos. Si `DESIGN.md` promete movimiento y nada se mueve, no pasa.
+- Cada tarea visual lee como mucho unos 9.400 caracteres del pack, y 11.700 si debe impresionar. Las recetas son cortas y solo entran las que hacen falta.
+
 ## 7. Corregir
 
 Un fallo vuelve a quien lo hizo, resumido: el error y las líneas útiles, no todo el registro. Reanuda su conversación, y el

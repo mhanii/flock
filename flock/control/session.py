@@ -214,7 +214,7 @@ class Session:
         self.store.event("level", f"Nivel de autonomía: {level}", run["id"])
         if level in ("L2", "L3"):  # What only the old level needed approval for goes on by itself.
             for q in mail.open_questions(self.store, run["id"]):
-                if q["kind"] in ("plan", "delivery"):
+                if q["kind"] in ("plan", "delivery", "direction"):
                     mail.close(self.store, q["id"], "ok")
 
     def stop(self) -> dict:

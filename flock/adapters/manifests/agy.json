@@ -37,7 +37,7 @@
   "permission_modes": {
     "read_only": [
       "--settings",
-      "{\"trustedWorkspaces\":[{workspace_json}]}",
+      "{\"trustedWorkspaces\":[{workspace_json}],\"permissions\":{\"deny\":[\"command(*)\",\"write_file(*)\"]}}",
       "--mode",
       "plan"
     ],

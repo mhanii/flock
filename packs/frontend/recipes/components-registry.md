@@ -25,3 +25,8 @@
 ## When importing a component
 - Replace hard-coded classes and hex values with tokens. Remove its sample avatars, badges and placeholder text.
 - Prefer one self-contained file over a new dependency for a single widget.
+
+## Real components from the shadcn registry, only in React projects with Tailwind
+- Use the CLI, without prompts: `npx shadcn@latest search @shadcn -q "dialog"`, `npx shadcn@latest view @shadcn/dialog` to read the source, `npx shadcn@latest add dialog -y` to copy it in.
+- `view` before `add`. Take behaviour and accessibility from it, and restyle it completely with the project's tokens.
+- Never add a whole page block: it brings its own look.
