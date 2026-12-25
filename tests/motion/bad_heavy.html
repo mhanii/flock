@@ -1,0 +1,8 @@
+<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><title>x</title><style>body{margin:0;background:#111;color:#eee}canvas{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}</style>
+<canvas data-motion="field"></canvas><h1>Field</h1>
+<script>const SCALE=1,c=document.querySelector("canvas"),g=c.getContext("webgl");c.width=innerWidth*SCALE;c.height=innerHeight*SCALE;let m=[.5,.5],p=[.5,.5];
+const s=(t,x)=>{const h=g.createShader(t);g.shaderSource(h,x);g.compileShader(h);return h},q=g.createProgram();g.attachShader(q,s(g.VERTEX_SHADER,"attribute vec2 a;void main(){gl_Position=vec4(a,0,1);}"));
+g.attachShader(q,s(g.FRAGMENT_SHADER,"precision highp float;uniform vec2 r,u;void main(){vec2 x=gl_FragCoord.xy/r;float v=0.;for(int i=0;i<48;i++){vec2 k=vec2(fract(float(i)*.37),fract(float(i)*.61));v+=sin(float(i))*exp(-9.*dot(x-k,x-k));}v+=2.*exp(-14.*dot(x-u,x-u));gl_FragColor=vec4(.1,.3+.4*smoothstep(.1,.0,abs(fract(v)-.5)),.5,1);}"));g.linkProgram(q);g.useProgram(q);
+g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),g.STATIC_DRAW);g.enableVertexAttribArray(0);g.vertexAttribPointer(0,2,g.FLOAT,false,0,0);
+addEventListener("pointermove",e=>{m=[e.clientX/innerWidth,1-e.clientY/innerHeight]});
+(function f(){requestAnimationFrame(f);p=p.map((v,i)=>v+(m[i]-v)*.12);g.viewport(0,0,c.width,c.height);g.uniform2f(g.getUniformLocation(q,"r"),c.width,c.height);g.uniform2f(g.getUniformLocation(q,"u"),...p);g.drawArrays(g.TRIANGLES,0,3)})()</script></html>

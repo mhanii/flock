@@ -1,0 +1,6 @@
+<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><title>x</title><style>body{margin:0;background:#111;color:#eee}canvas{position:fixed;inset:0;z-index:-1;pointer-events:none}</style>
+<canvas data-motion="field"></canvas><h1>Field</h1>
+<script>const c=document.querySelector("canvas"),g=c.getContext("2d");let m=[.5,.5],p=[.5,.5];c.width=innerWidth;c.height=innerHeight;
+addEventListener("pointermove",e=>{m=[e.clientX/innerWidth,e.clientY/innerHeight]});
+function f(){if(document.hidden)return;requestAnimationFrame(f);p=p.map((v,i)=>v+(m[i]-v)*.12);g.clearRect(0,0,c.width,c.height);g.strokeStyle="#8af";g.lineWidth=4;g.beginPath();for(let x=0;x<=1;x+=.01){const d=x-p[0];g.lineTo(x*c.width,c.height*(.5+.1*Math.sin(6*x)+(p[1]-.5)*Math.exp(-d*d*30)))}g.stroke()}
+f();document.addEventListener("visibilitychange",()=>{if(!document.hidden)requestAnimationFrame(f)})</script></html>

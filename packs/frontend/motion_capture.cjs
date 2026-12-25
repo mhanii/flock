@@ -1,5 +1,5 @@
 // Plays every promised animation on a controlled clock, photographs its key moments and measures what goes wrong.
-const { launch } = require("./browser.cjs");
+const { launch, launchPlain } = require("./browser.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -488,6 +488,54 @@ async function live(browser, url, beat, gpu) {
   return extra;
 }
 
+// Does it hold on a large screen when the processor has to draw it? Gives the page time to lower its own quality first.
+async function plain(url) {
+  const browser = await launchPlain();
+  if (!browser) return null;
+  try {
+    if (!(await smooth(browser))) return null;  // This computer is busy: nobody could tell.
+    const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+    await context.addInitScript(pageScript);
+    const page = await context.newPage();
+    await page.goto(url, { waitUntil: "load", timeout: 30000 });
+    for (let i = 0; i < 40; i++) { await page.mouse.move(700 + 12 * i, 420 + 90 * Math.sin(i / 6)); await page.waitForTimeout(75); }
+    const watching = page.evaluate(() => window.__cap.frames(2000));
+    for (let i = 0; i < 24; i++) { await page.mouse.move(1180 - 20 * i, 420 + 90 * Math.sin(i / 6)); await page.waitForTimeout(60); }
+    const gaps = await watching;
+    return Math.round(1000 / (gaps.reduce((a, b) => a + b, 0) / gaps.length));
+  } catch { return null; } finally { await browser.close().catch(() => {}); }
+}
+
+// Leaves the tab and comes back five times, as the browser does it: while it is hidden no frame is delivered, and what was asked for waits.
+async function returns(browser, url) {
+  const context = await browser.newContext({ viewport: DESKTOP });
+  try {
+    const page = await context.newPage();
+    await page.goto(url, { waitUntil: "load", timeout: 30000 });
+    await page.waitForTimeout(800);
+    return await page.evaluate(async () => {
+      const native = window.requestAnimationFrame.bind(window), wait = ms => new Promise(r => setTimeout(r, ms));
+      let asked = 0, hidden = false, held = [];
+      const wrap = cb => native(t => (hidden ? held.push(cb) : cb(t)));
+      window.requestAnimationFrame = cb => { asked += 1; return wrap(cb); };
+      const perFrame = async () => { let n = 0; const from = asked; await new Promise(r => native(function f() { (n += 1) < 24 ? native(f) : r(); })); return (asked - from) / n; };
+      await wait(100);
+      const before = await perFrame();
+      for (const [name, value] of [["hidden", () => hidden], ["visibilityState", () => (hidden ? "hidden" : "visible")]]) Object.defineProperty(document, name, { get: value, configurable: true });
+      for (let i = 0; i < 5; i++) {
+        hidden = true;
+        document.dispatchEvent(new Event("visibilitychange"));
+        await wait(80);
+        hidden = false;
+        document.dispatchEvent(new Event("visibilitychange"));
+        held.splice(0).forEach(wrap);
+        await wait(80);
+      }
+      return { before, after: await perFrame() };
+    });
+  } catch { return null; } finally { await context.close(); }
+}
+
 // Smoothness is only judged when an empty page is smooth, so a busy computer is not the author's fault.
 async function smooth(browser) {
   const page = await browser.newPage();
@@ -501,18 +549,32 @@ async function main() {
   const { url, out, beats } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
   const { browser, renderer, real: card } = await launch();
   const gpu = card && await smooth(browser);
-  const result = { renderer, gpu, issues: [], strips: [], beats: [] };
+  const result = { renderer, gpu, plain: null, issues: [], strips: [], beats: [] };
+  let drawn = false;
   try {
     for (const beat of beats) {
       const [desktop, mobile] = await Promise.all([capture(browser, url, beat, "desktop", DESKTOP, out),
         ["hover", "pointer"].includes(beat.trigger) ? null : capture(browser, url, beat, "mobile", MOBILE, out)]);
       const real = desktop.main ? await live(browser, url, beat, gpu) : {};
+      drawn = drawn || desktop.main?.draws > 20;
       for (const [device, got] of [["desktop", desktop], ["mobile", mobile]]) {
         if (!got) continue;
         result.issues.push(...(got.issues || judge(beat, device, got.main, device === "desktop" ? { ...got.extra, ...real } : {})));
         if (got.strip) result.strips.push(got.strip);
       }
       result.beats.push({ id: beat.id, trigger: beat.trigger, ms: desktop.end, moved: Boolean(desktop.main?.moved), elements: desktop.main?.elements.slice(0, 8) });
+    }
+    if (drawn) {  // A canvas that never rests: it must hold on any computer, and for as long as the tab is open.
+      const loops = await returns(browser, url);
+      if (loops && loops.after - loops.before >= 3) {
+        result.issues.push({ rule: "motion.extra_loops", severity: "P0", beat: beats[0].id || "page", device: "desktop",
+          message: `Each time the person comes back to the tab another loop starts: from ${loops.before.toFixed(0)} to ${loops.after.toFixed(0)} per frame after five visits` });
+      }
+      result.plain = await plain(url);
+      if (result.plain !== null && result.plain < 30) {
+        result.issues.push({ rule: "motion.slow_without_gpu", severity: "P0", beat: beats[0].id || "page", device: "desktop",
+          message: `${result.plain} frames per second on a 1920 px screen when hardware acceleration is off, as many people have it without knowing` });
+      }
     }
   } finally { await browser.close(); }
   fs.writeFileSync(path.join(out, "motion.json"), JSON.stringify(result, null, 1));

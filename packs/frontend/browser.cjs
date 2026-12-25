@@ -22,4 +22,7 @@ async function launch() {
   throw new Error("Chromium does not open");
 }
 
-module.exports = { launch };
+// The browser of someone with hardware acceleration off: the processor draws everything. More common than it seems, and nobody knows they have it.
+const launchPlain = () => chromium.launch({ args: ["--disable-gpu", "--enable-unsafe-swiftshader"] }).catch(() => null);
+
+module.exports = { launch, launchPlain };

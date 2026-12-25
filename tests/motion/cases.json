@@ -186,5 +186,33 @@
   "expect": [
    "motion.reduced_dead"
   ]
+ },
+ "bad_loops": {
+  "beat": {
+   "id": "field",
+   "trigger": "pointer",
+   "duration_ms": 400
+  },
+  "expect": [
+   "motion.extra_loops"
+  ]
+ },
+ "bad_heavy": {
+  "beat": {
+   "id": "field",
+   "trigger": "pointer",
+   "duration_ms": 400
+  },
+  "expect": [
+   "motion.slow_without_gpu"
+  ]
+ },
+ "clean_light": {
+  "beat": {
+   "id": "field",
+   "trigger": "pointer",
+   "duration_ms": 400
+  },
+  "expect": []
  }
 }

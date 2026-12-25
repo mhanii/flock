@@ -576,9 +576,10 @@ class PackTests(unittest.TestCase):
             return name, json.loads((out / "motion.json").read_text(encoding="utf-8"))
         with ThreadPoolExecutor(4) as pool:
             for name, seen in pool.map(film, cases):
-                expected = {r for r in cases[name]["expect"] if seen["gpu"] or r != "motion.jank"}
+                unsure = {*([] if seen["gpu"] else ["motion.jank"]), *([] if seen["plain"] is not None else ["motion.slow_without_gpu"])}  # A busy computer.
+                expected = set(cases[name]["expect"]) - unsure
                 with self.subTest(name):
-                    self.assertEqual({i["rule"] for i in seen["issues"] if seen["gpu"] or i["rule"] != "motion.jank"}, expected, seen["issues"])
+                    self.assertEqual({i["rule"] for i in seen["issues"]} - unsure, expected, seen["issues"])
                     self.assertEqual(bool(seen["strips"]), name != "bad_missing")
 
     def test_recipes_and_foundation(self):

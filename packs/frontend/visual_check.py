@@ -22,7 +22,7 @@ import references
 GATE = "frontend:visual_check"
 START_TIMEOUT = 90
 BROWSER_TIMEOUT = 540
-MOTION_TIMEOUT = 240
+MOTION_TIMEOUT = 300
 USED = 0.7  # Of a 1920 px screen, from the leftmost to the rightmost thing of the page.
 FIXES = {
     "horizontal_overflow": "Let the element shrink or wrap: min-width: 0, max-width: 100%, flex-wrap, or scroll inside its own container.",
@@ -43,6 +43,9 @@ FIXES = {
     "motion.offscreen": "Stop the loop with an IntersectionObserver and when document.hidden is true.",
     "motion.jank": "Do less in each frame: no layout reads or React renders per frame, smaller canvas, fewer blurs.",
     "motion.error": "Fix the error in the page.",
+    "motion.slow_without_gpu": "Compute the field at a fraction of the screen (a third is enough without a GPU) and scale it up, with the main line and the points drawn "
+                                "sharp on top. Lower and raise that fraction all the time from the measured frame time, not once.",
+    "motion.extra_loops": "Keep one handle: cancelAnimationFrame before asking for a new loop, or never stop asking and skip the work while the tab is hidden.",
     "motion.reduced_dead": "With prefers-reduced-motion stop only what moves by itself. Keep the loop running and let the pointer still change the drawing.",
     "motion.no_reaction": "Let the pointer enter the formula of what is drawn, listening on window, so that it changes shape near it. Make the change big enough to notice.",
     "duplicate_link": "Keep one, where people look for it, and remove the other.",
