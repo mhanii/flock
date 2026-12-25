@@ -41,6 +41,8 @@ class Directing:
             return self._direction(run_id, {**state, "heard": len(state["notes"])}) if state.get("status") == "refine" else state
 
     def _needs_direction(self, run: dict, task: dict) -> bool:
+        if sizes.is_small(self.store, run["id"]) and not self._direction(run["id"]):
+            return False  # A small change keeps the look that there is. A prototype that is being improved is another matter.
         pack = next((p for p in self.packs if p.direction and p.id not in run["prepared"] and self._uses(p, task)), None)
         if pack is None:
             return False

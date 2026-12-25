@@ -339,3 +339,11 @@ class Direction(TeamTest):
         (paths.user_home() / "packs" / "taste" / "broken").write_text("x")
         self.session.answer("1, más", first["id"])
         self.assertIn("the shelf is locked", self.next_question(first)["text"])
+
+    def test_a_small_job_gets_no_director_and_no_new_design(self):
+        self.agents(self.size("small", touches=["a.html"]), {"match": "Task: cambio", "write": {"a.html": "x"}, "reply": reply()})
+        self.session.start("mueve el título", level="L1")
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual([r["kind"] for r in self.store.all("SELECT DISTINCT kind FROM turns ORDER BY kind")], ["size", "worker"])
+        self.assertFalse(git.ok(self.repo, "cat-file", "-e", f"{self.store.last_run()['branch']}:CHOICE.md"))

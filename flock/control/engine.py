@@ -623,6 +623,8 @@ class Engine(Sizing, Directing):
             for pack in self.packs:
                 if pack.id in run["prepared"] or not self._uses(pack, task):
                     continue
+                if sizes.is_small(self.store, run["id"]) and not self._direction(run["id"]):
+                    continue  # Nor does it get a new design.
                 values, chosen = self._pack_files(run, pack), self._direction(run["id"])
                 if chosen.get("status") == "chosen" and chosen["pack"] == pack.id:
                     pack.direct("apply", tree, {

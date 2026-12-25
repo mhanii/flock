@@ -21,11 +21,11 @@
   "protected_files": ["DESIGN.md"],
   "compare": ["[0-9]_*_desktop.png", "[0-9]_*_wide.png", "[0-9]_*_mobile.png", "[0-9]_*_desktop_full.png", "walk_*"],
   "optional_rules": {
-    "motion.slow_without_gpu": "the fluidity or frames per second (fps) on a computer without a graphics card",
-    "motion.jank": "the fluidity or frames per second (fps), jumps while it moves",
-    "motion.duration": "the exact duration of the animations",
-    "narrow_page": "how much of a large screen the page fills",
-    "duplicate_link": "the same link twice on the page"
+    "motion.slow_without_gpu": "la fluidez (los fps) en un ordenador sin tarjeta gráfica",
+    "motion.jank": "la fluidez (los fps) y los tirones al moverse",
+    "motion.duration": "la duración exacta de las animaciones",
+    "narrow_page": "cuánto llena la página una pantalla grande",
+    "duplicate_link": "que un enlace esté dos veces en la página"
   },
   "default_variant": "full",
   "variants": {
