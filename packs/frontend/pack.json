@@ -19,6 +19,7 @@
   ],
   "rules": "RULES.md",
   "protected_files": ["DESIGN.md"],
+  "code_review": ["web_guidelines.md", "skills/vercel/command.md"],
   "default_variant": "full",
   "variants": {
     "light": {

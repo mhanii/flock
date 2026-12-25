@@ -45,6 +45,13 @@
         "null"
       ]
     },
+    "code_review": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Files of the pack that the final code review reads when the pack applies."
+    },
     "protected_files": {
       "type": "array",
       "items": {

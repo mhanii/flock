@@ -52,11 +52,11 @@ def workspace(worktree: Path, names: list[str]):
         yield root
 
 
-def code_prompt(worktree: Path, base: str, goal: str, acceptance: list[str], notes: list[str] = ()) -> tuple[str, list[str]]:
+def code_prompt(worktree: Path, base: str, goal: str, acceptance: list[str], notes: list[str] = (), guides: list[str] = ()) -> tuple[str, list[str]]:
     diff, names = _diff(worktree, base)
     dynamic = [f"Goal: {goal}", "Acceptance criteria:", *(f"- {a}" for a in acceptance or ["(none given)"]),
                *(["", "Notes from the authors:", *(f"- {n}" for n in notes if n)] if notes else []), "", "Diff:", diff or "(empty)"]
-    return context.join(RUBRIC, "\n".join(dynamic)), names
+    return context.join("\n\n".join((RUBRIC, *guides)), "\n".join(dynamic)), names
 
 
 def visual_prompt(rubric: str, goal: str, design: str, summary: str) -> str:

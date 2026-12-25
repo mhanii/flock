@@ -67,6 +67,30 @@ class Checks(TeamTest):
         self.assertEqual(turns[1]["effort"], "high")
         self.assertEqual(turns[0]["account"], turns[1]["account"])
 
+    def final_review_of(self, file: str) -> list[str]:
+        """The final review of one file, with a pack for HTML that brings a guide. Says whether the reviewer had it."""
+        folder = paths.user_home() / "packs" / "web"
+        folder.mkdir(parents=True)
+        (folder / "guide.md").write_text("LOOK AT THE FORMS", encoding="utf-8")
+        (folder / "pack.json").write_text(json.dumps({
+            "schema_version": 1, "id": "web", "version": "1", "title": "Web", "description": "x", "applies_to": ["**/*.html"], "default_variant": "all",
+            "variants": {"all": {"title": "All", "gates": []}}, "gates": [], "code_review": ["guide.md"]}), encoding="utf-8")
+        self.session.config["packs"], self.session.config["critic"]["mode"] = {"web": True}, "final"
+        self.agents(
+            {"match": "You review a change(?s:.*)LOOK AT THE FORMS", "reply": {"verdict": "PASS", "summary": "with guide", "issues": []}},
+            {"match": "You review a change", "reply": {"verdict": "PASS", "summary": "without guide", "issues": []}},
+            {"match": "Task: a", "write": {file: "\n".join(f"# {n}" for n in range(40))}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", scope=[file])))
+        self.start_engine()
+        self.question("merge")
+        return [e for e in self.events("gate") if "guide" in e]
+
+    def test_a_pack_teaches_the_final_review(self):
+        self.assertIn("with guide", self.final_review_of("a.html")[0])
+
+    def test_a_pack_that_does_not_apply_stays_out_of_the_final_review(self):
+        self.assertIn("without guide", self.final_review_of("a.py")[0])
+
     def test_two_reviewers_speak_before_the_author_corrects(self):
         """Each sees only its own pictures, a review without pictures is skipped, and their findings arrive together."""
         folder = paths.user_home() / "packs" / "eyes"
