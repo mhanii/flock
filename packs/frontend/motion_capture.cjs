@@ -571,7 +571,7 @@ async function main() {
           message: `Each time the person comes back to the tab another loop starts: from ${loops.before.toFixed(0)} to ${loops.after.toFixed(0)} per frame after five visits` });
       }
       result.plain = await plain(url);
-      if (result.plain !== null && result.plain < 30) {
+      if (result.plain !== null && result.plain < 45) {
         result.issues.push({ rule: "motion.slow_without_gpu", severity: "P0", beat: beats[0].id || "page", device: "desktop",
           message: `${result.plain} frames per second on a 1920 px screen when hardware acceleration is off, as many people have it without knowing` });
       }
