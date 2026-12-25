@@ -8,12 +8,14 @@ Every state lives in SQLite, so the supervisor can die at any point and continue
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import threading
 import time
 import traceback
@@ -567,7 +569,7 @@ class Engine:
         logs = self._logs(run["id"], "packs")
         io.atomic_write_text(logs / "goal.txt", run["goal"])
         return {"goal_file": logs / "goal.txt", "history_file": paths.user_home() / f"pack-{pack.id}-history.json",
-                "artifacts": logs, "answer_file": logs / f"direction-{pack.id}.json"}
+                "artifacts": logs, "answer_file": logs / f"direction-{pack.id}.json", "drafts": logs / f"drafts-{pack.id}"}
 
     def _direct(self, run_id: str, pack) -> None:
         """Ask a model for options, check them with the pack, and let the person choose. Any failure falls back to `prepare`."""
@@ -620,12 +622,47 @@ class Engine:
             return
         ask = io.find_json_object(done.output)
         state = {"pack": pack.id, "answer": str(values["answer_file"]), "options": ask["options"], "recommended": ask["recommended"]}
+        shutil.rmtree(values["drafts"], ignore_errors=True)  # Those of an earlier proposal.
         if self.store.run(run_id)["level"] in ("L0", "L1"):
+            seen = self._drafts(run, pack, ask.get("drafts") or [], tree, values, stop)
+            if stop.is_set():
+                return
             self._direction(run_id, {**state, "status": "asking"})
-            mail.ask_human(self.store, run_id=run_id, kind="direction", text=ask["text"], options=ask["options"])
+            mail.ask_human(self.store, run_id=run_id, kind="direction", text="\n\n".join(filter(None, (ask["text"], seen))), options=ask["options"])
         else:
             self._direction(run_id, {**state, "status": "chosen", "choice": ask["recommended"]})
             self.store.event("direction", f"Dirección elegida: {ask['options'][ask['recommended'] - 1]}", run_id)
+
+    def _drafts(self, run: dict, pack, wanted: list[dict], tree: Path, values: dict, stop: threading.Event) -> str:
+        """Sketch some options at the same time, so that the person sees them before choosing. Without them the question is asked in words."""
+        spec = pack.direction.get("draft")
+        if not spec or not wanted:
+            return ""
+        self.store.event("direction", f"Preparando {len(wanted)} bocetos para que elijas viéndolos", run["id"])
+        folder = values["drafts"]
+        folder.mkdir(parents=True, exist_ok=True)
+        rules = (pack.path / spec["prompt"]).read_text(encoding="utf-8")
+
+        def sketch(one: dict) -> None:
+            prompt = context.join(rules, f"Brief, in the person's words:\n{run['goal']}\n\n{one['text']}")
+            with review.workspace(tree, []) as empty:
+                result, _ = self._ask_model(run["id"], None, "draft", lambda r: invoke.Turn(
+                    prompt, empty, model=r.model, effort=r.effort, schema=str(pack.path / spec["schema"]), permission="read_only", timeout_s=900,
+                    log_path=self._logs(run["id"], "packs") / f"{int(time.time())}_draft-{one['option']}.log"),
+                    work=(pack.direction["work"], "advanced"), stop=stop)
+            if result and result.ok and result.data:
+                io.write_json(folder / f"{int(one['option'])}.json", result.data)
+        try:
+            with ThreadPoolExecutor(len(wanted)) as pool:
+                list(pool.map(sketch, wanted))
+            done = pack.run(spec["show"], tree, values, 240)
+            text = done.output.strip() if done.code == 0 else ""
+        except (OSError, ValueError, KeyError) as exc:
+            text = ""
+            self.store.event("direction", f"Los bocetos han fallado: {io.clip(str(exc), 200)}", run["id"])
+        if not text and not stop.is_set():
+            self.store.event("direction", "No hay bocetos que enseñar. Se pregunta solo con texto", run["id"])
+        return text
 
     # ================================================================ one worker turn
     def _set(self, task: dict, **values) -> bool:

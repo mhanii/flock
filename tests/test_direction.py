@@ -8,14 +8,17 @@ from tests.helpers import TeamTest, plan, reply, task
 
 # A pack that knows nothing about design: the core must not either.
 SCRIPT = """import json, pathlib, sys
-step, workspace, answer, choice, note = sys.argv[1:6]
+step, workspace, answer, choice, note, drafts = sys.argv[1:7]
 if step == "brief":
     print("" if pathlib.Path(workspace, "CHOICE.md").exists() else json.dumps({"text": "SHELF", "images": []}))
 elif step == "check":
     names = json.loads(pathlib.Path(answer).read_text(encoding="utf-8"))["names"]
     if "bad" in names:
         sys.exit("- bad is not allowed")
-    print(json.dumps({"text": "Elige", "options": [f"{n}. {x}" for n, x in enumerate(names, 1)], "recommended": 2}))
+    print(json.dumps({"text": "Elige", "options": [f"{n}. {x}" for n, x in enumerate(names, 1)], "recommended": 2,
+                      "drafts": [{"option": n, "text": f"SKETCH {names[n - 1]}"} for n in (2, 3)]}))
+elif step == "show":
+    print("Mira " + " ".join(json.loads(f.read_text(encoding="utf-8"))["html"] for f in sorted(pathlib.Path(drafts).glob("*.json"))))
 elif step == "apply":
     names = json.loads(pathlib.Path(answer).read_text(encoding="utf-8"))["names"]
     pathlib.Path(workspace, "CHOICE.md").write_text(names[int(choice) - 1] + note)
@@ -27,22 +30,26 @@ elif step == "prepare" and not pathlib.Path(workspace, "CHOICE.md").exists():
 class Direction(TeamTest):
     settings = {"packs": {"taste": True}}
     ASK = "You propose names"
-
+    DRAW = "You draw a sketch"
+    drafts = False
 
     def agents(self, *rules):
         folder = paths.user_home() / "packs" / "taste"
         folder.mkdir(parents=True, exist_ok=True)
 
         def argv(step):
-            return ["{python}", "{pack}/taste.py", step, "{workspace}", "{answer_file}", "{choice}", "{note}"]
+            return ["{python}", "{pack}/taste.py", step, "{workspace}", "{answer_file}", "{choice}", "{note}", "{drafts}"]
         (folder / "taste.py").write_text(SCRIPT, encoding="utf-8")
         (folder / "ask.md").write_text(self.ASK, encoding="utf-8")
+        (folder / "draw.md").write_text(self.DRAW, encoding="utf-8")
+        (folder / "sketch.json").write_text(json.dumps({"type": "object", "required": ["html"]}), encoding="utf-8")
+        draft = {"draft": {"prompt": "draw.md", "schema": "sketch.json", "show": argv("show")}} if self.drafts else {}
         (folder / "names.json").write_text(json.dumps({"type": "object", "required": ["names"]}), encoding="utf-8")
         (folder / "pack.json").write_text(json.dumps({
             "schema_version": 1, "id": "taste", "version": "1", "title": "Taste", "description": "x", "applies_to": ["**/*.html"],
             "default_variant": "all", "variants": {"all": {"title": "All", "gates": []}}, "gates": [],
             "protected_files": ["CHOICE.md"], "hooks": {"prepare": argv("prepare")},
-            "direction": {"work": "frontend", "prompt": "ask.md", "schema": "names.json", **{s: argv(s) for s in ("brief", "check", "apply")}}}),
+            "direction": {"work": "frontend", "prompt": "ask.md", "schema": "names.json", **draft, **{s: argv(s) for s in ("brief", "check", "apply")}}}),
             encoding="utf-8")
         super().agents(*rules)
 
@@ -124,3 +131,44 @@ class Direction(TeamTest):
         self.question("merge")
         self.assertEqual(self.on_branch("CHOICE.md"), "mine")
         self.assertEqual(self.store.one("SELECT COUNT(*) n FROM turns WHERE kind='direction'")["n"], 0)
+
+    NAMES = {"match": ASK, "reply": {"names": ["uno", "dos", "tres"]}}
+
+    def test_the_person_sees_two_sketches_before_choosing(self):
+        self.drafts = True
+        self.agents({"match": self.DRAW + "(?s:.*)una web(?s:.*)SKETCH dos", "reply": {"html": "boceto-dos"}},
+                    {"match": self.DRAW + "(?s:.*)SKETCH tres", "reply": {"html": "boceto-tres"}}, self.NAMES, *self.BUILD)
+        self.work("L1")
+        question = self.question("direction")
+        self.assertEqual(question["text"], "Elige\n\nMira boceto-dos boceto-tres")
+        self.assertEqual(len(question["options"]), 3, "the third can still be chosen")
+        self.session.answer("3", question["id"])
+        self.question("merge")
+        self.assertEqual(self.on_branch("CHOICE.md"), "tres")
+
+    def test_one_failed_sketch_does_not_hide_the_other(self):
+        self.drafts = True
+        self.agents({"match": self.DRAW + "(?s:.*)SKETCH dos", "reply": ""},
+                    {"match": self.DRAW, "reply": {"html": "boceto-tres"}}, self.NAMES, *self.BUILD)
+        self.work("L1")
+        self.assertEqual(self.question("direction")["text"], "Elige\n\nMira boceto-tres")
+
+    def test_new_notes_bring_new_sketches(self):
+        """The sketches of a rejected proposal must not appear under the new names."""
+        self.drafts = True
+        self.agents({"match": "The person answered:\nmás alegre", "reply": {"names": ["sol", "mar", "luz"]}},
+                    {"match": self.DRAW + "(?s:.*)SKETCH (dos|tres)", "reply": {"html": "viejo"}},
+                    {"match": self.DRAW + "(?s:.*)SKETCH mar", "reply": {"html": "boceto-mar"}},
+                    {"match": self.DRAW, "reply": ""}, self.NAMES, *self.BUILD)
+        self.work("L1")
+        first = self.question("direction")
+        self.session.answer("más alegre", first["id"])
+        second = self.wait(lambda: next((q for q in self.session_questions() if q["kind"] == "direction" and q["id"] != first["id"]), None))
+        self.assertEqual(second["text"], "Elige\n\nMira boceto-mar")
+
+    def test_without_a_person_nobody_pays_for_sketches(self):
+        self.drafts = True
+        self.agents(self.NAMES, *self.BUILD)
+        self.work("L2")
+        self.question("merge")
+        self.assertEqual(self.store.one("SELECT COUNT(*) n FROM turns WHERE kind='draft'")["n"], 0)

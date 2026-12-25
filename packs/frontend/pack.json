@@ -53,14 +53,27 @@
       "--workspace", "{workspace}",
       "--history-file", "{history_file}",
       "--goal-file", "{goal_file}",
-      "--answer", "{answer_file}"
+      "--answer", "{answer_file}",
+      "--variant", "{variant}"
     ],
+    "draft": {
+      "prompt": "prototype.md",
+      "schema": "prototype.schema.json",
+      "show": [
+        "{python}", "{pack}/direction.py", "show",
+        "--workspace", "{workspace}",
+        "--history-file", "{history_file}",
+        "--answer", "{answer_file}",
+        "--drafts", "{drafts}"
+      ]
+    },
     "apply": [
       "{python}", "{pack}/direction.py", "apply",
       "--workspace", "{workspace}",
       "--history-file", "{history_file}",
       "--answer", "{answer_file}",
       "--choice", "{choice}",
+      "--drafts", "{drafts}",
       "--note", "{note}"
     ]
   },

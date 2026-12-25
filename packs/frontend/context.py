@@ -10,6 +10,7 @@ from flock.common.io import read_json
 
 import catalog
 import design_recipes
+import prototype
 import references
 import skills
 import taste
@@ -87,7 +88,7 @@ def build(workspace: Path, task: dict) -> str:
              + ", ".join(lent)) if lent else ""
     recipes = design_recipes.recommend(about, design)
     # Skills and recipes are files to open; the design itself is what the prompt carries.
-    tail = "\n\n".join(filter(None, (study, command, look))) + skills.block(
+    tail = "\n\n".join(filter(None, (prototype.lend(workspace, design), study, command, look))) + skills.block(
         design, recipes, workspace, composed=taste.start(workspace, design)) + catalog.block(design, recipes, workspace)
     return title + fit(design_extract(design), limit - len(title) - len(tail) - 3) + "\n\n" + tail + "\n"
 

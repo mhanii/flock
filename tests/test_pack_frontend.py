@@ -36,11 +36,13 @@ import detector  # noqa: E402
 import foundation  # noqa: E402
 import install  # noqa: E402
 import palette  # noqa: E402
+import prototype  # noqa: E402
 import references  # noqa: E402
 import skills  # noqa: E402
 import taste  # noqa: E402
 
 TASTE_IS_HERE = taste.ready()
+BROWSER = install.ready(install.node_home() / "node_modules")  # Asked once: it opens Chromium.
 import slop_lint  # noqa: E402
 import visual_check  # noqa: E402
 
@@ -395,6 +397,48 @@ class PackTests(unittest.TestCase):
         faint = copy.deepcopy(ANSWER["options"][0]["palette"]) | {"text_secondary": "#CCCCCC", "accent": "#FFE9A8"}
         self.assertEqual(palette.contrast_errors(direction.tokens(faint)), [], "contrast is repaired, not argued about")
 
+    def test_two_different_sketches_and_never_for_a_tool(self):
+        best, other = prototype.pick(ANSWER, direction.tokens)
+        self.assertEqual(best, ANSWER["recommended"])
+        self.assertNotEqual(best, other)
+        history = self.root / "history.json"
+        with mock.patch.dict(os.environ, {"FLOCK_HOME": str(self.root / "home")}):
+            for ambition, variant, count in (("showcase", "full", 2), ("showcase", "light", 0), ("utility", "full", 0)):
+                answer = self.write("answer.json", json.dumps({**ANSWER, "ambition": ambition}))
+                with mock.patch.object(direction, "problems", return_value=[]), mock.patch.object(sys, "argv", [
+                        "direction.py", "check", "--workspace", str(self.root), "--history-file", str(history), "--answer", str(answer), "--variant", variant]), \
+                        mock.patch("builtins.print") as said:
+                    direction.main()
+                drafts = json.loads(said.call_args.args[0])["drafts"]
+                self.assertEqual(len(drafts), count, (ambition, variant))
+                self.assertTrue(all("Signature moment" in d["text"] for d in drafts))
+
+    def test_the_author_gets_the_sketch_the_person_chose(self):
+        drafts = self.root / "drafts"
+        self.write("drafts/3.html", "<html>tres</html>")
+        with mock.patch.dict(os.environ, {"FLOCK_HOME": str(self.root / "home")}):
+            for choice, lent in ((3, True), (1, False)):
+                direction.apply(self.root, ANSWER, choice, self.root / "history.json", exists, drafts=drafts)
+                (self.root / prototype.LENT).unlink(missing_ok=True)
+                seen = context.build(self.root, {"title": "Portada", "what": "La web", "scope": ["index.html"]})
+                self.assertEqual((prototype.LENT in seen, (self.root / prototype.LENT).is_file()), (lent, lent))
+                self.assertLessEqual(len(seen), context.SHOWCASE)
+
+    @unittest.skipUnless(BROWSER, "Playwright is not installed")
+    def test_only_sketches_that_work_and_move_are_shown(self):
+        page = "<!doctype html><html><head><title>x</title></head><body><h1>Tostamos de noche en Cádiz</h1>{}</body></html>"
+        moving = "<div style='width:80px;height:80px;background:#c30;animation:go 900ms infinite alternate'></div><style>@keyframes go{to{translate:300px}}</style>"
+        drafts, best = self.root / "drafts", ANSWER["recommended"]
+        good, still = [n for n in (1, 2, 3) if n != best]
+        for n, body in ((good, moving), (still, ""), (best, moving + "<script>throw new Error('roto')</script>")):
+            self.write(f"drafts/{n}.json", json.dumps({"html": page.format(body)}))
+        text = prototype.show(ANSWER, drafts)
+        self.assertIn((drafts / "index.html").as_uri(), text)
+        self.assertEqual([p.name for p in sorted(drafts.glob("[0-9].html"))], [f"{good}.html"])
+        self.assertIn("default-src 'none'", (drafts / f"{good}.html").read_text(encoding="utf-8"))
+        (drafts / f"{good}.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(prototype.show(ANSWER, drafts), "", "with nothing good to show, nothing is said")
+
     def test_the_person_names_the_brand(self):
         for note, expected in (("nombre Criba", ("Criba", True)), ("Datum Uno", ("Datum Uno", True)), ("llámala «Faro Azul», y más oscuro", ("Faro Azul", True)),
                                ("más contraste", ("Veredia", False)), ("", ("Veredia", False))):
@@ -449,13 +493,13 @@ class PackTests(unittest.TestCase):
         self.assertLessEqual(set(seen["visual_review"]), set(stills))
 
     @unittest.skipIf(sys.platform == "win32", "Windows does not look for the browser under HOME")
-    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    @unittest.skipUnless(BROWSER, "Playwright is not installed")
     def test_an_account_with_its_own_home_finds_the_browser(self):
         with mock.patch.dict(os.environ, {"HOME": str(self.root)}):
             os.environ.pop("XDG_CACHE_HOME", None)
             self.assertTrue(install.ready(install.node_home() / "node_modules"))
 
-    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    @unittest.skipUnless(BROWSER, "Playwright is not installed")
     def test_motion_is_seen(self):
         moving = CLEAN.replace("</main>", """<button data-testid="demo-start" onclick="document.querySelector('#c').style.transform='translateX(300px)'">Ver</button>
             <div id="c" style="width:60px;height:60px;background:#B4441C;transition:transform 900ms ease-out"></div></main>""")
@@ -478,7 +522,7 @@ class PackTests(unittest.TestCase):
         for rule in ("no_motion", "axe:color-contrast"):
             self.assertIn(f"Fix before delivering: {rule}", seen.stdout)
 
-    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    @unittest.skipUnless(BROWSER, "Playwright is not installed")
     def test_motion_faults(self):
         """One page per fault and clean pages made with different techniques. Each must get exactly its own verdict."""
         cases = json.loads((ROOT / "tests" / "motion" / "cases.json").read_text(encoding="utf-8"))
@@ -522,7 +566,7 @@ class PackTests(unittest.TestCase):
         self.assertEqual(visual_check.plan_server(self.root, {"preview": preview}, 81)[:3],
                          (["serve", "--port=81"], "http://127.0.0.1:81", ["/about"]))
 
-    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    @unittest.skipUnless(BROWSER, "Playwright is not installed")
     def test_pages_are_drawn_by_the_graphics_card(self):
         """Drawn by the processor, a page with a large shader does not finish loading, and its author gets the blame."""
         probe = subprocess.run(["node", "-e", f"require({json.dumps(str(PACK / 'browser.cjs'))}).launch().then(async b => "
@@ -537,7 +581,7 @@ class PackTests(unittest.TestCase):
         code, result = self.gate("visual_check.py", "--workspace", page.parent, "--out", self.root / "visual")
         self.assertEqual((code, result["issues"]), (0, []))
 
-    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    @unittest.skipUnless(BROWSER, "Playwright is not installed")
     def test_visual_check_end_to_end(self):
         page = self.write("site/index.html", CLEAN)
         out = self.root / "artifacts" / "visual"

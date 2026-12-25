@@ -163,6 +163,17 @@
           },
           "minItems": 1
         },
+        "draft": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["prompt", "schema", "show"],
+          "description": "Optional. A model sketches each option that `check` lists in `drafts`, and `show` prints what to tell the person about them.",
+          "properties": {
+            "prompt": {"type": "string"},
+            "schema": {"type": "string"},
+            "show": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+          }
+        },
         "apply": {
           "type": "array",
           "items": {

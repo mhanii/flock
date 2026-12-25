@@ -14,6 +14,7 @@ from flock.common import io, schema
 
 import design_selector as selector
 import palette as colors
+import prototype
 import references
 import taste
 
@@ -267,9 +268,11 @@ def render(answer: dict, choice: int, lookup=_google, note: str = "") -> str:
     return "\n".join(lines) + "\n"
 
 
-def apply(workspace: Path, answer: dict, choice: int, history_file: Path, lookup=_google, note: str = "") -> str:
+def apply(workspace: Path, answer: dict, choice: int, history_file: Path, lookup=_google, note: str = "", drafts: Path | None = None) -> str:
     chosen = answer["options"][choice - 1]
-    io.atomic_write_text(workspace / "DESIGN.md", render(answer, choice, lookup, note))
+    design = render(answer, choice, lookup, note)
+    io.atomic_write_text(workspace / "DESIGN.md", design)
+    prototype.keep(drafts, choice, design)
     pal, saved = tokens(chosen["palette"]), io.read_json(history_file, [])
     entry = {"name": chosen["name"], "font": chosen["type"]["display_font"].strip(), "accent": pal["--accent"], "bg": pal["--bg"]}
     io.write_json(history_file, ((saved if isinstance(saved, list) else []) + [entry])[-50:])
@@ -278,13 +281,14 @@ def apply(workspace: Path, answer: dict, choice: int, history_file: Path, lookup
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=("brief", "check", "apply"))
+    parser.add_argument("step", choices=("brief", "check", "show", "apply"))
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--history-file", type=Path, required=True)
     parser.add_argument("--goal-file", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--variant", default="full")
     parser.add_argument("--answer", type=Path)
+    parser.add_argument("--drafts", type=Path, help="Folder with the moving sketches")
     parser.add_argument("--choice", type=int, default=0)
     parser.add_argument("--note", default="", help="What the person added to the choice, such as a name")
     args = parser.parse_args()
@@ -298,9 +302,14 @@ def main() -> int:
         if wrong := problems(answer, _history(args.history_file), goal=goal):
             print("\n".join(f"- {w}" for w in wrong))
             return 1
-        print(json.dumps(question(answer), ensure_ascii=False))
+        # A tool that somebody opens to get a job done is not chosen for how it moves.
+        drafts = [] if args.variant == "light" or answer["ambition"] == "utility" else prototype.pick(answer, tokens)
+        print(json.dumps({**question(answer), "drafts": [{"option": n, "text": render(answer, n)} for n in drafts]}, ensure_ascii=False))
         return 0
-    print(apply(args.workspace, answer, args.choice or answer["recommended"], args.history_file, note=args.note))
+    if args.step == "show":
+        print(prototype.show(answer, args.drafts))
+        return 0
+    print(apply(args.workspace, answer, args.choice or answer["recommended"], args.history_file, note=args.note, drafts=args.drafts))
     return 0
 
 
