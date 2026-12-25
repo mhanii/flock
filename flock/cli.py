@@ -58,7 +58,7 @@ def cmd_run(a) -> int:
         single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": [shlex.split(v) for v in a.verify],
                   "role": a.role, "packs": a.pack, "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}
     since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
-    s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single)
+    s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds)
     s.ensure_supervisor()
     if a.detach:
         print("En marcha. Síguelo con: flk watch")
@@ -517,7 +517,8 @@ def parser() -> argparse.ArgumentParser:
              arg("--advanced", action="store_true", help="trabajo difícil: usa tus modelos para lo avanzado"),
              arg("--verify", **many, help='comando que lo demuestra, p. ej. "npm test" (repetible)')]
     add("run", cmd_run, "planifica y construye un objetivo", arg("goal", nargs="?", help="qué quieres, o - para leerlo de la entrada"),
-        level, arg("--budget", type=float, help="límite en USD para cuentas de API"), arg("--plan", help="usa este plan JSON, sin gastar tokens en planificar"),
+        level, arg("--budget", type=float, help="límite en USD para cuentas de API"),
+        arg("--rounds", type=int, help="correcciones como máximo tras las revisiones, del 1 al 10"), arg("--plan", help="usa este plan JSON, sin gastar tokens en planificar"),
         arg("--single", action="store_true", help="una sola tarea, sin planificar"), *extra, arg("--detach", action="store_true", help="no quedarse mirando"))
     add("spawn", cmd_spawn, "añade un agente a mano", arg("key", help="nombre corto"), arg("what", help="qué debe hacer"), level, *extra,
         arg("--scope", **many, help="ruta que puede tocar (repetible)"), arg("--after", **many, help="espera a esta tarea (repetible)"),

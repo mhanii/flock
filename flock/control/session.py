@@ -64,8 +64,10 @@ class Session:
         return git.changed_files(self.root, "HEAD")
 
     def start(self, goal: str, *, level: str | None = None, budget: float | None = None, plan: dict | None = None,
-              single: dict | None = None) -> str:
+              single: dict | None = None, rounds: int | None = None) -> str:
         """Plan with a model, use the caller's plan, or run the goal as a single task."""
+        if rounds is not None and not cfg.is_rounds(rounds):
+            raise ValueError("Las vueltas deben ser un número del 1 al 10")
         if plan is not None:
             from flock.verify import context
             known = {p.id for p in packs.enabled(self.config, self.root)}
@@ -74,6 +76,8 @@ class Session:
                 raise ValueError("El plan no es válido:\n- " + "\n- ".join(errors))
         run_id = self._new_run("planned" if single is None else "manual", goal, "planning" if plan is None and single is None else "running",
                                level, budget)
+        if rounds is not None:
+            self.store.meta(f"rounds:{run_id}", str(rounds))
         if plan is not None:
             for spec in plan["tasks"]:
                 self.store.add_task(run_id, spec)

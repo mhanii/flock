@@ -28,7 +28,6 @@ from flock.control.store import CLOSED, Store
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
 
 TICK = 0.25
-MAX_REVIEWS = 2       # Per task and reviewer. A third opinion costs more than it finds.
 SMALL_DIFF = 20       # Changed lines. The final review skips anything smaller.
 YES = {"ok", "si", "sí", "yes", "y", "s", "aprobar", "aprobado", "approve", "fusionar", "merge", "continuar", "ampliar",
        "reintentar", "retry", "visto"}
@@ -859,21 +858,66 @@ class Engine:
             self._gate_failed(task, results[-1])
             return
         self._commit(task, tree)
-        failed = []
-        for res in self._reviews(run, task, tree, base, results):
-            self._record(task, res)
-            failed += [res] if res["verdict"] == "FAIL" else []
-        if failed:  # Every reviewer has spoken: the author fixes everything in one go.
-            self._gate_failed(task, failed[0] if len(failed) == 1 else gate.result(
-                " + ".join(r["gate"] for r in failed), "FAIL", "\n".join(r["summary"] for r in failed),
-                issues=[i for r in failed for i in r["issues"]]))
-            return
+        looks, versions = self._looks(task, base)
+        now = git.out(tree, "rev-parse", "HEAD^{tree}").strip()
+        # With the limit reached, or an author who insists on the same work, another review would add nothing.
+        if looks <= self._rounds(run["id"]) and not (versions and versions[-1]["tree"] == now):
+            failed, looked = [], False
+            for res in self._reviews(run, task, tree, base, results):
+                self._record(task, res)
+                looked = looked or res["verdict"] in ("PASS", "FAIL")
+                failed += [res] if res["verdict"] == "FAIL" else []
+            issues = [i for r in failed for i in r["issues"]]
+            if looked:
+                versions.append({"sha": git.head(tree), "tree": now, "base": base, "ts": time.time(), "look": looks + 1, "issues": issues,
+                                 "score": [sum(i["severity"] == s for i in issues) for s in ("P0", "P1")]})
+                self.store.meta(f"looks:{task_id}", json.dumps({"looks": looks + 1, "ts": time.time(), "versions": versions}))
+            if failed and self._worth_another(run, versions):  # Every reviewer has spoken: the author fixes everything in one go.
+                self._gate_failed(task, failed[0] if len(failed) == 1 else gate.result(
+                    " + ".join(r["gate"] for r in failed), "FAIL", "\n".join(r["summary"] for r in failed), issues=issues), looks=looks + 1)
+                return
+            if failed:
+                self._keep_best(task, tree, versions)
         if self.store.run(run["id"])["level"] == "L0":
             stat = _stat(tree, base)
             self._pause(task, "delivery", f"{task['key']} está lista: {task['summary']}\n{stat}\nRevisa con: flk diff {task['key']}",
                         ["aprobar", "saltar"])
         else:
             self._set(task, status="approved")
+
+    def _rounds(self, run_id: str) -> int:
+        """Corrections after a review, at most. The work is looked at once more than that, so the last one is not taken on trust."""
+        return int(self.store.meta(f"rounds:{run_id}") or self.config["critic"]["rounds"])
+
+    def _looks(self, task: dict, base: str) -> tuple[int, list[dict]]:
+        """How many times this task was reviewed since a person last wrote to it, and the versions that it may still go back to:
+        those that start from the same work and already include every message its author has read."""
+        past = json.loads(self.store.meta(f"looks:{task['id']}") or '{"looks": 0, "ts": 0, "versions": []}')
+        mails = self.store.all("SELECT sender, delivered_at FROM messages WHERE run_id=? AND recipient=? AND delivered_at IS NOT NULL",
+                               task["run_id"], task["key"])
+        read = max((m["delivered_at"] for m in mails), default=0)
+        asked = max((m["delivered_at"] for m in mails if m["sender"] == mail.HUMAN), default=0)
+        return 0 if asked > past["ts"] else past["looks"], [v for v in past["versions"] if v["base"] == base and v["ts"] > read]
+
+    def _worth_another(self, run: dict, versions: list[dict]) -> bool:
+        """No when the corrections are used up, when the last one made things worse or when it changed nothing for the reviewers."""
+        last, before = versions[-1], versions[:-1]
+        if last["look"] > self._rounds(run["id"]):
+            return False
+        return not before or (last["score"] <= min(v["score"] for v in before)
+                              and [i["message"] for i in last["issues"]] != [i["message"] for i in before[-1]["issues"]])
+
+    def _keep_best(self, task: dict, tree: Path, versions: list[dict]) -> None:
+        """Deliver the version with the fewest serious findings, the newest among equals, and say what is left in it."""
+        best = min(reversed(versions), key=lambda v: v["score"])
+        if best is not versions[-1]:
+            git.run(tree, "reset", "--hard", "-q", best["sha"])
+            git.run(tree, "clean", "-fdq")
+            self.store.update("tasks", task["id"], head_sha=best["sha"])
+            self.store.event("review", f"{task['key']}: la última corrección era peor. Se entrega la versión {versions.index(best) + 1} de "
+                                       f"{len(versions)}", task["run_id"], task["id"])
+        left = "\n".join(gate.issue_line(i) for i in best["issues"])
+        self.store.update("tasks", task["id"], summary=f"{task['summary']}\nLa revisión aún pide:\n{left}")
 
     def _commit(self, task: dict, tree: Path) -> None:
         """One clean commit per task, whatever the number of attempts and even if the agent committed on its own."""
@@ -891,7 +935,7 @@ class Engine:
             return
         changed = git.changed_files(tree, base)
         yield from self._pack_reviews(run, task, tree, [p for p in self.packs if p.applies(task, changed)], results)
-        if mode == "task" and self._times(task, "critic") < MAX_REVIEWS:
+        if mode == "task":
             prompt, names = review.code_prompt(tree, base, task["what"], task["acceptance"])
             yield self._review(run, task, "critic", prompt, tree, names, [])
 
@@ -904,16 +948,11 @@ class Engine:
             if source is not None and not images:
                 yield gate.result(spec["id"], "SKIPPED", skip_reason="no hay capturas")
                 continue
-            if task and self._times(task, spec["id"]) >= MAX_REVIEWS:
-                continue
             design = next((tree / f for f in pack.protected if (tree / f).is_file()), None)
             rubric = "\n\n".join((pack.path / f).read_text(encoding="utf-8") for f in (spec["rubric"], *spec.get("attach", [])))
             prompt = review.visual_prompt(rubric, run["goal"],
                                           design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""))
             yield self._review(run, task, spec["id"], prompt, tree, [], images)
-
-    def _times(self, task: dict, name: str) -> int:
-        return self.store.one("SELECT COUNT(*) n FROM gates WHERE task_id=? AND gate=?", task["id"], name)["n"]
 
     def _review(self, run: dict, task: dict | None, name: str, prompt: str, tree: Path, files: list[str], images: list[str]) -> dict:
         if task:
@@ -937,8 +976,9 @@ class Engine:
             return gate.result(name, "ESCALATE", f"No hubo revisión: {problem}")
         return review.to_gate(name, result.data, duration_s=result.duration_s, cost_usd=0.0)
 
-    def _gate_failed(self, task: dict, res: dict) -> None:
-        """Send the failure back to the same worker, with a stronger model, until it stops making progress."""
+    def _gate_failed(self, task: dict, res: dict, *, looks: int = 0) -> None:
+        """Send the failure back to the same worker, with a stronger model, until it stops making progress.
+        `looks`: reviews so far. They have their own limit and are not failed attempts."""
         text, limits = gate.render(res), self.config["limits"]
         rules = {i["rule"] for i in res["issues"]}
         if res["verdict"] == "ABORT":
@@ -949,7 +989,7 @@ class Engine:
             return
         strikes = task["scope_strikes"] + ("guard.scope" in rules)
         mark = compact.fingerprint(text)
-        same = task["same_errors"] + 1 if mark == task["fingerprint"] else 1
+        same = task["same_errors"] + 1 if mark == task["fingerprint"] and not looks else 1
         attempt = task["attempt"] + 1
         self._set(task, attempt=attempt, same_errors=same, fingerprint=mark, scope_strikes=strikes, failure=text,
                   escalated=int(bool(task["escalated"]) or "guard.scope" not in rules))
@@ -957,7 +997,7 @@ class Engine:
             self._stalled(task, f"{task['key']} insiste en tocar archivos fuera de su scope.\n{text}")
         elif same >= int(limits["max_identical_errors"]):
             self._stalled(task, f"{task['key']} repite el mismo error {same} veces.\n{text}")
-        elif attempt >= int(limits["max_attempts"]):
+        elif not looks and attempt >= int(limits["max_attempts"]) + self._looks(task, task["base_sha"])[0]:
             self._stalled(task, f"{task['key']} no pasa las comprobaciones tras {attempt} intentos.\n{text}")
         else:
             self._set(task, status="ready", wake_at=0)
@@ -1069,7 +1109,7 @@ class Engine:
             specs = [s for s in pack.gates if s["stage"] == "runtime"]
             seen = {g["gate"] for g in self.store.all("SELECT gate FROM gates WHERE run_id=? AND verdict='PASS'", run["id"])}
             rounds = int(self.store.meta(f"whole:{run['id']}:{pack.id}") or 0)
-            if not owners or not specs or all(s["id"] in seen for s in specs) or rounds >= MAX_REVIEWS:
+            if not owners or not specs or all(s["id"] in seen for s in specs) or rounds > self._rounds(run["id"]):
                 continue
             self.store.meta(f"whole:{run['id']}:{pack.id}", str(rounds + 1))
             self.store.event("review", f"Comprobando el resultado completo: {pack.manifest['title'].lower()}", run["id"])
@@ -1085,7 +1125,11 @@ class Engine:
                 self.store.insert("gates", ts=time.time(), run_id=run["id"], task_id=None, gate=res["gate"], verdict=res["verdict"], result=res)
                 self.store.event("gate", f"resultado completo: {res['gate']} {res['verdict']}"
                                  + (f" · {res['skip_reason']}" if res["verdict"] == "SKIPPED" else f" · {res['summary']}"), run["id"])
-            if bad := [r for r in results if gate.blocks(r)]:
+            bad = [r for r in results if gate.blocks(r)]
+            if bad and rounds >= self._rounds(run["id"]):
+                self.store.event("review", "El resultado completo aún tiene avisos y no quedan vueltas: "
+                                 + "; ".join(r["summary"] for r in bad), run["id"])
+            elif bad:
                 owner = next((t for t in reversed(owners) if pack.id in t["packs"]), owners[-1])
                 if preview:
                     self.store.update("tasks", owner["id"], preview=preview)

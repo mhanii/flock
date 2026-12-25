@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 import time
 import unittest
+from unittest import mock
 
 from flock.common import gate, git, paths
-from flock.control import mail
+from flock.control import engine, mail
 from tests.helpers import TeamTest, plan, reply, task
 
 READ = ["python", "-c"]
@@ -102,6 +103,60 @@ class Checks(TeamTest):
         self.assertEqual(self.on_branch("a.html"), "<p>dos</p>")
         self.assertEqual(len(self.store.all("SELECT * FROM turns WHERE kind='worker'")), 2, "one correction for both")
         self.assertEqual({g["verdict"] for g in self.store.all("SELECT * FROM gates WHERE gate='eyes:sounds'")}, {"SKIPPED"})
+
+    def looks(self, *verdicts, rounds: int, extra=()) -> list[str]:
+        """Each review answers the next verdict: a list of severities, empty to approve. Each correction writes the next version.
+        Returns the versions that were reviewed, in order."""
+        self.session.config["critic"].update(mode="task")
+        self.agents(*extra, *({"match": f"You review a change(?s:.*)v = {n}\\b", "reply": {
+            "verdict": "REVISE" if found else "PASS", "summary": f"mirada {n}", "issues": [
+                {"severity": s, "file": "a.py", "line": 1, "rule": "bug", "message": f"fallo {n}.{k}", "fix_hint": None} for k, s in enumerate(found)]}}
+            for n, found in enumerate(verdicts, 1)),
+            *({"match": f"Task: a \\(continued(?s:.*)fallo {n}\\.", "write": {"a.py": f"v = {n + 1}\n"}, "reply": reply()} for n in range(1, len(verdicts) + 1)),
+            {"match": "Task: a", "write": {"a.py": "v = 1\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")), rounds=rounds)
+        self.start_engine()
+        self.question("merge")
+        return [g["result"]["summary"] for g in self.store.all("SELECT * FROM gates WHERE gate='critic' ORDER BY id")]
+
+    def test_the_last_correction_is_reviewed_too(self):
+        self.assertEqual(len(self.looks(["P1"], [], rounds=1)), 2)
+        self.assertEqual(self.on_branch("a.py"), "v = 2\n")
+
+    def test_corrections_stop_at_the_limit(self):
+        self.assertEqual(len(self.looks(["P0", "P1"], ["P0"], ["P1"], [], rounds=2)), 3)
+        self.assertEqual(self.on_branch("a.py"), "v = 3\n")
+
+    def test_a_worse_correction_is_thrown_away(self):
+        self.assertEqual(len(self.looks(["P0"], ["P1"], ["P0", "P1"], [], rounds=5)), 3, "it stops when it gets worse")
+        self.assertEqual(self.on_branch("a.py"), "v = 2\n")
+        self.assertIn("fallo 2.0", self.question("merge")["text"], "the person knows what is left")
+
+    def test_many_rounds_are_not_a_stalled_task(self):
+        self.assertEqual(len(self.looks(*[["P1"]] * 5, [], rounds=6)), 6)
+        self.assertEqual(self.on_branch("a.py"), "v = 6\n")
+
+    def test_going_back_never_loses_what_the_person_asked(self):
+        """The message arrives with the correction, so the version before it is no longer a candidate."""
+        original, sent = engine.Engine._gate_failed, []
+
+        def failed(eng, task, res, **more):
+            if not sent:
+                sent.extend(mail.send(self.store, run_id=task["run_id"], sender="human", to="a", type="feedback", text="en rojo"))
+            original(eng, task, res, **more)
+        with mock.patch.object(engine.Engine, "_gate_failed", failed):
+            self.assertEqual(len(self.looks(["P1"], ["P0", "P0"], [], rounds=1)), 3)
+        self.assertEqual(self.on_branch("a.py"), "v = 3\n")
+
+    def test_a_rejected_finding_is_not_reviewed_twice(self):
+        self.session.config["critic"]["mode"] = "task"
+        self.agents({"match": "You review a change", "reply": self.REVISE},
+                    {"match": "Task: a \\(continued", "reply": reply(summary="y no hace falta")},
+                    {"match": "Task: a", "write": {"a.py": "x = 1\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(len(self.store.all("SELECT * FROM gates WHERE gate='critic'")), 1)
 
     def test_one_commit_per_task(self):
         self.session.config["critic"]["mode"] = "task"

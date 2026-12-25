@@ -200,6 +200,7 @@ max_budget_usd = 10         # por trabajo; solo cuentan las cuentas de API
 
 [critic]
 mode = "final"              # off, final o task
+rounds = 2                  # correcciones como máximo tras las revisiones de cada tarea. Para un solo trabajo: flk run --rounds 4
 
 [packs]
 frontend = "full"
