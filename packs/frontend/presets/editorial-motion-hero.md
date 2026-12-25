@@ -2,7 +2,8 @@ Preset: editorial-motion-hero
 Tags: editorial, landing, hero, showcase, motion, transition, portfolio, gallery, studio, agency, launch, brand, event, photography, music, restaurant, food, hotel, cafe, bakery, 3d
 Source: curated
 Dials: variance=8/10 | motion=7/10 | density=4/10
-Recipes: motion-physics, procedural-3d-shaders, components-registry
+Recipes:
+Technique: gsap
 
 # Design Contract: Editorial Motion Hero
 

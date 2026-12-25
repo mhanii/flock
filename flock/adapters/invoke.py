@@ -114,6 +114,7 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
                 "schema_text": json.dumps(_plain_schema(turn.schema)) if schema_file else ""})
     child_env = proc.clean_env(env, drop_store_aliases=manifest.get("drop_store_aliases", False))
     child_env["FLOCK_WORKER"] = "1"
+    child_env["FLOCK_HOME"] = str(paths.user_home())  # An account with its own HOME would look for our tools in an empty folder.
     child_env["PWD"] = str(workspace)  # OpenCode trusts it over the real folder, and would edit the caller's project.
     if tool == "mock":
         child_env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])

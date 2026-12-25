@@ -208,6 +208,17 @@
           },
           "images_from": {
             "type": "string"
+          },
+          "images": {
+            "type": "string",
+            "description": "Only the pictures whose name matches. With none, the review is skipped."
+          },
+          "attach": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Files of the pack that go after the rubric."
           }
         }
       }

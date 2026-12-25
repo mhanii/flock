@@ -8,6 +8,8 @@ import sys
 
 from flock.common import paths, proc
 
+import detector
+
 # Open it for real: on Linux the browser can be downloaded and still lack system libraries.
 PROBE = ("require('playwright').chromium.launch().then(b => b.close()).then(() => process.exit(0), "
          "e => { console.error(String(e).slice(0, 4000)); process.exit(3) })")
@@ -46,7 +48,16 @@ def _step(title: str, argv: list[str], timeout: float) -> bool:
     return done.code == 0
 
 
+def _extras() -> bool:
+    """Design help that is too big to travel with Flock. Without it the pack still works, so a failure only prints its reason."""
+    import taste
+    detector.install()
+    taste.install()
+    return True
+
+
 def main() -> int:
+    import taste  # Here, because it uses this module.
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Only report whether it is installed")
     args = parser.parse_args()
@@ -56,7 +67,7 @@ def main() -> int:
               + " Instálalo desde https://nodejs.org y repite el comando.")
         return 1
     home = node_home()
-    if ready(home / "node_modules"):
+    if ready(home / "node_modules") and (detector.program() and taste.ready() or not args.check and _extras()):
         print(f"La revisión visual está lista ({home}).")
         return 0
     if args.check:
@@ -75,6 +86,7 @@ def main() -> int:
         else:
             print("La instalación no se ha completado." + (f"\n{opened.output[-600:]}" if opened else ""))
         return 1
+    _extras()
     print(f"Listo. La revisión visual está instalada en {home}.")
     return 0
 

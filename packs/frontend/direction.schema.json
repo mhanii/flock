@@ -7,6 +7,7 @@
   "subject",
   "brand",
   "asked",
+  "format",
   "ambition",
   "recipes",
   "options",
@@ -115,17 +116,13 @@
     "type": "string",
     "enum": [
      "agentic-ui",
-     "anti-slop-craft",
      "characters",
      "charts-data-viz",
-     "components-registry",
-     "motion-physics",
-     "procedural-3d-shaders",
      "showcase-story"
     ]
    },
-   "minItems": 1,
-   "maxItems": 3
+   "minItems": 0,
+   "maxItems": 2
   },
   "options": {
    "type": "array",
@@ -142,10 +139,14 @@
      "type",
      "shape",
      "dials",
+     "composition_id",
+     "facts",
+     "words",
      "composition",
      "first_view_desktop",
      "first_view_mobile",
      "signature",
+     "technique",
      "motion",
      "characters",
      "avoid"
@@ -174,7 +175,7 @@
        "type": "string"
       },
       "minItems": 1,
-      "maxItems": 7
+      "maxItems": 10
      },
      "palette": {
       "type": "object",
@@ -363,7 +364,35 @@
      "motion": {
       "type": "array",
       "items": {
-       "type": "string"
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "id",
+        "trigger",
+        "duration_ms",
+        "what"
+       ],
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "trigger": {
+         "type": "string",
+         "enum": [
+          "load",
+          "click",
+          "hover",
+          "scroll",
+          "drag"
+         ]
+        },
+        "duration_ms": {
+         "type": "integer"
+        },
+        "what": {
+         "type": "string"
+        }
+       }
       },
       "minItems": 0,
       "maxItems": 6
@@ -381,6 +410,59 @@
       },
       "minItems": 0,
       "maxItems": 4
+     },
+     "technique": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "css",
+        "motion",
+        "gsap",
+        "three",
+        "webgl"
+       ]
+      },
+      "minItems": 1,
+      "maxItems": 2
+     },
+     "composition_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "facts": {
+      "type": "string"
+     },
+     "words": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "title",
+       "context",
+       "menu",
+       "action"
+      ],
+      "properties": {
+       "title": {
+        "type": "string"
+       },
+       "context": {
+        "type": "string"
+       },
+       "menu": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "minItems": 1,
+        "maxItems": 4
+       },
+       "action": {
+        "type": "string"
+       }
+      }
      }
     }
    },
@@ -393,6 +475,17 @@
     1,
     2,
     3
+   ]
+  },
+  "format": {
+   "type": "string",
+   "enum": [
+    "site",
+    "product",
+    "portfolio",
+    "place",
+    "software",
+    "dashboard"
    ]
   }
  }

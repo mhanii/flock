@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from fnmatch import fnmatch
 import hashlib
 import json
 from pathlib import Path
@@ -858,11 +859,15 @@ class Engine:
             self._gate_failed(task, results[-1])
             return
         self._commit(task, tree)
+        failed = []
         for res in self._reviews(run, task, tree, base, results):
             self._record(task, res)
-            if res["verdict"] == "FAIL":
-                self._gate_failed(task, res)
-                return
+            failed += [res] if res["verdict"] == "FAIL" else []
+        if failed:  # Every reviewer has spoken: the author fixes everything in one go.
+            self._gate_failed(task, failed[0] if len(failed) == 1 else gate.result(
+                " + ".join(r["gate"] for r in failed), "FAIL", "\n".join(r["summary"] for r in failed),
+                issues=[i for r in failed for i in r["issues"]]))
+            return
         if self.store.run(run["id"])["level"] == "L0":
             stat = _stat(tree, base)
             self._pause(task, "delivery", f"{task['key']} está lista: {task['summary']}\n{stat}\nRevisa con: flk diff {task['key']}",
@@ -895,14 +900,15 @@ class Engine:
             return
         for pack, spec in [(p, s) for p in packs for s in p.gates if s["stage"] == "llm"]:
             source = next((r for r in results if r["gate"] == spec.get("images_from")), None)
-            images = [p for p in (source or {}).get("evidence_paths", []) if Path(p).is_file()]
+            images = [p for p in (source or {}).get("evidence_paths", []) if Path(p).is_file() and fnmatch(Path(p).name, spec.get("images", "*"))]
             if source is not None and not images:
                 yield gate.result(spec["id"], "SKIPPED", skip_reason="no hay capturas")
                 continue
             if task and self._times(task, spec["id"]) >= MAX_REVIEWS:
                 continue
             design = next((tree / f for f in pack.protected if (tree / f).is_file()), None)
-            prompt = review.visual_prompt((pack.path / spec["rubric"]).read_text(encoding="utf-8"), run["goal"],
+            rubric = "\n\n".join((pack.path / f).read_text(encoding="utf-8") for f in (spec["rubric"], *spec.get("attach", [])))
+            prompt = review.visual_prompt(rubric, run["goal"],
                                           design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""))
             yield self._review(run, task, spec["id"], prompt, tree, [], images)
 

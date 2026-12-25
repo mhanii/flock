@@ -5,7 +5,7 @@ import json
 import time
 import unittest
 
-from flock.common import git
+from flock.common import gate, git, paths
 from flock.control import mail
 from tests.helpers import TeamTest, plan, reply, task
 
@@ -65,6 +65,43 @@ class Checks(TeamTest):
         self.assertEqual([t["escalated"] for t in turns], [0, 1])
         self.assertEqual(turns[1]["effort"], "high")
         self.assertEqual(turns[0]["account"], turns[1]["account"])
+
+    def test_two_reviewers_speak_before_the_author_corrects(self):
+        """Each sees only its own pictures, a review without pictures is skipped, and their findings arrive together."""
+        folder = paths.user_home() / "packs" / "eyes"
+        folder.mkdir(parents=True)
+        shot = ("import json, pathlib, sys\nout = pathlib.Path(sys.argv[1])\nshots = [out / 'page.png', out / 'motion_x.png']\n"
+                "[s.write_bytes(b'x') for s in shots]\n"
+                "print(json.dumps({**json.loads(sys.argv[2]), 'evidence_paths': [str(s) for s in shots]}))\n")
+        (folder / "shot.py").write_text(shot, encoding="utf-8")
+        for name in ("LOOKS", "MOVES", "SOUNDS"):
+            (folder / f"{name}.md").write_text(f"You judge {name}", encoding="utf-8")
+        (folder / "bar.md").write_text("THE BAR", encoding="utf-8")
+        reviews = [{"id": f"eyes:{n.lower()}", "stage": "llm", "rubric": f"{n}.md", "images_from": "eyes:shot", "images": p, "attach": ["bar.md"]}
+                   for n, p in (("LOOKS", "page*"), ("MOVES", "motion_*"), ("SOUNDS", "*.wav"))]
+        (folder / "pack.json").write_text(json.dumps({
+            "schema_version": 1, "id": "eyes", "version": "1", "title": "Eyes", "description": "x", "applies_to": ["**/*.html"], "default_variant": "all",
+            "variants": {"all": {"title": "All", "gates": ["eyes:shot", *[r["id"] for r in reviews]]}},
+            "gates": [{"id": "eyes:shot", "stage": "runtime", "command": ["{python}", "{pack}/shot.py", "{artifacts}", json.dumps(gate.result("eyes:shot", "PASS"))]},
+                      *reviews]}), encoding="utf-8")
+        self.session.config["packs"] = {"eyes": True}
+        self.session.config["critic"]["mode"] = "final"
+
+        def issue(text):
+            return {"verdict": "REVISE", "summary": text, "issues": [
+                {"severity": "P1", "file": None, "line": None, "rule": "x", "message": text, "fix_hint": None}]}
+        self.agents(
+            {"match": "You judge LOOKS(?s:.*)THE BAR", "times": 1, "reply": issue("the title is small")},
+            {"match": "You judge MOVES(?s:.*)THE BAR", "times": 1, "reply": issue("the box jumps")},
+            {"match": "You judge|You review", "reply": {"verdict": "PASS", "summary": "bien", "issues": []}},
+            {"match": "the title is small(?s:.*)the box jumps", "write": {"a.html": "<p>dos</p>"}, "reply": reply()},
+            {"match": "Task: a", "write": {"a.html": "<p>uno</p>"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", scope=["a.html"], packs=["eyes"])))
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(self.on_branch("a.html"), "<p>dos</p>")
+        self.assertEqual(len(self.store.all("SELECT * FROM turns WHERE kind='worker'")), 2, "one correction for both")
+        self.assertEqual({g["verdict"] for g in self.store.all("SELECT * FROM gates WHERE gate='eyes:sounds'")}, {"SKIPPED"})
 
     def test_one_commit_per_task(self):
         self.session.config["critic"]["mode"] = "task"

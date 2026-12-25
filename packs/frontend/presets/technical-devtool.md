@@ -2,7 +2,8 @@ Preset: technical-devtool
 Tags: devtool, cli, api, telemetry, monitoring, logs, developer, code, infra, agent, database, deployment
 Source: curated
 Dials: variance=3/10 | motion=4/10 | density=8/10
-Recipes: agentic-ui, components-registry
+Recipes: agentic-ui
+Technique: css
 
 # Design Contract: Technical DevTool
 

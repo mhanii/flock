@@ -41,13 +41,13 @@ class Pack:
             scope.allowed(f, ["**/" + p for p in self.manifest["applies_to"]]) for f in changed
             if not f.lower().endswith((".lock", "lock.json", "lock.yaml")))
 
-    def run(self, argv: list[str], cwd: Path, values: dict, timeout: float = 120) -> proc.Done:
+    def run(self, argv: list[str], cwd: Path, values: dict, timeout: float = 120, env: dict | None = None) -> proc.Done:
         table = {"python": sys.executable, "pack": str(self.path), "variant": self.variant,
                  "workspace": str(cwd), **values}
         for key, value in table.items():
             argv = [a.replace("{" + key + "}", str(value)) for a in argv]
         root = str(Path(__file__).resolve().parents[2])
-        env = proc.clean_env({"PYTHONPATH": os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH")))),
+        env = proc.clean_env({**(env or {}), "PYTHONPATH": os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH")))),
                               "PYTHONDONTWRITEBYTECODE": "1", "FLOCK_HOME": str(paths.user_home())})
         return proc.run(argv, cwd=cwd, timeout=timeout, env=env)
 

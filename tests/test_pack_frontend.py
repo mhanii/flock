@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import threading
 import unittest
 from unittest import mock
 
@@ -21,14 +26,20 @@ for entry in (ROOT, PACK, PACK / "foundation"):
 
 from flock.common import schema  # noqa: E402
 
+import catalog  # noqa: E402
 import context  # noqa: E402
 import direction  # noqa: E402
 import design_recipes  # noqa: E402
 import design_selector as selector  # noqa: E402
+import detector  # noqa: E402
 import foundation  # noqa: E402
 import install  # noqa: E402
 import palette  # noqa: E402
 import references  # noqa: E402
+import skills  # noqa: E402
+import taste  # noqa: E402
+
+TASTE_IS_HERE = taste.ready()
 import slop_lint  # noqa: E402
 import visual_check  # noqa: E402
 
@@ -70,11 +81,16 @@ FINE = {
 }
 
 
+COMPOSITIONS = {"Bagel Fat One": "section", "Unbounded": "terrain", "Rubik Mono One": "stencil"}
+
+
 def option(name: str, font: str, bg: str, accent: str, *, dark: bool = False) -> dict:
     ink, paper = ("#F4F4F0", "#1B1D22") if dark else ("#17181A", "#FFFFFF")
     return {
         "name": name, "idea": "El expediente viaja por la mesa de pata en pata hasta la persona que decide. " * 2, "why": "Se entiende sin leer.",
-        "references": ["family", "sentry"], "story": ["Hero: what the company does", "How data becomes a decision", "The team at work on a case", "Try it"],
+        "references": ["family", "sentry"], "story": ["Hero: what the company does", "How data becomes a decision", "Where the data comes from", "The team at work on a case", "Try it", "Contact"],
+        "composition_id": COMPOSITIONS[font], "facts": "Agents read customer data and prepare decisions for people", "words": {
+            "title": "Tus datos deciden contigo", "context": "Cada propuesta llega con sus pruebas.", "menu": ["Cómo funciona"], "action": "Ver un caso"},
         "palette": {"bg": bg, "surface": paper, "surface_elevated": paper, "border": "#8A8A80", "text_primary": ink, "text_secondary": ink,
                     "accent": accent, "accent_fg": "#FFFFFF", "success": "#15803D", "warn": "#92600A", "danger": "#B42318",
                     "extra": [{"name": "Cangrejo", "hex": "#D9482B", "use": "The crab"}, {"name": "Caballo", "hex": "#7A5230", "use": "The horse"}]},
@@ -83,7 +99,8 @@ def option(name: str, font: str, bg: str, accent: str, *, dark: bool = False) ->
         "shape": {"control_px": 14, "panel_px": 24, "edges": "2px ink outline, hard bottom edge on buttons"},
         "dials": {"variance": 8, "motion": 8, "density": 4}, "composition": "One long desk crosses the screen and bleeds off both sides. " * 6,
         "first_view_desktop": "The desk with four animals at work and the letter in flight. " * 5, "first_view_mobile": "One animal at a time. " * 6,
-        "signature": "The letter lands, each animal stamps it and passes it on. " * 6, "motion": ["Letter: translate along the desk, 600ms ease-out"] * 5,
+        "signature": "The letter lands, each animal stamps it and passes it on. " * 6, "motion": [{"id": f"letter-{n}", "trigger": "click", "duration_ms": 600, "what": "The letter moves along the desk, ease-out"} for n in range(5)],
+        "technique": ["css"],
         "characters": "Round heads, two dots for eyes, one prop each. " * 9, "avoid": ["robots", "chat bubbles"]}
 
 
@@ -92,7 +109,7 @@ ANSWER = {
                 "audience": "Equipos de operaciones", "proof": "Cada propuesta cita los registros que ha leído",
                 "understand": ["Convertimos tus datos en decisiones", "Siempre decides tú"]},
     "brand": {"given": None, "suggestions": [{"name": n, "why": "Corto y serio"} for n in ("Veredia", "Datum Uno", "Criba")]},
-    "asked": ["Avatares de animales muy graciosos y amigables", "Que el usuario acepte o modifique la sugerencia"], "ambition": "showcase",
+    "asked": ["Avatares de animales muy graciosos y amigables", "Que el usuario acepte o modifique la sugerencia"], "ambition": "showcase", "format": "site",
           "recipes": ["characters", "showcase-story"], "recommended": 2, "options": [
               option("La mesa larga", "Bagel Fat One", "#FFFFFF", "#B4441C"), option("Turno de noche", "Unbounded", "#14161B", "#F2A65A", dark=True),
               option("Sello de goma", "Rubik Mono One", "#BFE3C6", "#1F3D8A")]}
@@ -102,8 +119,18 @@ def exists(font: str) -> str:
     return "" if font == "Nope Sans" else font.replace(" ", "+") + ":wght@400;700"
 
 
+class Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
 class PackTests(unittest.TestCase):
     def setUp(self):
+        # The same result with and without Taste on this computer. Its own test uses the real one.
+        for name, value in (("ids", {"section", "terrain", "stencil"}), ("ready", False), ("propose", ([], []))):
+            patch = mock.patch.object(taste, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -141,7 +168,7 @@ class PackTests(unittest.TestCase):
         for step in ("brief", "check", "apply"):
             self.assertTrue((PACK / manifest["direction"][step][1].replace("{pack}/", "")).is_file())
         recipes = json.loads((PACK / manifest["direction"]["schema"]).read_text(encoding="utf-8"))["properties"]["recipes"]["items"]["enum"]
-        self.assertEqual(sorted(recipes), sorted(design_recipes.RECIPES))
+        self.assertEqual(sorted([*recipes, "webgl-in-a-page"]), sorted(design_recipes.RECIPES), "the technique brings WebGL, not the director")
 
     def test_import_boundary(self):
         for path in PACK.rglob("*.py"):
@@ -227,10 +254,101 @@ class PackTests(unittest.TestCase):
             self.write("DESIGN.md", selector.select("analytics", preset=item["id"])[1])
             text = context.build(self.root, task)
             self.assertLessEqual(len(text), context.LIMIT, item["id"])
-            for part in ("--accent:", "Font pairing", "Spacing scale", "Recipe: charts-data-viz", "foundation.py"):
+            for part in ("--accent:", "Font pairing", "Spacing scale", "flock/charts-data-viz.md", "craft-floor.md", "foundation.py"):
                 self.assertIn(part, text, item["id"])
         backend = self.write("task.json", json.dumps({"title": "Add login endpoint", "what": "JWT", "scope": ["api/auth.py"], "role": "backend"}))
         self.assertEqual(self.pack("context.py", "--workspace", self.root, "--task-file", backend).stdout, "")
+
+    def test_catalog_offers_few_and_fitting_pieces(self):
+        for entry in json.loads(catalog.FILE.read_text(encoding="utf-8")).values():
+            self.assertTrue(all(entry[k] for k in ("name", "license", "for", "find", "add")), entry)
+        agents = "Ambition: product\nFormat: dashboard\nTechnique: motion\n"
+        self.assertEqual([c["name"] for c in catalog.choose(agents, ["agentic-ui"], self.root)], ["Transitions.dev"], "plain HTML gets no React")
+        self.write("web/package.json", '{"dependencies": {"react": "19"}}')
+        self.assertEqual([c["name"] for c in catalog.choose(agents, ["agentic-ui"], self.root)], ["affectUI", "BoardUI", "beUI"])
+        self.assertEqual([c["name"] for c in catalog.choose("Technique: webgl\nFormat: site", ["charts-data-viz"], self.root)], ["Evil Charts", "Paper Shaders", "beUI"])
+        self.assertLess(len(catalog.block(agents, ["agentic-ui"], self.root)), 1400)
+        self.assertEqual(catalog.block("Ambition: utility", [], self.root), "")
+
+    def test_skills_are_word_for_word(self):
+        """Nobody edits what other people wrote: our rules go in our files. To update one, copy its folder and its new hash."""
+        for name, source in skills.sources().items():
+            self.assertEqual(skills.digest(skills.HOME / name), source["sha256"], name)
+            self.assertTrue((skills.HOME / name / "LICENSE").is_file(), name)
+            self.assertRegex(source["commit"], r"^[0-9a-f]{40}$")
+            self.assertIn(source["repository"].split("github.com/")[1], (ROOT / "NOTICE.md").read_text(encoding="utf-8"))
+
+    def test_each_design_gets_its_skills_and_no_rival_ones(self):
+        beat = "- Motion `{}` ({}, 900 ms): x\n"
+        for technique in ("css", "motion", "gsap", "three", "webgl", "gsap, three"):
+            for kind, ambition, dial in (("tool", "utility", 2), ("product", "product", 5), ("company", "showcase", 9)):
+                for triggers in ((), ("scroll", "drag", "click")):
+                    self.write("package.json", '{"dependencies": {"react": "19"}}')
+                    design = f"Kind: {kind}\nAmbition: {ambition}\nTechnique: {technique}\nDials: variance=5/10 | motion={dial}/10 | density=5/10\n" + "".join(
+                        beat.format(t, t) for t in triggers)
+                    self.assertEqual(skills.choose(design + "Format: site\n", self.root, composed=True)[0][0], skills.TASTE)
+                    self.assertNotIn(skills.TASTE, sum(skills.choose(design + "Format: dashboard\n", self.root, composed=True), []), "tools are Impeccable's")
+                    read, later = skills.choose(design, self.root)
+                    names = [n for n, _ in read + later]
+                    self.assertEqual(len(names), len(set(names)), "listed twice")
+                    self.assertLessEqual(len(read), 3, (technique, ambition, triggers))
+                    text = skills.block(design, ["characters"], self.root)
+                    self.assertLess(len(text), 3600)
+                    lent = {p.relative_to(self.root / skills.LENT).as_posix() for p in (self.root / skills.LENT).rglob("*") if p.is_file()}
+                    self.assertLessEqual({*names, "flock/characters.md"}, lent)
+                    # One owner per subject, and nothing that asks the person, picks a look or runs an installer.
+                    self.assertFalse([p for p in lent if not p.endswith(".md")])
+                    self.assertFalse(lent & {f"impeccable/reference/{n}.md" for n in ("animate", "overdrive", "new-work", "init", "document", "live", "shape")})
+                    self.assertEqual("gsap/gsap-timeline/SKILL.md" in lent, "gsap" in technique)
+                    self.assertEqual("three/threejs-fundamentals/SKILL.md" in lent, "three" in technique)
+                    self.assertEqual("emil/animate/SKILL.md" in lent, dial >= 4)
+        self.assertEqual([n for n, _ in skills.choose("Kind: tool\nAmbition: utility\nDials: motion=2/10", self.root)[0]],
+                         ["impeccable/reference/craft-floor.md", "impeccable/reference/operate.md"], "a small tool reads little")
+
+    def test_taste_is_optional_and_verified(self):
+        self.assertIn("is not in the list", " ".join(direction.problems({**ANSWER, "options": [{**ANSWER["options"][0], "composition_id": "inventada"}, *ANSWER["options"][1:]]}, lookup=exists)))
+        mock.patch.stopall()
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+            info = tarfile.TarInfo("taste-skill-x/skills/taste-skill/scripts/style.mjs")
+            info.size = 3
+            tar.addfile(info, io.BytesIO(b"bad"))
+        with mock.patch.dict(os.environ, {"FLOCK_HOME": str(self.root / "home")}), mock.patch("builtins.print"):
+            for answer in (mock.Mock(side_effect=OSError("sin red")), mock.Mock(return_value=io.BytesIO(archive.getvalue()))):
+                with mock.patch.object(taste, "urlopen", answer):
+                    self.assertFalse(taste.install())
+                self.assertFalse(taste.ready(), "neither offline nor with other files")
+            self.assertEqual(taste.propose("una web", self.root), ([], []))
+            self.assertFalse(taste.start(self.root, direction.render(ANSWER, 1, exists)))
+
+    @unittest.skipUnless(TASTE_IS_HERE and install.ready(install.node_home() / "node_modules"), "Taste Skill is not installed")
+    def test_taste_composes_the_opening(self):
+        mock.patch.stopall()
+        lines, sheets = taste.propose("Una web para un tostadero de café", self.root / "out")
+        self.assertEqual(([s.name for s in sheets], len(lines)), (["compositions-site.jpg", "compositions-dashboard.jpg"], 2))
+        self.write("DESIGN.md", direction.render(ANSWER, 1, exists))
+        text = context.build(self.root, {"title": "Portada", "what": "La web", "scope": ["index.html"]})
+        for part in ("opening is already composed", "`taste/SKILL.md`", "`emil/choreograph/SKILL.md`"):
+            self.assertIn(part, text)
+        start = self.root / taste.START
+        self.assertIn("Tus datos deciden contigo", (start / "opening.html").read_text(encoding="utf-8"))
+        self.assertIn("DESIGN.md asks for Bagel Fat One", (start / "GUIDE.txt").read_text(encoding="utf-8"))
+        self.assertTrue((start / "story" / "sequence.txt").is_file())
+        moved = self.root / "moved"  # Taste adds to some folders where the title goes: spectrum-low-left.
+        moved.mkdir()
+        self.assertTrue(taste.start(moved, direction.render(ANSWER, 1, exists).replace("Composition: section", "Composition: spectrum")))
+        self.assertIn('class="ts-spectrum"', (moved / taste.START / "opening.html").read_text(encoding="utf-8"))
+        (start / "opening.html").write_text("mío", encoding="utf-8")
+        context.build(self.root, {"title": "Portada", "what": "La web", "scope": ["index.html"]})
+        self.assertEqual((start / "opening.html").read_text(encoding="utf-8"), "mío", "work in progress is not overwritten")
+
+    def test_detector_is_optional_and_verified(self):
+        page = self.write("site/a.html", "<style>.x{border-left:4px solid red;border-radius:12px;padding:20px}</style><h1>Hola</h1><div class='x'>Uno</div>")
+        with mock.patch.dict(os.environ, {"FLOCK_HOME": str(self.root / "home")}), mock.patch("builtins.print"):
+            self.assertEqual(detector.scan(page.parent, [page]), [])
+            with mock.patch.object(detector, "urlopen", return_value=io.BytesIO(b"another program")):
+                self.assertFalse(detector.install())
+            self.assertIsNone(detector.program(), "a file with another hash is never kept")
 
     def test_direction_becomes_a_design_that_the_task_can_read(self):
         self.assertEqual(direction.problems(ANSWER, lookup=exists), [])
@@ -250,9 +368,10 @@ class PackTests(unittest.TestCase):
             self.write("DESIGN.md", text)
             seen = context.build(self.root, {"title": "Portada", "what": "La web", "scope": ["index.html"]})
             self.assertLessEqual(len(seen), context.SHOWCASE)
-            for part in ("This is: Una empresa cuyos agentes", "must understand (2)", "Brand name: `Veredia` (provisional", "Part 4:", "Signature moment", "Characters:", "--cangrejo", "Recipe: characters", "Recipe: showcase-story", "look.py", "foundation.py"):
+            for part in ("This is: Una empresa cuyos agentes", "must understand (2)", "Brand name: `Veredia` (provisional", "Part 4:", "Signature moment", "Characters:", "--cangrejo", "flock/characters.md", "flock/showcase-story.md", "emil/animate/SKILL.md", "emil/choreograph/SKILL.md", "look.py", "foundation.py"):
                 self.assertIn(part, seen)
         self.assertEqual(visual_check.motion_dial(self.root / "DESIGN.md"), 8)
+        self.assertEqual(visual_check.beats(self.root / "DESIGN.md")[1], {"id": "letter-1", "trigger": "click", "duration_ms": 600})
 
     def test_direction_rejects_what_a_director_must_fix(self):
         def wrong(change, **more):
@@ -269,7 +388,9 @@ class PackTests(unittest.TestCase):
         self.assertEqual(wrong(lambda a: a["brand"].update(given="Criba", suggestions=[]), goal="Somos Criba, una empresa"), "")
         self.assertIn("suggest at least three", wrong(lambda a: a["brand"].update(suggestions=[])))
         self.assertIn("title of an option", wrong(lambda a: a["brand"]["suggestions"][0].update(name="Turno de noche")))
-        self.assertIn("at least four parts", wrong(lambda a: a["options"][0].update(story=["Demo"])))
+        self.assertIn("at least six parts", wrong(lambda a: a["options"][0].update(story=["Demo"])))
+        self.assertIn("same id", wrong(lambda a: a["options"][0]["motion"][1].update(id="letter-0")))
+        self.assertIn("not a real duration", wrong(lambda a: a["options"][0]["motion"][0].update(duration_ms=0)))
         faint = copy.deepcopy(ANSWER["options"][0]["palette"]) | {"text_secondary": "#CCCCCC", "accent": "#FFE9A8"}
         self.assertEqual(palette.contrast_errors(direction.tokens(faint)), [], "contrast is repaired, not argued about")
 
@@ -323,8 +444,8 @@ class PackTests(unittest.TestCase):
             code, result = check.result()
             seen = look.result()
         self.assertEqual((code, result["verdict"]), (0, "PASS"), result)
-        self.assertEqual([Path(p).name for p in result["evidence_paths"]][2], "1_home_motion.jpg")
-        self.assertEqual(seen.stdout.strip(), "Open: .flock/design/look.jpg, .flock/design/look-motion.jpg", seen.stderr)
+        self.assertEqual([Path(p).name for p in result["evidence_paths"]][2], "motion_desktop_click.jpg")
+        self.assertEqual(seen.stdout.strip(), "Open: .flock/design/look.jpg, .flock/design/motion_desktop_click.jpg, .flock/design/motion_mobile_click.jpg", seen.stderr)
         page.write_text(CLEAN.replace("<main>", '<main><p style="color:#CCC">Casi invisible</p>'), encoding="utf-8")
         with ThreadPoolExecutor() as pool:
             check, look = pool.submit(self.gate, "visual_check.py", *args), pool.submit(self.pack, "look.py", "--workspace", page.parent)
@@ -333,6 +454,31 @@ class PackTests(unittest.TestCase):
         self.assertEqual((code, {i["rule"] for i in result["issues"] if i["severity"] == "P0"}), (1, {"no_motion", "axe:color-contrast"}))
         for rule in ("no_motion", "axe:color-contrast"):
             self.assertIn(f"Fix before delivering: {rule}", seen.stdout)
+
+    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    def test_motion_faults(self):
+        """One page per fault and clean pages made with different techniques. Each must get exactly its own verdict."""
+        cases = json.loads((ROOT / "tests" / "motion" / "cases.json").read_text(encoding="utf-8"))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(ROOT / "tests" / "motion")))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def film(name: str) -> tuple[str, dict]:
+            out = self.root / name
+            out.mkdir()
+            config = self.write(f"{name}/config.json", json.dumps({
+                "url": f"http://127.0.0.1:{server.server_port}/{name}.html", "out": str(out), "beats": [cases[name]["beat"]]}))
+            done = subprocess.run(["node", str(PACK / "motion_capture.cjs"), str(config)], capture_output=True, text=True,
+                                  env=install.node_env(install.node_home() / "node_modules"), timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return name, json.loads((out / "motion.json").read_text(encoding="utf-8"))
+        with ThreadPoolExecutor(4) as pool:
+            for name, seen in pool.map(film, cases):
+                expected = {r for r in cases[name]["expect"] if seen["gpu"] or r != "motion.jank"}
+                with self.subTest(name):
+                    self.assertEqual({i["rule"] for i in seen["issues"] if seen["gpu"] or i["rule"] != "motion.jank"}, expected, seen["issues"])
+                    self.assertEqual(bool(seen["strips"]), name != "bad_missing")
 
     def test_recipes_and_foundation(self):
         for recipe in design_recipes.RECIPES:

@@ -2,7 +2,8 @@ Preset: minimal-monochrome
 Tags: minimal, studio, portfolio, architecture, legal, research, search, assistant, chat, focus, property, gallery, consulting, museum
 Source: curated
 Dials: variance=5/10 | motion=4/10 | density=4/10
-Recipes: anti-slop-craft, motion-physics
+Recipes:
+Technique: css
 
 # Design Contract: Minimal Monochrome
 

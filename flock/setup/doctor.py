@@ -49,7 +49,12 @@ def run(root: Path | None) -> int:
     for name, variant in config["packs"].items():
         if variant and variant != "off":
             try:
-                line(pack_admin.ready(name, variant), f"Pack {name} ({variant})", "", f"flk pack install {name} --variant {variant}")
+                fix = f"flk pack install {name} --variant {variant}"
+                ok = pack_admin.ready(name, variant)
+                line(ok, f"Pack {name} ({variant})", "", fix)
+                for account, settings in active.items() if ok else ():
+                    if settings.get("env") and not pack_admin.ready(name, variant, settings["env"]):
+                        line(False, f"  {account} no puede usarlo", "su perfil no encuentra lo instalado", fix)
             except ValueError as exc:
                 line(False, f"Pack {name}", str(exc))
     if config["verify"]["runner"] == "docker":

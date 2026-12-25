@@ -1,16 +1,21 @@
-"""Let the author see the page before delivering: one picture of the screens, one of the animation, and what would be rejected."""
+"""Let the author see the page before delivering: one picture of the screens, one of each animation, and what would be rejected."""
 from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shlex
+import shutil
 import sys
 import tempfile
 
-from flock.common import io, paths
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # The agent runs it from its own folder and shell.
 
-import visual_check
+from flock.common import io, paths  # noqa: E402
+
+import detector  # noqa: E402
+import slop_lint  # noqa: E402
+import visual_check  # noqa: E402
 
 
 def main() -> int:
@@ -22,8 +27,7 @@ def main() -> int:
     workspace = args.workspace.resolve()
     out = workspace / paths.STATE_DIR / "design"
     out.mkdir(parents=True, exist_ok=True)
-    pictures = [out / "look.jpg", out / "look-motion.jpg"]
-    for picture in pictures:
+    for picture in [out / "look.jpg", *out.glob("motion_*.jpg")]:
         picture.unlink(missing_ok=True)
     design = workspace / "DESIGN.md"
     command = [part.strip("\"'") for part in shlex.split(args.serve, posix=False)]
@@ -38,16 +42,21 @@ def main() -> int:
                 blocking = [i for i in check.result()["issues"] if i["severity"] == "P0"]
             except (visual_check.ServerError, RuntimeError):
                 blocking = []  # Some servers do not run twice at once. The pictures are what matters here.
+            for strip in Path(scratch).glob("motion_*.jpg"):
+                shutil.copy(strip, out)
     except (visual_check.Skip, visual_check.ServerError, OSError) as exc:
         print(f"Could not look at the page: {exc}")
         return 1
-    ready = [p.relative_to(workspace).as_posix() for p in pictures if p.is_file()]
+    ready = [p.relative_to(workspace).as_posix() for p in [out / "look.jpg", *sorted(out.glob("motion_*.jpg"))] if p.is_file()]
     if done.code or not ready:
         print(f"Could not look at the page: {done.output[-600:].strip()}")
         return 1
     print("Open: " + ", ".join(ready))
     for issue in blocking[:6]:
         print(f"Fix before delivering: {issue['rule']}: {io.clip(issue['message'], 260)}")
+    advice = slop_lint.lint(workspace, None, contract)[0] + detector.scan(workspace, slop_lint.ui_files(workspace))
+    for issue in sorted(advice, key=lambda i: i["severity"])[:6]:
+        print(f"Worth fixing: {issue['file']}:{issue['line'] or 1} {io.clip(issue['message'], 160)}")
     return 0
 
 

@@ -1,0 +1,16 @@
+{
+ "agents": {"name": "affectUI", "react": true, "license": "MIT", "for": "what agents do: runs, tool calls, approvals, chat",
+  "find": "npx shadcn@latest search @affectui -q \"tool call\"", "add": "npx shadcn@latest add @affectui/tool-call-card -y"},
+ "charts": {"name": "Evil Charts", "react": true, "license": "MIT", "for": "charts with character",
+  "find": "npx shadcn@latest search @evilcharts -q \"area chart\"", "add": "npx shadcn@latest add @evilcharts/recharts-area-chart -y"},
+ "dashboard": {"name": "BoardUI", "react": true, "license": "MIT, only what installs without a key", "for": "data grids, shells, filters, date pickers",
+  "find": "npx shadcn@latest view https://www.boardui.com/r/data-grid.json", "add": "npx shadcn@latest add https://www.boardui.com/r/data-grid.json -y"},
+ "interactions": {"name": "beUI", "react": true, "license": "MIT, only what installs without a key", "for": "drawers, morphing modals, sliders, animated numbers and other small interactions",
+  "find": "npx shadcn@latest search @beui -q drawer", "add": "npx shadcn@latest add @beui/drawer -y"},
+ "ai-effects": {"name": "Libraries.dev", "react": true, "license": "MIT", "for": "one effect that shows an AI at work: border-beam, thinking-orbs, bot-avatars, voice-glow",
+  "find": "npm view bot-avatars readme", "add": "npm install bot-avatars"},
+ "transitions": {"name": "Transitions.dev", "react": false, "license": "free to use in your product, not to republish as a library", "for": "51 finished CSS transitions: tabs, toast, accordion, number changes",
+  "find": "npx transitions-dev list", "add": "npx transitions-dev add tabs-sliding"},
+ "shaders": {"name": "Paper Shaders", "react": false, "license": "Apache-2.0", "for": "mesh, dithering, grain, liquid and paper backgrounds that take your colors",
+  "find": "npm view @paper-design/shaders readme", "add": "npm install @paper-design/shaders"}
+}

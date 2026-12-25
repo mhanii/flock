@@ -1,4 +1,4 @@
-"""Craft recipes: short guides picked by topic, so a task only carries the ones it needs."""
+"""Recipes of our own, picked by topic: only for what the skills in skills/ do not cover."""
 from __future__ import annotations
 
 import argparse
@@ -9,18 +9,6 @@ import unicodedata
 RECIPES_DIR = Path(__file__).resolve().parent / "recipes"
 
 RECIPES: dict[str, set[str]] = {
-    "motion-physics": {
-        "motion", "animation", "transition", "transitions", "spring", "easing", "gesture", "drawer", "modal",
-        "micro", "interaction", "interactive", "landing", "hero", "portfolio",
-    },
-    "anti-slop-craft": {
-        "design", "polish", "direction", "editorial", "minimal", "saas", "brand", "b2b", "typography",
-        "palette", "landing", "page", "blog", "pricing",
-    },
-    "components-registry": {
-        "component", "components", "button", "form", "input", "otp", "sidebar", "tabs", "dialog", "dropdown",
-        "shell", "kit", "login", "signup", "settings", "navigation", "shop", "booking",
-    },
     "charts-data-viz": {
         "chart", "charts", "graph", "analytics", "metrics", "kpi", "dashboard", "finance", "revenue", "billing",
         "invoice", "table", "data", "report", "benchmark", "timeseries", "recharts", "echarts",
@@ -35,8 +23,8 @@ RECIPES: dict[str, set[str]] = {
     "showcase-story": {
         "showcase", "demo", "story", "storytelling", "hackathon", "launch", "impressive", "interactive", "wow", "hero",
     },
-    "procedural-3d-shaders": {
-        "3d", "three", "threejs", "webgl", "shader", "shaders", "canvas", "showcase", "sculpture",
+    "webgl-in-a-page": {
+        "3d", "three", "threejs", "webgl", "shader", "shaders", "canvas", "sculpture",
     },
 }
 
@@ -98,14 +86,14 @@ def recommend(text: str, design_text: str = "", limit: int = 2) -> list[str]:
     """Recipes for a task. Its own words win; the ones named in DESIGN.md are the fallback."""
     header = re.search(r"(?im)^Recipes:\s*(.+)$", design_text)
     named = [r for r in (n.strip(" `").lower() for n in header.group(1).split(",")) if r in RECIPES] if header else []
-    if re.search(r"(?m)^Source: director$", design_text) and named:
+    technique = re.search(r"(?m)^Technique:.*\b(three|webgl)\b", design_text)
+    if technique and "webgl-in-a-page" not in named:
+        named.insert(0, "webgl-in-a-page")
+    if re.search(r"(?m)^Source: director$", design_text):
         return named[:3]  # Chosen for this project by someone who read the brief.
     words = tokens(text)
     ranked = sorted(((len(words & tags), rid) for rid, tags in RECIPES.items()), key=lambda p: (-p[0], p[1]))
-    chosen = [rid for score, rid in ranked if score]
-    for rid in named + ["anti-slop-craft", "motion-physics"]:
-        if rid not in chosen:
-            chosen.append(rid)
+    chosen = list(dict.fromkeys([rid for score, rid in ranked if score] + named))
     return chosen[:limit]
 
 

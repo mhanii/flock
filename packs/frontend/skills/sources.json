@@ -1,0 +1,30 @@
+{
+ "emil": {
+  "repository": "https://github.com/emilkowalski/skills",
+  "commit": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+  "date": "2026-12-17",
+  "license": "MIT",
+  "sha256": "d86f29f71de7fdd8f7b1e2a25a5d216d9587f79d21eab4499c4202dd34973332"
+ },
+ "impeccable": {
+  "repository": "https://github.com/pbakaus/impeccable",
+  "commit": "dfc1d237aa85aace4f0a0b5d3dfd14a41626803a",
+  "date": "2026-12-25",
+  "license": "Apache-2.0",
+  "sha256": "12d875b8c2605bcdd121b0b7708653daadcea50b50e07b37126f39a0ab070200"
+ },
+ "gsap": {
+  "repository": "https://github.com/greensock/gsap-skills",
+  "commit": "aed9cfd3277740755f6bfc1155c7aa645403b760",
+  "date": "2026-04-21",
+  "license": "MIT",
+  "sha256": "524e72c2cf2dad482231c9377c65cda2c40cc93a3210be10efa66a9c2d8ef1ab"
+ },
+ "three": {
+  "repository": "https://github.com/CloudAI-X/threejs-skills",
+  "commit": "9dd1234d3a3bbc23be6d0d46bce63c2962b940c6",
+  "date": "2026-12-23",
+  "license": "MIT",
+  "sha256": "648ae93cbb90910e0b5520d7494fc8fb5dc5954a1811fc6afe06f04bd483db66"
+ }
+}

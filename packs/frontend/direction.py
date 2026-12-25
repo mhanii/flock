@@ -15,6 +15,7 @@ from flock.common import io, schema
 import design_selector as selector
 import palette as colors
 import references
+import taste
 
 SCHEMA = Path(__file__).with_name("direction.schema.json")
 RECENT = 6
@@ -39,7 +40,13 @@ def brief(workspace: Path, goal: str, history_file: Path, out: Path, *, pictures
         {"id": s["id"], "image": str(references.image(s["id"])), "learn": s["learn"], **known[s["id"]]} for s in sites if s["id"] in known]
     shelf = [{**s, "image": str(references.image(s["id"])), **known[s["id"]]} for s in library if s["id"] in known]
     images = (references.sheets(mine, out / "yours") if mine else []) + (references.sheets(shelf, out / "library") if shelf else [])
+    composed, layouts = taste.propose(goal, out) if pictures else ([], [])
+    images = [*images[:1], *layouts, *images[1:]] if mine else [*layouts, *images]
     lines = []
+    if composed:
+        lines += ["Finished compositions from Taste Skill, for `composition_id`. The sheets named compositions show some of them on desktop and phone, "
+                  "with sample words and the type fitted to each; grey is where the picture goes. Any id of the list can be used:"]
+        lines += [f"- {c}" for c in composed] + [""]
     if mine:
         lines += ["References given by the person. They count more than the rest:"]
         lines += [f"- {m['id']}: {m['learn']}" + (f" ({m['facts']})" if m.get("facts") else "") for m in mine] + [""]
@@ -119,7 +126,13 @@ def problems(answer: dict, recent: list[dict] = (), lookup=_google, goal: str | 
         out.append("brand.suggestions: the brief gives no name, so suggest at least three")
     out += [f"brand.suggestions: '{i['name']}' is the title of an option, not a brand" for i in ideas if i["name"].strip().lower() in titles]
     if kind == "company":
-        out += [f"option {n}: a company site needs at least four parts in `story`" for n, o in enumerate(answer["options"], 1) if len(o["story"]) < 4]
+        out += [f"option {n}: a company site needs at least six parts in `story`, eight if nobody asked for less" for n, o in enumerate(answer["options"], 1) if len(o["story"]) < 6]
+    known = taste.ids()
+    used = [o["composition_id"] for o in answer["options"] if o["composition_id"]]
+    if known:
+        out += [f"option {n}: composition_id '{o['composition_id']}' is not in the list" for n, o in enumerate(answer["options"], 1) if o["composition_id"] not in known]
+        if len(set(used)) < len(used):
+            out.append("two options use the same composition_id: choose clearly different ones")
     found: dict[str, str | None] = {}
     for n, option in enumerate(answer["options"], 1):
         pal = tokens(option["palette"])
@@ -137,6 +150,10 @@ def problems(answer: dict, recent: list[dict] = (), lookup=_google, goal: str | 
             bad.append(f"'{display}' was the display font of a recent project of this person")
         if answer["ambition"] == "showcase" and not option["signature"]:
             bad.append("a showcase needs a signature moment")
+        ids = [io.slugify(m["id"], 32) for m in option["motion"]]
+        if len(set(ids)) < len(ids):
+            bad.append("two motion beats have the same id")
+        bad += [f"motion '{m['id']}': {m['duration_ms']} ms is not a real duration" for m in option["motion"] if not 60 <= m["duration_ms"] <= 20000]
         out += [f"option {n}: {b}" for b in bad]
     for a, b in ((0, 1), (0, 2), (1, 2)):
         if _alike(answer["options"][a], answer["options"][b]):
@@ -215,7 +232,10 @@ def render(answer: dict, choice: int, lookup=_google, note: str = "") -> str:
     if kind["mono_font"]:
         pairing += f" + `{kind['mono_font'].strip()}` (figures and code)"
     lines = [
-        f"Preset: {io.slugify(o['name'])}", "Source: director", f"Ambition: {answer['ambition']}",
+        f"Preset: {io.slugify(o['name'])}", "Source: director", f"Kind: {answer['subject']['kind']}", f"Ambition: {answer['ambition']}",
+        f"Technique: {', '.join(dict.fromkeys(o['technique']))}", f"Format: {answer['format']}",
+        *([f"Composition: {o['composition_id']}", f"Facts: {_flat(o['facts'], 300)}"] if o["composition_id"] else []),
+        f"Opening: {json.dumps({**o['words'], 'brand': brand_name(answer, note)[0]}, ensure_ascii=False)}",
         f"Dials: variance={dials['variance']}/10 | motion={dials['motion']}/10 | density={dials['density']}/10",
         f"Recipes: {', '.join(dict.fromkeys(answer['recipes']))}", f"References: {', '.join(o['references'])}", "",
         f"# Design Contract: {_flat(o['name'], 60)} (label of this look, not a brand)", "", "## 0. What this is",
@@ -235,11 +255,12 @@ def render(answer: dict, choice: int, lookup=_google, note: str = "") -> str:
         selector.SECTIONS[2], *[f"- Part {n}: {_flat(s, 260)}" for n, s in enumerate(o["story"], 1)], f"- Composition: {_flat(o['composition'], 900)}", f"- Spacing scale (4px base): `{space}`",
         f"- Border radius: `{_between(shape['control_px'], 0, 40)}px` controls, `{_between(shape['panel_px'], 0, 64)}px` panels",
         f"- Edges: {_flat(shape['edges'], 260)}", "",
-        selector.SECTIONS[3], f"- Desktop (`1440x900`): {_flat(o['first_view_desktop'], 800)}",
+        selector.SECTIONS[3], f"- Words: \"{_flat(o['words']['title'], 120)}\" · {_flat(o['words']['context'], 200)} · action \"{_flat(o['words']['action'], 40)}\"",
+        f"- Desktop (`1440x900`): {_flat(o['first_view_desktop'], 800)}",
         f"- Mobile (`390x844`): {_flat(o['first_view_mobile'], 600)}", "", "## 5. Signature, Motion & Characters"]
     if o["signature"] and answer["ambition"] != "utility":
         lines.append(f"- Signature moment: {_flat(o['signature'], 1000)}")
-    lines += [f"- Motion: {_flat(m, 320)}" for m in o["motion"][:6]] or ["- Motion: only feedback on controls, `160ms`"]
+    lines += [f"- Motion `{io.slugify(m['id'], 32)}` ({m['trigger']}, {m['duration_ms']} ms): {_flat(m['what'], 320)}" for m in o["motion"][:6]] or ["- Motion: only feedback on controls, `160ms`"]
     if o["characters"]:
         lines.append(f"- Characters: {_flat(o['characters'], 1100)}")
     lines += [f"- Avoid: {_flat(a, 200)}" for a in o["avoid"]]

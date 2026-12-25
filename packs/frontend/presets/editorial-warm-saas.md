@@ -2,7 +2,8 @@ Preset: editorial-warm-saas
 Tags: notes, reading, writing, journal, knowledge, docs, productivity, blog, notebook, book, education, course, wellness, meditation, health, clinic, plant, magazine, newsletter
 Source: curated
 Dials: variance=6/10 | motion=4/10 | density=4/10
-Recipes: anti-slop-craft, components-registry
+Recipes:
+Technique: css
 
 # Design Contract: Editorial Warm SaaS
 

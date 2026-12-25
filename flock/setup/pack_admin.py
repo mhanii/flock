@@ -21,11 +21,11 @@ def _pack(name: str, variant: str | None) -> packs.Pack:
     return packs.Pack(path, manifest, variant)
 
 
-def ready(name: str, variant: str) -> bool:
-    """Whether what the variant needs (a browser, for example) is installed."""
+def ready(name: str, variant: str, env: dict | None = None) -> bool:
+    """Whether what the variant needs (a browser, for example) is installed. `env`: as seen from an account with its own profile."""
     pack = _pack(name, variant)
     check = pack.manifest["variants"][variant].get("check")
-    return not check or pack.run(check, Path(tempfile.gettempdir()), {}, timeout=60).code == 0
+    return not check or pack.run(check, Path(tempfile.gettempdir()), {}, timeout=60, env=env).code == 0
 
 
 def install(name: str, variant: str | None = None, *, project: Path | None = None) -> str:

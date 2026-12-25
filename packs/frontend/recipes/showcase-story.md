@@ -17,7 +17,7 @@
 - Sections after the hero each prove one claim with a different composition: a close-up, a comparison, a list you can operate.
 
 ## Technique
-- Use the Web Animations API or CSS transitions driven by `data-step`. Add `motion` only in a React project. Move objects between places by measuring both rectangles and animating `transform`.
+- Drive it from `step` with the technique that `DESIGN.md` names. Move objects between places by measuring both rectangles and animating `transform`.
 - Keep a timer list and clear it on pause, jump and unmount. Pause when the tab is hidden.
 - A path that draws itself: `pathLength="1"`, `stroke-dasharray: 1`, `stroke-dashoffset` from 1 to 0.
 

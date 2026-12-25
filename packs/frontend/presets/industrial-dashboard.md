@@ -3,6 +3,7 @@ Tags: operations, iot, fleet, logistics, hardware, energy, sre, security, pipeli
 Source: curated
 Dials: variance=2/10 | motion=3/10 | density=9/10
 Recipes: charts-data-viz, agentic-ui
+Technique: css
 
 # Design Contract: Industrial Dashboard
 

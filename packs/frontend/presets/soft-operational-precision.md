@@ -2,7 +2,8 @@ Preset: soft-operational-precision
 Tags: b2b, cockpit, operations, ops, saas, diff, review, approval, agent, workflow, table, audit, invoice, billing, crm, team, booking, enterprise
 Source: curated
 Dials: variance=3/10 | motion=4/10 | density=7/10
-Recipes: anti-slop-craft, components-registry, agentic-ui
+Recipes: agentic-ui
+Technique: css
 
 # Design Contract: Soft Operational Precision
 

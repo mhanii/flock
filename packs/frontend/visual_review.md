@@ -1,6 +1,6 @@
 # Visual review
 
-You receive `DESIGN.md` and pictures of the rendered pages: first screen on desktop (1440x900) and mobile (390x844), full pages, some states and, when the design has motion, a strip of six moments with their time below each. Judge what you see, as a demanding design lead would the day before a launch. Do not modify any file.
+You receive `DESIGN.md` and pictures of the rendered pages: first screen on desktop (1440x900) and mobile (390x844), full pages, some states and, when the design has motion, a strip for each animation: before, the first instant, the middle, the last instant and at rest, with the time below each. Judge what you see, as a demanding design lead would the day before a launch. Do not modify any file.
 
 The question behind every point: would a stranger remember this and believe that people with good taste made it, or would they say "an AI made this"?
 

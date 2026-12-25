@@ -275,6 +275,16 @@ class Adapters(unittest.TestCase):
             with self.assertRaisesRegex(probes.ProbeError, "1.19.6.*npm install -g @opencode/cli"):
                 probes.probe({"tool": "opencode"})
 
+    def test_an_account_with_its_own_profile_still_finds_our_tools(self):
+        seen = {}
+
+        def child(argv, *, env, **rest):
+            seen.update(env)
+            raise OSError("no hace falta arrancarlo")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(invoke.proc, "Child", child):
+            invoke.invoke("mock", invoke.Turn("hola", Path(tmp)), env={"HOME": tmp, "USERPROFILE": tmp})
+        self.assertEqual((seen["USERPROFILE"], seen["FLOCK_HOME"]), (tmp, str(paths.user_home())))
+
     def test_a_claude_token_in_the_environment_is_kept_but_not_shared(self):
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "x", "CLAUDE_CODE_SESSION_ID": "y", "CLAUDECODE": "1"}):
             main, extra = proc.clean_env(), proc.clean_env({"CLAUDE_CONFIG_DIR": "~/otra"})

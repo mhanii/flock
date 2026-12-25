@@ -2,7 +2,8 @@ Preset: swiss-data-first
 Tags: data, analytics, finance, table, spreadsheet, report, metrics, benchmark, audit, dashboard, banking, budget, sales, revenue
 Source: curated
 Dials: variance=2/10 | motion=3/10 | density=8/10
-Recipes: charts-data-viz, anti-slop-craft
+Recipes: charts-data-viz
+Technique: css
 
 # Design Contract: Swiss Data-First
 

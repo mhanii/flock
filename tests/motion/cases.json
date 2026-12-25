@@ -1,0 +1,154 @@
+{
+ "clean_css": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 600
+  },
+  "expect": []
+ },
+ "clean_waapi": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 600
+  },
+  "expect": []
+ },
+ "clean_raf": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 600
+  },
+  "expect": []
+ },
+ "clean_load": {
+  "beat": {
+   "id": "go",
+   "trigger": "load",
+   "duration_ms": 900
+  },
+  "expect": []
+ },
+ "clean_scroll": {
+  "beat": {
+   "id": "go",
+   "trigger": "scroll",
+   "duration_ms": 1000
+  },
+  "expect": []
+ },
+ "clean_dialog": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 240
+  },
+  "expect": []
+ },
+ "clean_shader": {
+  "beat": {
+   "id": "go",
+   "trigger": "load"
+  },
+  "expect": []
+ },
+ "clean_behind": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 600
+  },
+  "expect": []
+ },
+ "bad_cover": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 600
+  },
+  "expect": [
+   "motion.covers_content"
+  ]
+ },
+ "bad_jump": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 600
+  },
+  "expect": [
+   "motion.jump"
+  ]
+ },
+ "bad_twice": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 600
+  },
+  "expect": [
+   "motion.interrupt"
+  ]
+ },
+ "bad_offscreen": {
+  "beat": {
+   "id": "go",
+   "trigger": "load"
+  },
+  "expect": [
+   "motion.offscreen"
+  ]
+ },
+ "bad_jank": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 600
+  },
+  "expect": [
+   "motion.jank"
+  ]
+ },
+ "bad_missing": {
+  "beat": {
+   "id": "otro",
+   "trigger": "load",
+   "duration_ms": 600
+  },
+  "expect": [
+   "motion.missing"
+  ]
+ },
+ "bad_still": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 600
+  },
+  "expect": [
+   "motion.missing"
+  ]
+ },
+ "bad_reduced": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 600
+  },
+  "expect": [
+   "motion.reduced"
+  ]
+ },
+ "bad_slow": {
+  "beat": {
+   "id": "go",
+   "trigger": "click",
+   "duration_ms": 600
+  },
+  "expect": [
+   "motion.duration"
+  ]
+ }
+}

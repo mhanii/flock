@@ -64,12 +64,36 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Skills del pack de frontend
+
+`packs/frontend/skills` incluye, sin cambiar ni una letra, skills de estos proyectos. Cada carpeta lleva su licencia, y
+`packs/frontend/skills/sources.json` la versión exacta de cada una.
+
+| Carpeta | Proyecto | Licencia |
+|---|---|---|
+| `emil` | https://github.com/emilkowalski/skills, de Emil Kowalski (7 de sus skills) | MIT |
+| `impeccable` | https://github.com/pbakaus/impeccable, de Paul Bakaus. Lleva también su `NOTICE.md` | Apache-2.0 |
+| `gsap` | https://github.com/greensock/gsap-skills, las oficiales de GSAP | MIT |
+| `three` | https://github.com/CloudAI-X/threejs-skills (6 de sus skills) | MIT |
+
+## Lo que se descarga y no se distribuye
+
+**Taste Skill**, de Leon Lin (https://github.com/Leonxlnx/taste-skill, MIT). `flk pack install frontend` descarga una versión fija, unos 100 MB, y comprueba cada
+archivo. Sus fotografías son de Unsplash, CC0 o dominio público, y sus fuentes, OFL.
+
+**El detector de Impeccable** es un programa aparte. `flk pack install frontend` lo descarga de su página oficial y comprueba su huella; no
+se distribuye con Flock. GSAP, la librería, tampoco: es gratuita, pero con su propia [licencia](https://gsap.com/standard-license), que
+no permite usarla para hacer constructores visuales de animaciones. La instala el agente en tu proyecto si tu diseño la necesita.
+
 ## Inspiración del pack de frontend
 
-Algunas reglas y recetas se inspiran en estos trabajos. Sus licencias están sin comprobar: revísalas antes de publicar.
+Algunas reglas y recetas propias se inspiran en estos trabajos, sin copiar su texto. Sus licencias están sin comprobar: revísalas antes de publicar.
 
-pbakaus/impeccable, heydamir/unslop, emilkowalski/skills, Leonxlnx/taste-skill, VoltAgent/awesome-design-md,
-anthropics/skills (frontend-design), google-gemini/demolab (gemini-frontend-design), transitions.dev, design.mhanii.com, Evil Charts, BoardUI, affectUI, Kobra, img2threejs y HorizonX.
+heydamir/unslop, VoltAgent/awesome-design-md, anthropics/skills (frontend-design), google-gemini/demolab
+(gemini-frontend-design), design.mhanii.com, Kobra, img2threejs y HorizonX.
+
+`packs/frontend/catalog.json` solo dice cómo encontrar piezas de affectUI, Evil Charts, BoardUI, beUI, Libraries.dev, Transitions.dev y Paper Shaders.
+Flock no incluye su código: el agente toma de cada proyecto lo que necesita, con la licencia que ahí se indica.
 
 `packs/frontend/references.json` enlaza webs de terceros para estudiarlas. Flock no distribuye capturas ni contenido suyo: cada usuario
 las visita desde su equipo. Los nombres y marcas son de sus dueños.

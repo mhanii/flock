@@ -2,7 +2,8 @@ Preset: playful-consumer
 Tags: consumer, social, habit, game, travel, community, learning, planner, task, lifestyle, todo, list, recipe, pet, fitness, booking, playful
 Source: curated
 Dials: variance=6/10 | motion=6/10 | density=5/10
-Recipes: motion-physics, components-registry
+Recipes:
+Technique: css
 
 # Design Contract: Playful Consumer
 

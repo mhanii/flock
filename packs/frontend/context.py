@@ -8,8 +8,11 @@ import sys
 
 from flock.common.io import read_json
 
+import catalog
 import design_recipes
 import references
+import skills
+import taste
 
 LIMIT = 6500
 SHOWCASE = 9400   # A page that must impress carries its story, its characters and their recipes.
@@ -41,7 +44,8 @@ def design_extract(design: str) -> str:
         return design[:3200].strip()
     dials = re.search(r"(?m)^Dials: .*$", design)
     ambition = re.search(r"(?m)^Ambition: .*$", design)
-    text = "\n".join([m.group(0) for m in (ambition, dials) if m] + [p for p in parts if p])
+    technique = re.search(r"(?m)^Technique: .*$", design)
+    text = "\n".join([m.group(0) for m in (ambition, technique, dials) if m] + [p for p in parts if p])
     # The font URL is long and the foundation command already uses it.
     text = re.sub(r"(?m)^- (Source|Banned defaults): .*\n", "", text)
     return text.replace("```css\n", "").replace("```\n", "").replace("```", "")
@@ -81,15 +85,11 @@ def build(workspace: Path, task: dict) -> str:
     lent = references.lend([r.strip() for r in named.group(1).split(",")][:2], workspace) if named else []
     study = ("Open these pictures before you start. They set the level of finish; take the principle, never their logos, texts or layout: "
              + ", ".join(lent)) if lent else ""
-    tail = "\n\n".join(filter(None, (study, command, look)))
-    blocks = [f"\n\n## Recipe: {r}\n{design_recipes.essentials(r)}" for r in design_recipes.recommend(about, design)]
-    room = limit - len(title) - len(tail) - 3
-    # Two recipes always enter; the design takes the rest.
-    text = title + fit(design_extract(design), room - sum(map(len, blocks[:2]))) + "\n\n" + tail
-    for block in blocks:
-        if len(text) + len(block) < limit:
-            text += block
-    return text + "\n"
+    recipes = design_recipes.recommend(about, design)
+    # Skills and recipes are files to open; the design itself is what the prompt carries.
+    tail = "\n\n".join(filter(None, (study, command, look))) + skills.block(
+        design, recipes, workspace, composed=taste.start(workspace, design)) + catalog.block(design, recipes, workspace)
+    return title + fit(design_extract(design), limit - len(title) - len(tail) - 3) + "\n\n" + tail + "\n"
 
 
 def main() -> int:

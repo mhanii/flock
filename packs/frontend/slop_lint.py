@@ -11,6 +11,7 @@ import time
 from flock.common import gate
 from flock.common.io import read_json
 
+import detector
 import palette as colors
 
 GATE = "frontend:slop_lint"
@@ -253,7 +254,9 @@ def main() -> int:
     args = parser.parse_args()
     names = read_json(args.changed_file) if args.changed_file else None
     names = [str(n) for n in names] if isinstance(names, list) else None
-    issues, count = lint(args.workspace.resolve(), names, args.design)
+    root = args.workspace.resolve()
+    issues, count = lint(root, names, args.design)
+    issues += detector.scan(root, changed_files(root, names) if names is not None else ui_files(root))
     if not count:
         return gate.emit(gate.result(GATE, "SKIPPED", skip_reason="No UI files to check", duration_s=time.monotonic() - start))
     p0 = sum(i["severity"] == "P0" for i in issues)

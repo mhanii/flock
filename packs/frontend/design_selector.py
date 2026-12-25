@@ -195,6 +195,7 @@ def _render(style: dict, words: set[str], *, brand: str | None, theme: str | Non
         "Source: catalog",
         f"Dials: variance={variance}/10 | motion={motion}/10 | density={density}/10",
         f"Recipes: {', '.join(design_recipes.recommend(' '.join(words)))}",
+        "Technique: css",
         "",
         f"# Design Contract: {title}",
         "",

@@ -131,6 +131,7 @@ Con el pack de interfaces, lo que pides manda sobre cualquier regla de estilo. E
 flowchart LR
     Ask["Tu petición"] --> Dir["Director: 3 direcciones"]
     Refs["Webs reales y tus referencias"] --> Dir
+    Taste["Taste: composiciones acabadas"] --> Dir
     Dir --> You{"Eliges"}
     You -->|cambios| Dir
     You --> Design["DESIGN.md"]
@@ -143,8 +144,16 @@ flowchart LR
 - El director decide también la **ambición**. Una herramienta interna busca claridad; una presentación lleva un momento estrella y una
   historia contada con movimiento.
 - El código corrige el contraste, comprueba que las fuentes existen y rechaza tres opciones parecidas o repetidas de tus últimos proyectos.
-- Las animaciones se fotografían en seis momentos. Si `DESIGN.md` promete movimiento y nada se mueve, no pasa.
-- Cada tarea visual lee como mucho unos 9.400 caracteres del pack, y 11.700 si debe impresionar. Las recetas son cortas y solo entran las que hacen falta.
+- Cada animación de `DESIGN.md` tiene nombre, disparador y duración. Se fotografía en ocho momentos, en escritorio y móvil, y se mide: si no
+  existe, tapa un texto al terminar o se rompe con dos clics seguidos, no pasa.
+- **Construye una sola voz.** El director pone la idea, las palabras y la paleta. Taste compone las páginas que presentan algo, Impeccable las pantallas de
+  trabajo, Emil Kowalski dice cómo se mueven las cosas, y GSAP y Three.js cómo se usan. Son las skills originales, sin cambios.
+- **Lideran tres skills como mucho.** Con más a la vez, un agente sigue la que no toca. El código elige cuáles según tu diseño; las demás quedan a mano.
+- **Revisan varias.** El navegador mide, el detector de Impeccable busca marcas de plantilla, un modelo juzga el aspecto y otro solo el movimiento. El agente
+  recibe todos los hallazgos juntos y corrige una vez.
+- En proyectos React puede tomar piezas sueltas de bibliotecas gratuitas, tres como mucho según lo que hagas, y vestirlas con tu diseño.
+- Cada tarea visual recibe como mucho unos 9.400 caracteres del pack, y 11.700 si debe impresionar. Las skills van en archivos: el agente lee al
+  empezar tres como mucho y abre las demás solo si las necesita.
 
 ## 7. Corregir
 
