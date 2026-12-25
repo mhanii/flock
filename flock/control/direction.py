@@ -173,7 +173,7 @@ class Directing:
             if stop.is_set():
                 return None
             if result is not None and result.ok:
-                summary = str((result.data or {}).get("summary") or "")
+                summary = summary or str((result.data or {}).get("summary") or "")  # The first says what it is; the next ones, what was corrected.
             elif not attempt:
                 self.store.event("direction", f"Un prototipo no se ha podido hacer: {io.clip(problem or 'sin respuesta', 160)}", run_id)
                 return None

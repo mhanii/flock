@@ -104,8 +104,8 @@ class Direction(TeamTest):
 
     def test_the_person_tries_two_of_them_before_choosing(self):
         self.agents({"match": self.ASK, "reply": {"names": ["sol", "mar", "luz"]}},
-                    {"match": "SMALL sol(?s:.*)it is rough", "write": {"index.html": " fine"}, "reply": reply(summary="Mueve el ratón")},
-                    {"match": "SMALL sol", "write": {"index.html": " rough"}, "reply": reply()},
+                    {"match": "SMALL sol(?s:.*)it is rough", "write": {"index.html": " fine"}, "reply": reply(summary="Corregido un margen")},
+                    {"match": "SMALL sol", "write": {"index.html": " rough"}, "reply": reply(summary="Mueve el ratón")},
                     {"match": "SMALL luz", "write": {"index.html": " bright"}, "reply": reply()}, *self.BUILD)
         self.work("L1")
         question = self.question("direction")
