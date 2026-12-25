@@ -20,6 +20,8 @@ NOTE = """They come from other authors and were written for a chat with a person
 TASTE = ("taste/SKILL.md", "composition, type and finish of the page")
 FLOOR = ("impeccable/reference/craft-floor.md", "the floor of quality, and what gives away a template")
 OPERATE = ("impeccable/reference/operate.md", "screens where people work")
+PERFORMANCE = ("emil/animation-performance/SKILL.md", "when something drops frames")
+SHADERS = ("three/threejs-shaders/SKILL.md", "GLSL and TSL")
 ANIMATE = ("emil/animate/SKILL.md", "every animation: properties, curve, interruption, exit")
 CHOREOGRAPH = ("emil/choreograph/SKILL.md", "several things that move together")
 
@@ -57,7 +59,9 @@ def choose(design: str, workspace: Path, *, composed: bool = False) -> tuple[lis
     react = uses_react(workspace)
     many = len(triggers) > 1 or header(design, "Ambition") == "showcase"
     # Who says how it looks: Taste for a page that presents something, Impeccable for a screen where people work.
-    order = [TASTE] if composed and header(design, "Format") != "dashboard" else [FLOOR, OPERATE]
+    # Behind a whole site neither composes: Taste keeps every ground still and Impeccable's operate is for tools.
+    living = header(design, "Stage") == "background"
+    order = [FLOOR] if living else [TASTE] if composed and header(design, "Format") != "dashboard" else [FLOOR, OPERATE]
     if moving:
         order.append(CHOREOGRAPH if many and len(order) == 1 else ANIMATE)
     if "gsap" in technique:
@@ -66,10 +70,12 @@ def choose(design: str, workspace: Path, *, composed: bool = False) -> tuple[lis
         order.append(("three/threejs-fundamentals/SKILL.md", "scene, camera, resize, cleanup"))
     if "drag" in triggers:
         order.append(("emil/gestures/SKILL.md", "dragging and swiping"))
+    if living:
+        order.append(SHADERS if "webgl" in technique else PERFORMANCE)
     lead, later = order[:3], order[3:]
     if moving:
         later += [ANIMATE, CHOREOGRAPH, ("emil/review-animations/STANDARDS.md", "check your motion values before you deliver"),
-                  ("emil/animation-performance/SKILL.md", "when something drops frames")]
+                  PERFORMANCE]
     if "gsap" in technique:
         later += [("gsap/gsap-timeline/SKILL.md", "sequences"), ("gsap/gsap-core/SKILL.md", "the API"),
                   ("gsap/gsap-plugins/SKILL.md", "SplitText, Flip, MorphSVG, Draggable, MotionPath"),
@@ -79,7 +85,7 @@ def choose(design: str, workspace: Path, *, composed: bool = False) -> tuple[lis
                   ("three/threejs-performance/SKILL.md", "frame cost"),
                   *([("three/threejs-react-three-fiber/SKILL.md", "Three.js in React")] if react else [])]
     if technique & {"three", "webgl"}:
-        later.append(("three/threejs-shaders/SKILL.md", "GLSL and TSL"))
+        later.append(SHADERS)
     later += [FLOOR, ("emil/emil-design-eng/SKILL.md", "press, hover, popovers and other details of a component"),
               ("emil/pick-ui-library/SKILL.md", "before you hand-make or install a toast, drawer, menu or combobox"),
               ("impeccable/reference/adapt.md", "phones"), ("impeccable/reference/harden.md", "errors, long texts, edge cases")]

@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -16,11 +17,13 @@ from flock.common import gate, proc
 from flock.common.io import read_json, write_json
 
 import install
+import references
 
 GATE = "frontend:visual_check"
 START_TIMEOUT = 90
-BROWSER_TIMEOUT = 420
+BROWSER_TIMEOUT = 540
 MOTION_TIMEOUT = 240
+USED = 0.7  # Of a 1920 px screen, from the leftmost to the rightmost thing of the page.
 FIXES = {
     "horizontal_overflow": "Let the element shrink or wrap: min-width: 0, max-width: 100%, flex-wrap, or scroll inside its own container.",
     "runtime_error": "Fix the error in the page or the missing file.",
@@ -40,6 +43,9 @@ FIXES = {
     "motion.offscreen": "Stop the loop with an IntersectionObserver and when document.hidden is true.",
     "motion.jank": "Do less in each frame: no layout reads or React renders per frame, smaller canvas, fewer blurs.",
     "motion.error": "Fix the error in the page.",
+    "motion.no_reaction": "Let the pointer enter the formula of what is drawn, listening on window, so that it changes shape near it. Make the change big enough to notice.",
+    "duplicate_link": "Keep one, where people look for it, and remove the other.",
+    "narrow_page": "Let the layout breathe with the screen: a fluid container and margins, with only the running text limited in width.",
 }
 
 
@@ -61,7 +67,7 @@ def beats(design: Path | None) -> list[dict]:
     """The animations DESIGN.md promises, by id. A design without them is watched on load and on its main button."""
     text = design.read_text(encoding="utf-8", errors="replace") if design else ""
     found = [{"id": m[1], "trigger": m[2], "duration_ms": int(m[3])} for m in re.finditer(
-        r"(?m)^- Motion `([\w-]+)` \((load|click|hover|scroll|drag), (\d+) ms\)", text)]
+        r"(?m)^- Motion `([\w-]+)` \((load|click|hover|scroll|drag|pointer), (\d+) ms\)", text)]
     return found or ([{"id": None, "trigger": t} for t in ("load", "click")] if motion_dial(design) >= 4 else [])
 
 
@@ -131,7 +137,12 @@ def find_modules(workspace: Path) -> Path:
     raise Skip("The browser is not installed. Install it with: flk pack install frontend")
 
 
-def prioritize(checks: list[dict]) -> list[dict]:
+def ambition(design: Path | None) -> str:
+    found = re.search(r"(?m)^Ambition: *(\w+)", design.read_text(encoding="utf-8", errors="replace")) if design else None
+    return found.group(1) if found else ""
+
+
+def prioritize(checks: list[dict], showcase: bool = False) -> list[dict]:
     """Merge the findings of every page into one list, worst first and without repeats."""
     merged: dict[tuple, dict] = {}
 
@@ -161,17 +172,25 @@ def prioritize(checks: list[dict]) -> list[dict]:
         for category, key in (("clipped_text", "clipped"), ("overlap", "overlaps"), ("touch_target", "touchTargets")):
             if check[key]:
                 add("P1", category, check, f"{len(check[key])}: {', '.join(check[key][:4])}")
+        space = check.get("space") or {}
+        if space.get("duplicates"):
+            add("P0" if showcase else "P1", "duplicate_link", check, f"The same link twice on one screen: {', '.join(space['duplicates'])}")
+        if check is checks[0] and space.get("used", 1) < USED:
+            add("P0" if showcase else "P1", "narrow_page", check, f"On a 1920 px screen everything stays inside {round(100 * space['used'])}% of the width, between two empty margins")
     return sorted(merged.values(), key=lambda i: i["severity"])
 
 
 def motion_failures(film: dict, dial: int, route: str) -> list[dict]:
     """What the capture of the animations measured, in the same shape as the rest."""
     merged: dict[tuple, dict] = {}
-    for i in film.get("issues", []):
-        item = merged.setdefault((i["rule"], i["beat"], i["message"]), {
-            "severity": i["severity"], "category": i["rule"], "route": route, "devices": [], "detail": f"{i['beat']}: {i['message']}"})
-        item["devices"].append(i["device"])
     seen = film.get("beats", [])
+    # The signature comes first in DESIGN.md. A minor beat may be dropped: better than correcting it three times.
+    lead = {b["id"] for n, b in enumerate(seen) if n == 0 or b["trigger"] in ("pointer", "scroll")}
+    for i in film.get("issues", []):
+        minor = i["rule"] == "motion.missing" and seen and i["beat"] not in lead
+        item = merged.setdefault((i["rule"], i["beat"], i["message"]), {
+            "severity": "P1" if minor else i["severity"], "category": i["rule"], "route": route, "devices": [], "detail": f"{i['beat']}: {i['message']}"})
+        item["devices"].append(i["device"])
     if seen and dial >= 6 and not any(b["id"] or b["moved"] for b in seen):
         merged["still"] = {"severity": "P0" if dial >= 7 else "P1", "category": "no_motion", "route": route, "devices": ["desktop"],
                            "detail": "DESIGN.md promises motion, but nothing moves on load or with the main button"}
@@ -179,14 +198,29 @@ def motion_failures(film: dict, dial: int, route: str) -> list[dict]:
 
 
 def evidence(checks: list[dict], strips: list[str], out: Path) -> list[str]:
-    """Up to eight pictures of the pages (first viewports, full pages and states) and then every animation. Each has its own reviewer."""
+    """Up to ten pictures of the pages (first viewports, full pages and states) and then every animation. Each has its own reviewer."""
     shots = []
     for order, check in enumerate(checks):
-        shots += [(rank, order, name) for rank, name in ((0, check["screenshot"]), (1, check["fullPage"])) if name]
+        shots += [(rank, order, name) for rank, name in ((0, check["screenshot"]), (1, check.get("wide")), (1, check["fullPage"])) if name]
         shots += [(2, order, name) for name in check["states"]]
-    pages = [name for _, _, name in sorted(shots) if (out / name).is_file()][:8]
+    # The main page whole before the first screen of the tenth route.
+    pages = [name for rank, order, name in sorted(shots, key=lambda s: (s[1] > 1, s[0], s[1])) if (out / name).is_file()][:10]
     films = [name for name in sorted(strips, key=lambda s: "_mobile_" in s) if (out / name).is_file()]
     return [str((out / name).resolve()) for name in pages + films]
+
+
+def fresh_evidence(checks: list[dict], strips: list[str], design: Path, out: Path) -> list[str]:
+    """What somebody who has not read DESIGN.md gets: the main page, how it moves, and sites that people admire to compare it with."""
+    for old in out.glob("fresh_*"):
+        old.unlink()
+    named = re.search(r"(?m)^References: *(.+)$", design.read_text(encoding="utf-8", errors="replace"))
+    ids = [r.strip() for r in named.group(1).split(",")] if named else []
+    rivals = [f for f in map(references.image, dict.fromkeys(ids + [s["id"] for s in references.library()])) if f][:3]
+    own = [checks[0]["screenshot"], checks[0].get("wide"), checks[0]["fullPage"], checks[1]["screenshot"] if len(checks) > 1 else None,
+           *[c["screenshot"] for c in checks[2::2]][:3], *[s for s in strips if "_mobile_" not in s][:2]]
+    copies = [(out / name, f"fresh_{n}_{Path(name).stem}{Path(name).suffix}") for n, name in enumerate(own, 1) if name and (out / name).is_file()]
+    copies += [(file, f"fresh_admired_{n}{file.suffix}") for n, file in enumerate(rivals, 1)]
+    return [shutil.copyfile(source, out / name) and str((out / name).resolve()) for source, name in copies]
 
 
 def browse(workspace: Path, task: dict, out: Path, design: Path | None, **options) -> tuple[proc.Done, list[str]]:
@@ -204,6 +238,7 @@ def browse(workspace: Path, task: dict, out: Path, design: Path | None, **option
         try:
             base = wait_ready(child, url)
             write_json(out / "config.json", {"base": base, "routes": routes, "out": str(out), "design": str(design or ""),
+                                              "moving": motion_dial(design) >= 4,
                                               **options})
             done = proc.run(["node", str(Path(__file__).with_name("visual_check.cjs")), str(out / "config.json")],
                             cwd=out, timeout=BROWSER_TIMEOUT, env=install.node_env(modules))
@@ -226,7 +261,7 @@ def run(workspace: Path, task: dict, out: Path, design: Path | None) -> dict:
     if done.code or not checks:
         raise RuntimeError(f"The browser check failed: {done.output[-800:].strip()}")
     film = read_json(out / "motion.json", {})
-    failures = sorted(prioritize(checks) + motion_failures(film, motion_dial(design), routes[0]), key=lambda i: i["severity"])
+    failures = sorted(prioritize(checks, ambition(design) == "showcase") + motion_failures(film, motion_dial(design), routes[0]), key=lambda i: i["severity"])
     report = out / "visual_report.json"
     write_json(report, {"prioritizedFailures": failures, "checks": checks, "motion": film})
     issues = []
@@ -236,13 +271,15 @@ def run(workspace: Path, task: dict, out: Path, design: Path | None) -> dict:
         issues.append(gate.issue(item["category"], f"{item['route']} ({', '.join(item['devices'])}): {item['detail']}",
                                  severity=item["severity"], fix_hint=fix))
     blocking = sum(i["severity"] == "P0" for i in issues)
-    summary = f"{len(routes)} routes on desktop and mobile, {blocking} blocking, {len(issues) - blocking} advisory"
+    summary = f"{len(routes)} routes on desktop, mobile and a large screen, {blocking} blocking, {len(issues) - blocking} advisory"
     if film.get("error"):
         summary += f". The animations could not be captured, so nobody has checked them: {film['error'][-200:]}"
     elif film and not film["gpu"]:
         summary += ". No free GPU here: smoothness was not judged"
-    return gate.result(GATE, "FAIL" if blocking else "PASS", summary, issues=issues,
-                       evidence=evidence(checks, film.get("strips", []), out), log_path=str(report))
+    pictures = evidence(checks, film.get("strips", []), out)
+    if design and ambition(design) == "showcase":
+        pictures += fresh_evidence(checks, film.get("strips", []), design, out)
+    return gate.result(GATE, "FAIL" if blocking else "PASS", summary, issues=issues, evidence=pictures, log_path=str(report))
 
 
 def main() -> int:

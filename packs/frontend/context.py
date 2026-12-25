@@ -15,7 +15,12 @@ import skills
 import taste
 
 LIMIT = 6500
-SHOWCASE = 9400   # A page that must impress carries its story, its characters and their recipes.
+SHOWCASE = 11500   # A page that must impress carries its story, its characters and their recipes.
+CHOSEN = Path("design/prototype/index.html")
+BASE = f"""# The prototype that the person chose, `{CHOSEN.as_posix()}`
+They tried it in their browser and said yes to that, so it is worth more than any description. Open it, run it and start from its code: port it into the project piece by piece, with the same maths, damping, sizes and rhythm, then extend it to the rest of the site. Do not rewrite it from memory, calm it down or replace it. When you finish, put both side by side: yours must feel the same or better. Leave that file as it is and do not link to it.
+
+"""
 PACK = Path(__file__).resolve().parent
 UI_SCOPE = re.compile(r"\.(html?|css|scss|sass|less|tsx|jsx|vue|svelte|astro)\b|(^|/)(components|pages|views|styles|public|ui|frontend)(/|$)", re.I)
 UI_WORDS = re.compile(
@@ -61,7 +66,6 @@ def _shorter(line: str, limit: int) -> str:
 
 def fit(text: str, room: int) -> str:
     """The whole design if there is room. If not, every long line gives up a little, so that no section is lost."""
-    text = re.sub(r"(?m)^- The person asked for: .*\n?", "", text) if len(text) > room else text  # The task says it too.
     for limit in range(900, 119, -40):
         if len(text) <= room:
             return text
@@ -76,7 +80,14 @@ def build(workspace: Path, task: dict) -> str:
     design = design_file.read_text(encoding="utf-8", errors="replace")
     about = " ".join([str(task.get("title", "")), str(task.get("what", "")), *map(str, task.get("acceptance") or [])])
     limit = SHOWCASE if re.search(r"(?m)^Ambition: showcase$", design) else LIMIT
-    title = "# Design for this task (from DESIGN.md, read-only; open it for the lines that end in …)\n\n"
+    # Their own words go first and are never shortened. A planner's summary of them has already turned "cool" into "subtle".
+    said = re.findall(r"(?m)^- The person (?:asked for|added when choosing): (.+)$", design)[:14]
+    design = re.sub(r"(?m)^- The person (?:asked for|added when choosing): .*\n?", "", design)
+    orders = "# What the person asked for, in their own words. They win over the task and over DESIGN.md\n" + "\n".join(f"- {s}" for s in said) + "\n\n" if said else ""
+    chosen = (workspace / CHOSEN).is_file()
+    orders += BASE if chosen else ""
+    limit += len(orders)
+    title = orders + "# Design for this task (from DESIGN.md, read-only; open it for the lines that end in …)\n\n"
     command = (f'Tokens and reset as CSS, run once if the project has none: "{sys.executable}" '
                f'"{PACK / "foundation" / "foundation.py"}" --design DESIGN.md --out <css file>')
     look = (f'Look at your page: "{sys.executable}" "{PACK / "look.py"}" --workspace . '
@@ -88,7 +99,7 @@ def build(workspace: Path, task: dict) -> str:
     recipes = design_recipes.recommend(about, design)
     # Skills and recipes are files to open; the design itself is what the prompt carries.
     tail = "\n\n".join(filter(None, (study, command, look))) + skills.block(
-        design, recipes, workspace, composed=taste.start(workspace, design)) + catalog.block(design, recipes, workspace)
+        design, recipes, workspace, composed=not chosen and taste.start(workspace, design)) + catalog.block(design, recipes, workspace)
     return title + fit(design_extract(design), limit - len(title) - len(tail) - 3) + "\n\n" + tail + "\n"
 
 

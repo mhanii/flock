@@ -65,6 +65,11 @@ def visual_prompt(rubric: str, goal: str, design: str, summary: str) -> str:
                                 f"Automatic visual check: {summary[:1200]}")
 
 
+def blind_prompt(rubric: str, goal: str) -> str:
+    """For who must judge the result and not how well it follows the plan: the author's own document is not an argument."""
+    return context.join(rubric, f"The person's words:\n{goal}")
+
+
 def to_gate(name: str, data: dict | None, *, duration_s: float, cost_usd: float) -> dict:
     """An unreadable review never approves anything, but it does not blame the worker either."""
     problems = schema.check(data, "review") if data else ["respuesta vacía"]

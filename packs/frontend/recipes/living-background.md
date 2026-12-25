@@ -1,0 +1,22 @@
+# A background that is alive
+
+## Essentials
+- It is the subject of the page, not a decoration: one fixed canvas behind everything, the size of the window, never inside a box, a card or a figure with a caption.
+- It answers the visitor. Within 100 ms of moving the pointer something near it has changed, and it goes back slowly. Scrolling carries it from one state to the next and stops where the scroll stops.
+- What it draws is true. If it shows a function, the code evaluates that function: lines, points and forces come from the same formula, and the pointer enters the formula as one more term.
+- The author's first version is always too timid. It must be seen at arm's length on a laptop: big shapes that cross the whole screen, a clear main line, points of several sizes.
+- Words win where there are words: lower the drawing under the text column with a mask that moves with the layout, not with a dark box. Elsewhere it is bright.
+
+## How to build it
+- Pure maths in its own module, without DOM: `value(x, y, state)` and `gradient(x, y, state)`. Test the gradient against finite differences.
+- One state object with targets: section position, pointer, energy. Each frame moves the current values toward the targets with a critically damped spring that uses the real time between frames, `1 - Math.exp(-dt / tau)`: pointer tau 80-140 ms, section tau 220-350 ms.
+- To change from one function to another interpolate the fields, `mix(fA, fB, smoothstep(s))`, with `s` from the scroll. Never cross-fade two pictures and never swap at a threshold. Points keep their identity: they travel from their place in A to their place in B.
+- Draw the field in one fragment shader on one triangle: contour lines with `fwidth` so that they keep their width, the main level thicker. Points in the same context with `gl.POINTS`. No 3D library.
+- 200 to 500 points moved on the processor in typed arrays is nothing. Allocate nothing per frame, read no layout per frame.
+- Pixel ratio at most 1.5, and lower it when the average frame passes 14 ms. Stop when `document.hidden`. Touch: the finger is the pointer, without stopping the scroll.
+- Several pages share it: keep the canvas mounted across navigations (`transition:persist` in Astro, a layout in a router) and move `s` to the section of the new page.
+- Put `data-motion` with the beat ids on the canvas. The check runs a fixed clock and compares the picture with and without the pointer.
+- With reduced motion draw the state of the section, still. Without WebGL leave a drawn SVG of the first state.
+
+## Common failures
+- Dots that drift the same whether or not someone is there. A pointer that only drags a glow behind it. Lines so faint that nobody notices. A loop of `sin` that is not a function of anything.

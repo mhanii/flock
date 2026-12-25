@@ -3,8 +3,9 @@ const { launch } = require("./browser.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { base, routes, out, design, quick = false } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const { base, routes, out, design, quick = false, moving = false } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const DEVICES = [["desktop", 1440, 900], ["mobile", 390, 844]];
+const WIDE = ["wide", 1920, 1080];  // What many people have on their desk, and where a timid layout leaves two empty margins.
 
 function expectedFonts() {
   if (!design) return [];
@@ -161,6 +162,32 @@ function auditSlop() {
   return issues;
 }
 
+// How much of a large screen the page uses, and what it offers twice at the same time.
+function auditSpace() {
+  const { visible, name } = window.__flock;
+  const width = document.documentElement.clientWidth;
+  let left = width, right = 0;
+  for (const el of document.body.querySelectorAll("*")) {
+    const own = [...el.childNodes].some(n => n.nodeType === 3 && n.data.trim());
+    if (!visible(el) || !(own || /^(IMG|VIDEO|SVG|CANVAS|IFRAME)$/i.test(el.tagName))) continue;
+    const r = el.getBoundingClientRect();
+    if (r.bottom + scrollY <= 0) continue;  // A skip link waits above the page.
+    if (el.tagName === "CANVAS" && getComputedStyle(el).position === "fixed" || el.closest('[aria-hidden="true"]') && r.width >= width * 0.98) continue;
+    left = Math.min(left, Math.max(0, r.left));
+    right = Math.max(right, Math.min(width, r.right));
+  }
+  const links = [...document.querySelectorAll("a[href], button")].filter(visible).map(el => {
+    const r = el.getBoundingClientRect();
+    return { el, fixed: Boolean(el.closest("header")) && getComputedStyle(el.closest("header")).position !== "static", y: r.top + scrollY,
+      key: `${(el.innerText || el.getAttribute("aria-label") || "").trim().replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase()}|${el.href || "button"}` };
+  }).filter(l => !l.key.startsWith("|") && !l.key.endsWith("|button"));
+  const twice = new Map();
+  for (const [i, a] of links.entries()) for (const b of links.slice(i + 1)) {
+    if (a.key === b.key && (a.fixed || b.fixed || Math.abs(a.y - b.y) < innerHeight)) twice.set(a.key, name(a.el));
+  }
+  return { used: right > left ? (right - left) / width : 1, duplicates: [...twice.values()].slice(0, 6) };
+}
+
 async function missingFonts(page, expected) {
   const loaded = await page.evaluate(async () => {
     await document.fonts.ready;
@@ -255,6 +282,39 @@ function outline() {
   return lines.join("\n") + "\n";
 }
 
+// Pictures of the page as a visitor sees it, with its animations. A full-page image would stretch a fixed background,
+// so a page that has one is photographed screen by screen.
+async function photograph(browser, url, prefix, device, width, height, whole) {
+  const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "no-preference", hasTouch: device === "mobile" });
+  try {
+    const page = await context.newPage();
+    await page.goto(url, { waitUntil: "load", timeout: 30000 });
+    await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+    await page.waitForTimeout(moving ? 1800 : 400);  // The entrance has finished.
+    const first = `${prefix}_${device}.png`, all = `${prefix}_${device}_full.png`;
+    await page.screenshot({ path: path.join(out, first), timeout: 20000 });
+    await page.evaluate(pageHelpers);
+    const space = await page.evaluate(auditSpace);
+    if (!whole) return { screenshot: first, fullPage: null, space };
+    const [total, behind] = await page.evaluate(() => [document.documentElement.scrollHeight, [...document.querySelectorAll("canvas, [data-motion]")].some(el => {
+      for (let e = el; e && e !== document.body; e = e.parentElement) if (getComputedStyle(e).position === "fixed") return el.getBoundingClientRect().height >= innerHeight * 0.9;
+      return false;
+    })]);
+    await scrollThrough(page);
+    if (!behind) await page.screenshot({ path: path.join(out, all), fullPage: true, timeout: 20000 });
+    else {
+      const frames = [], stops = Math.min(8, Math.ceil(total / height));
+      for (let i = 0; i < stops; i++) {
+        await page.evaluate(y => scrollTo({ top: y, behavior: "instant" }), stops > 1 ? ((total - height) * i) / (stops - 1) : 0);
+        await page.waitForTimeout(700);
+        frames.push({ label: `screen ${i + 1} of ${stops}`, data: await page.screenshot({ type: "jpeg", quality: 80 }) });
+      }
+      await grid(browser, frames, all, width < 600 ? "repeat(4,1fr)" : "repeat(2,1fr)");
+    }
+    return { screenshot: first, fullPage: all, space };
+  } finally { await context.close(); }
+}
+
 async function checkPage(browser, route, prefix, [device, width, height], fonts, Axe) {
   const url = new URL(route, base);
   if (url.origin !== new URL(base).origin) throw new Error(`Route outside the site: ${route}`);
@@ -275,19 +335,14 @@ async function checkPage(browser, route, prefix, [device, width, height], fonts,
   page.on("requestfailed", r => { if (r.failure()?.errorText !== "net::ERR_ABORTED") record(own(r.url()), `${r.failure()?.errorText} ${r.url()}`); });
 
   const check = { route, device, errors, screenshot: null, fullPage: null, states: [], overflow: [], brokenImages: [], clipped: [], overlaps: [],
-    touchTargets: [], missingViewport: false, missingFonts: [], domSlop: [], axe: [] };
+    touchTargets: [], missingViewport: false, missingFonts: [], domSlop: [], axe: [], space: null };
   try {
     await page.goto(url.href, { waitUntil: "load" });
     await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
     await page.evaluate(pageHelpers);
     check.missingFonts = await missingFonts(page, fonts);
-    const shoot = async (file, fullPage) => {
-      await page.screenshot({ path: path.join(out, file), fullPage, animations: "disabled" });
-      return file;
-    };
-    check.screenshot = await shoot(`${prefix}_${device}.png`, false);
+    Object.assign(check, await photograph(browser, url.href, prefix, device, width, height, true));
     await scrollThrough(page);
-    check.fullPage = await shoot(`${prefix}_${device}_full.png`, true);
     const layout = await page.evaluate(auditLayout);
     Object.assign(check, layout, device === "desktop" ? { touchTargets: [], missingViewport: false } : {});
     check.domSlop = await page.evaluate(auditSlop);
@@ -308,24 +363,18 @@ async function grid(browser, frames, file, columns) {
   const cells = frames.map(f => `<figure><img src="data:image/jpeg;base64,${f.data.toString("base64")}"><figcaption>${f.label}</figcaption></figure>`);
   await page.setContent(`<!doctype html><style>body{margin:0;padding:8px;background:#777;font:700 15px sans-serif}main{display:grid;gap:8px;grid-template-columns:${columns};align-items:start}
     figure{margin:0;background:#fff}img{display:block;width:100%;max-height:1500px;object-fit:cover;object-position:top}figcaption{padding:3px 6px}</style><main>${cells.join("")}</main>`);
-  await page.locator("body").screenshot({ path: path.join(out, file), type: "jpeg", quality: 80 });
+  await page.locator("body").screenshot({ path: path.join(out, file), ...(file.endsWith(".png") ? { type: "png" } : { type: "jpeg", quality: 80 }) });
   await page.close();
 }
 
-// For the author: the first screen on both devices and the whole page, in one picture.
+// For the author: the first screen on both devices and the whole page, in one picture, as a visitor sees them.
 async function look(browser, route) {
   const shots = [];
   for (const [device, width, height] of DEVICES) {
-    const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce", hasTouch: device === "mobile" });
-    const page = await context.newPage();
-    await page.goto(new URL(route, base).href, { waitUntil: "load", timeout: 30000 });
-    await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
-    shots.push({ label: device, data: await page.screenshot({ type: "jpeg", quality: 80 }) });
-    if (device === "desktop") {
-      await scrollThrough(page);
-      shots.push({ label: "whole page", data: await page.screenshot({ type: "jpeg", quality: 60, fullPage: true }) });
-    }
-    await context.close();
+    const seen = await photograph(browser, new URL(route, base).href, "look", device, width, height, device === "desktop");
+    const read = file => { const data = fs.readFileSync(path.join(out, file)); fs.unlinkSync(path.join(out, file)); return data; };
+    shots.push({ label: device, data: read(seen.screenshot) });
+    if (seen.fullPage) shots.push({ label: "whole page", data: read(seen.fullPage) });
   }
   const [desktop, whole, mobile] = shots;
   await grid(browser, [desktop, mobile, whole], "look.jpg", "2.6fr 0.75fr 1fr");
@@ -345,6 +394,12 @@ async function main() {
     for (const [index, route] of routes.entries()) {
       const slug = route.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "home";
       for (const device of DEVICES) checks.push(await checkPage(browser, route, `${index + 1}_${slug}`, device, fonts, Axe));
+      // The large screen only adds what the others cannot show.
+      const [wide, width, height] = WIDE;
+      const seen = await photograph(browser, new URL(route, base).href, `${index + 1}_${slug}`, wide, width, height, false).catch(() => null);
+      const desktop = checks[checks.length - 2];
+      desktop.wide = seen && seen.screenshot;
+      desktop.space = seen && { ...seen.space, duplicates: [...new Set([...(desktop.space?.duplicates || []), ...seen.space.duplicates])] };
     }
   } finally {
     await browser.close();

@@ -90,7 +90,7 @@ def option(name: str, font: str, bg: str, accent: str, *, dark: bool = False) ->
     return {
         "name": name, "idea": "El expediente viaja por la mesa de pata en pata hasta la persona que decide. " * 2, "why": "Se entiende sin leer.",
         "references": ["family", "sentry"], "story": ["Hero: what the company does", "How data becomes a decision", "Where the data comes from", "The team at work on a case", "Try it", "Contact"],
-        "composition_id": COMPOSITIONS[font], "facts": "Agents read customer data and prepare decisions for people", "words": {
+        "stage": "page", "composition_id": COMPOSITIONS[font], "facts": "Agents read customer data and prepare decisions for people", "words": {
             "title": "Tus datos deciden contigo", "context": "Cada propuesta llega con sus pruebas.", "menu": ["Cómo funciona"], "action": "Ver un caso"},
         "palette": {"bg": bg, "surface": paper, "surface_elevated": paper, "border": "#8A8A80", "text_primary": ink, "text_secondary": ink,
                     "accent": accent, "accent_fg": "#FFFFFF", "success": "#15803D", "warn": "#92600A", "danger": "#B42318",
@@ -100,7 +100,7 @@ def option(name: str, font: str, bg: str, accent: str, *, dark: bool = False) ->
         "shape": {"control_px": 14, "panel_px": 24, "edges": "2px ink outline, hard bottom edge on buttons"},
         "dials": {"variance": 8, "motion": 8, "density": 4}, "composition": "One long desk crosses the screen and bleeds off both sides. " * 6,
         "first_view_desktop": "The desk with four animals at work and the letter in flight. " * 5, "first_view_mobile": "One animal at a time. " * 6,
-        "signature": "The letter lands, each animal stamps it and passes it on. " * 6, "motion": [{"id": f"letter-{n}", "trigger": "click", "duration_ms": 600, "what": "The letter moves along the desk, ease-out"} for n in range(5)],
+        "signature": "The letter lands, each animal stamps it and passes it on. " * 6, "motion": [{"id": f"letter-{n}", "trigger": "scroll" if n == 4 else "click", "duration_ms": 600, "what": "The letter moves along the desk, ease-out"} for n in range(5)],
         "technique": ["css"],
         "characters": "Round heads, two dots for eyes, one prop each. " * 9, "avoid": ["robots", "chat bubbles"]}
 
@@ -165,8 +165,8 @@ class PackTests(unittest.TestCase):
             self.assertTrue((PACK / argv[1].replace("{pack}/", "")).is_file(), argv[1])
         self.assertTrue((PACK / gates["frontend:visual_review"]["rubric"]).is_file())
         rules = (PACK / manifest["rules"]).read_text(encoding="utf-8")
-        self.assertLessEqual(len(rules) + context.LIMIT, 9400, "what a UI task reads at most")
-        for step in ("brief", "check", "apply"):
+        self.assertLessEqual(len(rules) + context.LIMIT, 9700, "what a UI task reads at most")
+        for step in ("brief", "check", "apply", "prototype", "prototype_check"):
             self.assertTrue((PACK / manifest["direction"][step][1].replace("{pack}/", "")).is_file())
         recipes = json.loads((PACK / manifest["direction"]["schema"]).read_text(encoding="utf-8"))["properties"]["recipes"]["items"]["enum"]
         self.assertEqual(sorted([*recipes, "webgl-in-a-page"]), sorted(design_recipes.RECIPES), "the technique brings WebGL, not the director")
@@ -392,8 +392,67 @@ class PackTests(unittest.TestCase):
         self.assertIn("at least six parts", wrong(lambda a: a["options"][0].update(story=["Demo"])))
         self.assertIn("same id", wrong(lambda a: a["options"][0]["motion"][1].update(id="letter-0")))
         self.assertIn("not a real duration", wrong(lambda a: a["options"][0]["motion"][0].update(duration_ms=0)))
+        self.assertIn("nothing answers the visitor", wrong(lambda a: a["options"][0]["motion"].pop()))
+        living = wrong(lambda a: a["asked"].append("Que la función esté de fondo e interactúe con el ratón"))
+        self.assertIn("stage must be 'background'", living)
+        self.assertIn("answers the pointer", living)
+
+        def alive(answer):
+            answer["asked"].append("Que la función esté de fondo e interactúe con el ratón")
+            for o in answer["options"]:
+                o.update(stage="background", composition_id=None)
+                o["motion"][0]["trigger"] = "pointer"
+        self.assertEqual(wrong(alive), "", "a background needs no composition")
+        self.assertIn("must be null", wrong(lambda a: a["options"][0].update(stage="background")))
         faint = copy.deepcopy(ANSWER["options"][0]["palette"]) | {"text_secondary": "#CCCCCC", "accent": "#FFE9A8"}
         self.assertEqual(palette.contrast_errors(direction.tokens(faint)), [], "contrast is repaired, not argued about")
+
+    def test_the_words_of_the_person_reach_the_author_whole(self):
+        """A planner once turned "alguna animación chula" into subtle animations."""
+        answer = copy.deepcopy(ANSWER)
+        long = "Que la función vaya mutando según bajo, muy muy smooth, e interactúe con el ratón. " * 4
+        answer["asked"] = ["Alguna animación chula", long, *(f"Cosa {n}" for n in range(8))]
+        self.write("DESIGN.md", direction.render(answer, 1, exists))
+        seen = context.build(self.root, {"title": "Portada", "what": "Animaciones sutiles", "scope": ["index.html"]})
+        self.assertLess(seen.index("Alguna animación chula"), seen.index("# Design for this task"))
+        self.assertIn(long.strip(), seen)
+        self.assertEqual(seen.count("Cosa 7"), 1)
+
+    def test_two_prototypes_and_the_chosen_one_is_the_base(self):
+        pieces = direction.prototypes(ANSWER, self.root / "out", exists)
+        self.assertEqual([p["choice"] for p in pieces], [2, 1], "the recommended one and the boldest of the others")
+        for piece in pieces:
+            for part in ("opens with a double click", "Avatares de animales muy graciosos", "look.py"):
+                self.assertIn(part, piece["prompt"])
+            self.assertTrue((Path(piece["folder"]) / "DESIGN.md").is_file())
+            self.assertEqual(direction.prototype_problems(Path(piece["folder"])), ["There is no index.html in this folder"])
+        self.assertEqual(direction.prototypes({**ANSWER, "ambition": "product"}, self.root / "out", exists), [], "a tool does not need them")
+        (Path(pieces[0]["folder"]) / "index.html").write_text("elegido", encoding="utf-8")
+        site = self.root / "site"
+        site.mkdir()
+        direction.apply(site, ANSWER, 2, self.root / "history.json", exists, prototype=pieces[0]["folder"])
+        self.assertEqual((site / "design/prototype/index.html").read_text(encoding="utf-8"), "elegido")
+        seen = context.build(site, {"title": "Portada", "what": "La web", "scope": ["index.html"]})
+        self.assertIn("The prototype that the person chose", seen)
+        self.assertNotIn("already composed", seen)
+
+    def test_a_living_background_gets_the_guides_that_allow_it(self):
+        design = "Ambition: showcase\nTechnique: webgl\nFormat: portfolio\nStage: background\nDials: motion=8/10\nRecipes: living-background\nSource: director\n- Motion `field` (pointer, 300 ms): x\n"
+        lead = [n for n, _ in skills.choose(design, self.root, composed=True)[0]]
+        self.assertEqual(lead, ["impeccable/reference/craft-floor.md", "emil/choreograph/SKILL.md", "three/threejs-shaders/SKILL.md"], "Taste keeps every ground still")
+        self.assertEqual(design_recipes.recommend("x", design), ["living-background"], "the other WebGL recipe says low contrast")
+
+    def test_the_library_of_the_design_is_really_there(self):
+        design = self.write("DESIGN.md", "Technique: css, gsap\n")
+        self.write("package.json", '{"dependencies": {"astro": "5"}}')
+        page = self.write("index.html", CLEAN)
+        rules = lambda: [i["rule"] for i in slop_lint.lint(self.root, None, design)[0] if i["severity"] == "P0"]
+        self.assertEqual(rules(), ["missing-technique"])
+        page.write_text(CLEAN.replace("</main>", '</main><script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>'), encoding="utf-8")
+        self.assertEqual(rules(), [])
+        page.write_text(CLEAN, encoding="utf-8")
+        self.write("package.json", '{"dependencies": {"gsap": "3"}}')
+        self.assertEqual(rules(), [])
 
     def test_the_person_names_the_brand(self):
         for note, expected in (("nombre Criba", ("Criba", True)), ("Datum Uno", ("Datum Uno", True)), ("llámala «Faro Azul», y más oscuro", ("Faro Azul", True)),
@@ -445,7 +504,7 @@ class PackTests(unittest.TestCase):
         gates = {g["id"]: g for g in json.loads((PACK / "pack.json").read_text(encoding="utf-8"))["gates"]}
         seen = {gate: [n for n in names if fnmatch(n, gates[f"frontend:{gate}"].get("images", "*"))] for gate in ("visual_review", "motion_review")}
         self.assertEqual(sorted(seen["motion_review"]), sorted(strips))
-        self.assertEqual(len(seen["visual_review"]), 8)
+        self.assertEqual(len(seen["visual_review"]), 10)
         self.assertLessEqual(set(seen["visual_review"]), set(stills))
 
     @unittest.skipIf(sys.platform == "win32", "Windows does not look for the browser under HOME")
@@ -545,7 +604,7 @@ class PackTests(unittest.TestCase):
         code, result = self.gate("visual_check.py", *args)
         self.assertEqual((code, result["verdict"]), (0, "PASS"), result)
         names = [Path(p).name for p in result["evidence_paths"]]
-        self.assertEqual(names[:4], ["1_home_desktop.png", "1_home_mobile.png", "1_home_desktop_full.png", "1_home_mobile_full.png"])
+        self.assertEqual(names[:5], ["1_home_desktop.png", "1_home_mobile.png", "1_home_wide.png", "1_home_desktop_full.png", "1_home_mobile_full.png"])
 
         page.write_text(CLEAN.replace("<main>", '<main><div id="wide" style="width:900px; color:#BBB">Tabla</div><img src="no.png" alt="Plato">'),
                         encoding="utf-8")
@@ -556,6 +615,21 @@ class PackTests(unittest.TestCase):
         self.assertIn("mobile", found["horizontal_overflow"])
         self.assertIn("broken_image", found)
         self.assertIn("axe:color-contrast", found)
+
+        # In a showcase, two empty margins and the same link twice are reasons to send it back.
+        links = '<nav><a href="/x">Proyectos</a></nav>'
+        skip = '<a href="#m" style="position:absolute;left:0;top:-90px">Saltar</a>'
+        page.write_text(CLEAN.replace("body { margin: 0;", "a { display: inline-block; padding: 14px; color: inherit; } body { margin: 0 auto; max-width: 900px;")
+                        .replace("<main>", skip + links + "<main>").replace("</main>", "</main><footer>" + links + "</footer>"), encoding="utf-8")
+        design = self.write("site/DESIGN.md", "Ambition: product\nReferences: linear\nDials: motion=1/10\n")
+        code, result = self.gate("visual_check.py", *args, "--design", design)
+        self.assertEqual((code, {i["rule"] for i in result["issues"]}), (0, {"duplicate_link", "narrow_page"}), result)
+        self.assertFalse([p for p in result["evidence_paths"] if "fresh_" in p])
+        design.write_text(design.read_text(encoding="utf-8").replace("product", "showcase"), encoding="utf-8")
+        code, result = self.gate("visual_check.py", *args, "--design", design)
+        self.assertEqual((code, {i["rule"] for i in result["issues"] if i["severity"] == "P0"}), (1, {"duplicate_link", "narrow_page"}))
+        fresh = [Path(p).name for p in result["evidence_paths"] if "fresh_" in p]
+        self.assertTrue(fresh and all(fnmatch(n, "fresh_*") for n in fresh))
 
         task = self.write("task.json", json.dumps({"preview": {
             "command": ["python", "-c", "raise SystemExit('puerto roto')"], "url": "http://127.0.0.1:{port}", "routes": ["/"]}}))

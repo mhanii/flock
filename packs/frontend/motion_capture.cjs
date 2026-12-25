@@ -11,6 +11,9 @@ const MOBILE = { width: 390, height: 844 };
 // ------------------------------------------------------------------ inside the page
 function pageScript() {
   const nativeFrame = window.requestAnimationFrame.bind(window);
+  // The same dice in every run, so that two runs differ only in what the visitor did.
+  let seed = 20261225;
+  Math.random = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const known = new Map();  // Animation -> true while this script drives it.
   const seen = new Map();   // Element -> its recorded states.
   const cap = { on: false, now: 0, zero: 0, draws: 0, lastChange: 0 };
@@ -21,6 +24,11 @@ function pageScript() {
       const original = kind && kind.prototype[name];
       if (original) kind.prototype[name] = function (...args) { cap.draws += 1; cap.canvas = this.canvas; return original.apply(this, args); };
     }
+  }
+
+  for (const name of ["stroke", "fill", "fillRect", "drawImage", "putImageData"]) {
+    const original = CanvasRenderingContext2D.prototype[name];
+    CanvasRenderingContext2D.prototype[name] = function (...args) { cap.draws += 1; cap.canvas = this.canvas; return original.apply(this, args); };
   }
 
   const endOf = a => (a.effect ? a.effect.getComputedTiming().endTime : 0);
@@ -190,7 +198,7 @@ async function open(browser, url, { viewport, reduced = false, clock = true }) {
     await page.clock.runFor(ms);
     return page.evaluate(() => window.__cap.settle());
   };
-  return { context, page, errors, tick, freeze, url };
+  return { context, page, errors, tick, freeze, url, move: (x, y) => page.mouse.move(x, y) };
 }
 
 async function target(page, beat) {
@@ -214,6 +222,58 @@ async function fire(run, beat, el) {
     for (let i = 1; i <= 12; i++) { await page.mouse.move(b.x + b.width / 2 + i * 14, b.y + b.height / 2 + i * 2); await tick(); }
     await page.mouse.up();
   }
+}
+
+// The pointer crosses the area like a person who explores it: five places, with a stop in each.
+const PATH = [[0.25, 0.35], [0.72, 0.3], [0.62, 0.72], [0.3, 0.62], [0.5, 0.45]];
+async function explore(run, area, atStop = async () => {}) {
+  let [x, y] = [area.x + area.width * 0.5, area.y + area.height * 0.9];
+  for (const [i, [px, py]] of PATH.entries()) {
+    const [tx, ty] = [area.x + area.width * px, area.y + area.height * py];
+    for (let k = 1; k <= 8; k++) { await run.move(x + ((tx - x) * k) / 8, y + ((ty - y) * k) / 8); await run.tick(); }
+    [x, y] = [tx, ty];
+    for (let k = 0; k < 12; k++) await run.tick();
+    await atStop(i);
+  }
+}
+
+// Pictures of the area at each stop. `still` waits the same time without touching the pointer.
+async function playPointer(run, beat, { take = null, still = false, only = false } = {}) {
+  const { page } = run;
+  const el = await ready(run, beat);
+  if (!el) return null;
+  await page.evaluate(() => { window.__cap.zero = window.__cap.now; });
+  if (only) await page.addStyleTag({ content: `body *{visibility:hidden!important}[data-motion~="${beat.id}"],[data-motion~="${beat.id}"] *{visibility:visible!important}` });
+  const size = page.viewportSize(), b = (await el.boundingBox()) || { x: 0, y: 0, ...size };
+  const area = { x: Math.max(0, b.x), y: Math.max(0, b.y) };
+  area.width = Math.max(1, Math.min(size.width, b.x + b.width) - area.x);
+  area.height = Math.max(1, Math.min(size.height, b.y + b.height) - area.y);
+  const shots = [];
+  if (take) await take("before");
+  await explore(still ? { ...run, move: async () => {} } : run, area, async i => {
+    if (take) await take(`pointer ${i + 1}`);
+    if (only) shots.push(await page.screenshot({ clip: area }));
+  });
+  const report = await page.evaluate(id => window.__cap.report(id), beat.id || null);
+  return { ...report, elements: report.elements.map(e => ({ ...e, jump: null })), shots, errors: run.errors };
+}
+
+// How much of two series of pictures differs, from 0 to 1: the largest difference of the series.
+async function difference(browser, one, two) {
+  const page = await browser.newPage();
+  try {
+    return await page.evaluate(async pairs => {
+      const read = async data => { const i = new Image(); i.src = "data:image/png;base64," + data; await i.decode(); const c = new OffscreenCanvas(i.width, i.height).getContext("2d"); c.drawImage(i, 0, 0); return c.getImageData(0, 0, i.width, i.height).data; };
+      let most = 0;
+      for (const [a, b] of pairs) {
+        const [p, q] = [await read(a), await read(b)];
+        let n = 0;
+        for (let i = 0; i < p.length; i += 4) if (Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2]) > 36) n += 1;
+        most = Math.max(most, (4 * n) / p.length);
+      }
+      return most;
+    }, one.map((s, i) => [s.toString("base64"), two[i].toString("base64")]));
+  } finally { await page.close(); }
 }
 
 // Everything up to the moment before the trigger. Returns the trigger's element, null if the page has none.
@@ -296,9 +356,12 @@ function judge(beat, device, main, extra) {
   if (beat.id && !moving.length) add("motion.missing", "P0", `"${beat.id}" is in the page but nothing in it moves`);
   for (const c of main.covered.slice(0, 3)) add("motion.covers_content", "P0", `When it ends, ${c.by} hides ${c.px}px of the text "${c.text}"`);
   for (const e of main.elements.filter(x => x.jump && !x.loop).slice(0, 2)) add("motion.jump", "P1", `${e.name} jumps ${e.jump.px}px in one frame at ${e.jump.t} ms`);
-  if (beat.duration_ms && beat.trigger !== "scroll" && beat.trigger !== "drag" && timed.length && !main.endless) {
+  if (beat.duration_ms && !["scroll", "drag", "pointer"].includes(beat.trigger) && timed.length && !main.endless) {
     const took = Math.max(...timed.map(e => e.end || 0)) - Math.min(...timed.map(e => e.start)) + STEP;
     if (Math.abs(took - beat.duration_ms) > Math.max(150, 0.4 * beat.duration_ms)) add("motion.duration", "P1", `It takes ${took} ms and the design says ${beat.duration_ms} ms`);
+  }
+  if (extra.reaction !== undefined && extra.reaction < 0.004) {
+    add("motion.no_reaction", "P0", `The pointer crossed it and ${extra.reaction ? `only ${(100 * extra.reaction).toFixed(2)}% of the picture changed` : "the picture is the same as without it"}`);
   }
   for (const message of main.errors.slice(0, 2)) add("motion.error", "P0", message);
   if (beat.id && extra.twice && extra.start && main.elements.length && !sameRest(extra.twice, main) && !sameRest(extra.twice, extra.start)) {
@@ -337,12 +400,13 @@ function region(report, viewport) {
 }
 
 async function capture(browser, url, beat, device, viewport, out) {
-  const scrolls = beat.trigger === "scroll";
+  const scrolls = beat.trigger === "scroll", points = beat.trigger === "pointer";
+  const film = (run, options) => (scrolls ? playScroll(run, beat, options) : points ? playPointer(run, beat, options) : play(run, beat, options));
   const once = async (options, fn) => {
     const run = await open(browser, url, { viewport, ...options });
     try { return await fn(run); } finally { await run.context.close(); }
   };
-  const main = await once({}, run => (scrolls ? playScroll(run, beat) : play(run, beat)));
+  const main = await once({}, run => film(run));
   if (!main && !beat.id) return { issues: [], strip: null };  // A design without a contract for its motion.
   if (!main) return { issues: [{ rule: "motion.missing", severity: "P0", beat: beat.id || beat.trigger, device, message: `Nothing to ${beat.trigger}: put data-motion-trigger="${beat.id || ""}" on the element that starts it` }], strip: null };
   if (beat.id ? !main.found : !main.moved) return { main, extra: {}, strip: null, end: null };  // Nothing to photograph.
@@ -357,9 +421,18 @@ async function capture(browser, url, beat, device, viewport, out) {
     frames.push({ label, ratio: size.width / size.height, data: await page.screenshot({ type: "jpeg", quality: 78, clip }) });
   };
   const extra = {};
-  const jobs = [once({}, run => (scrolls ? playScroll(run, beat, { take: taker(run.page) }) : play(run, beat, { shots, take: taker(run.page) })))];
+  const jobs = [once({}, run => film(run, { take: taker(run.page), ...(scrolls || points ? {} : { shots }) }))];
   if (device === "desktop") {
-    jobs.push(once({ reduced: true }, run => (scrolls ? playScroll(run, beat) : play(run, beat))).then(r => { extra.reduced = r; }));
+    jobs.push(once({ reduced: true }, run => film(run)).then(r => { extra.reduced = r; }));
+    if (points && beat.id) {
+      const pair = {};
+      // Two runs without the pointer say how much changes by itself, because the page loads at its own pace.
+      jobs.push(Promise.all(["moved", "still", "again"].map(name => once({}, run => playPointer(run, beat, { still: name !== "moved", only: true })).then(r => { pair[name] = r.shots; })))
+        .then(async () => {
+          const [change, alone] = await Promise.all([difference(browser, pair.moved, pair.still), difference(browser, pair.again, pair.still)]);
+          extra.reaction = change > 2 * alone ? change : 0;
+        }));
+    }
     if (beat.trigger === "click") {
       jobs.push(once({}, run => play(run, beat, { again: Math.max(80, Math.round(end * 0.4)) })).then(r => { extra.twice = r; }));
       jobs.push(once({}, async run => { await ready(run, beat); return run.page.evaluate(id => window.__cap.report(id), beat.id || null); }).then(r => { extra.start = r; }));
@@ -384,6 +457,7 @@ async function live(browser, url, beat, gpu) {
     if (gpu && el) {
       const watching = page.evaluate(n => window.__cap.frames(n), ms);
       if (beat.trigger === "scroll") for (let i = 0; i < 20; i++) { await page.mouse.wheel(0, 160); await page.waitForTimeout(ms / 25); }
+      else if (beat.trigger === "pointer") for (let i = 0; i < ms / 16; i++) { const a = i / 18; await page.mouse.move(DESKTOP.width * (0.5 + 0.35 * Math.cos(a)), DESKTOP.height * (0.5 + 0.35 * Math.sin(1.7 * a))); await page.waitForTimeout(8); }
       else if (beat.trigger !== "load") await fire({ page, tick: () => page.waitForTimeout(12) }, beat, el);
       const gaps = await watching;
       const fps = Math.round(1000 / (gaps.reduce((a, b) => a + b, 0) / gaps.length));
@@ -425,7 +499,7 @@ async function main() {
   try {
     for (const beat of beats) {
       const [desktop, mobile] = await Promise.all([capture(browser, url, beat, "desktop", DESKTOP, out),
-        beat.trigger === "hover" ? null : capture(browser, url, beat, "mobile", MOBILE, out)]);
+        ["hover", "pointer"].includes(beat.trigger) ? null : capture(browser, url, beat, "mobile", MOBILE, out)]);
       const real = desktop.main ? await live(browser, url, beat, gpu) : {};
       for (const [device, got] of [["desktop", desktop], ["mobile", mobile]]) {
         if (!got) continue;

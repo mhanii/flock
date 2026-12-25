@@ -441,6 +441,15 @@ class Limits(TeamTest):
         self.assertIn("uno no ofrece el modelo mock", self.events("account")[0])
         self.assertIn("No usa uno: mock no está entre sus modelos", self.events("turn")[1])
 
+    def test_a_hiccup_of_the_service_does_not_end_the_job(self):
+        """Seen for real: a 404 before the first word while planning, and the same request worked a minute later."""
+        self.agents({"match": "Goal:", "times": 1, "fail": "NOT_FOUND (code 404): Requested entity was not found.", "usage": [0, 0, 0]},
+                    {"match": "Goal:", "reply": plan(task("a"))}, {"match": "Task: a", "write": {"a.txt": "x"}, "reply": reply()})
+        self.session.start("algo", level="L2")
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(len(self.events("retry")), 1)
+
     def test_when_no_account_has_the_model_the_person_knows_why(self):
         self.agents({"match": "Goal:", "reply": plan(task("a"))}, {"match": "Task: a", "fail": self.NO_MODEL})
         self.session.start("x", plan=plan(task("a")))

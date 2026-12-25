@@ -218,6 +218,23 @@ def scan(path: Path, rel: str, text: str, allowed: set[str]) -> list[dict]:
     return issues
 
 
+LIBRARIES = {"gsap": ("gsap",), "motion": ("motion", "framer-motion"), "three": ("three", "@react-three/fiber")}
+
+
+def missing_technique(workspace: Path, design: Path | None) -> list[dict]:
+    """The library that DESIGN.md chose for its motion and that nothing in the project loads. Without it the design is quietly built as something less."""
+    line = re.search(r"(?m)^Technique: *(.+)$", design.read_text(encoding="utf-8", errors="replace")) if design and design.is_file() else None
+    wanted = [t for t in re.findall(r"\w+", line.group(1)) if t in LIBRARIES] if line else []
+    if not wanted:
+        return []
+    package = read_json(workspace / "package.json", {}) or {}
+    has = {*(package.get("dependencies") or {}), *(package.get("devDependencies") or {})}
+    code = "\n".join(_read(p) or "" for p in ui_files(workspace)[:400])
+    return [gate.issue("missing-technique", f"DESIGN.md builds its motion with {t}, and nothing here installs or loads it", severity="P0", file="package.json",
+                       fix_hint=f"Install {LIBRARIES[t][0]} and use it for the signature. If package.json is outside your scope, ask for it: do not go on without the library.")
+            for t in wanted if not has & set(LIBRARIES[t]) and not re.search(rf"(?:from|src=|import)[^\n]{{0,120}}\b{t}\b", code)]
+
+
 def lint(workspace: Path, names: list[str] | None, design: Path | None) -> tuple[list[dict], int]:
     """Issues and number of files read. `names` limits the scan to those files."""
     allowed = {h.upper() for h in HEX.findall(design.read_text(encoding="utf-8", errors="replace"))} if design and design.is_file() else set()
@@ -241,6 +258,7 @@ def lint(workspace: Path, names: list[str] | None, design: Path | None) -> tuple
     if motion and not reduced:
         issues.append(gate.issue("missing-reduced-motion", "There is motion but nothing handles prefers-reduced-motion", severity="P1",
                                  file=motion[0], line=motion[1], fix_hint="Add a @media (prefers-reduced-motion: reduce) block."))
+    issues += missing_technique(workspace, design) if count else []
     unique = {(i["rule"], i["file"], i["line"]): i for i in reversed(issues)}
     return sorted(unique.values(), key=lambda i: (i["severity"], i["file"], i["line"], i["rule"])), count
 

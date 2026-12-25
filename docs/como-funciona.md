@@ -132,27 +132,35 @@ flowchart LR
     Ask["Tu petición"] --> Dir["Director: 3 direcciones"]
     Refs["Webs reales y tus referencias"] --> Dir
     Taste["Taste: composiciones acabadas"] --> Dir
-    Dir --> You{"Eliges"}
+    Dir --> Proto["2 prototipos vivos"]
+    Proto --> You{"Los pruebas y eliges"}
     You -->|cambios| Dir
-    You --> Design["DESIGN.md"]
+    You --> Design["DESIGN.md y el prototipo"]
     Design --> Build["El agente construye y mira su página"]
     Build --> Check["Navegador: errores, móvil y animación"]
-    Check --> Review["Revisión de las imágenes"]
-    Review -->|1 a 3 cambios| Build
+    Check --> Review["Revisores: aspecto, movimiento y ojos nuevos"]
+    Review -->|cambios| Build
 ```
 
 - El director decide también la **ambición**. Una herramienta interna busca claridad; una presentación lleva un momento estrella y una
   historia contada con movimiento.
+- **Eliges probando, no leyendo.** Si la web debe impresionar, dos agentes construyen a la vez la primera pantalla y el paso a otras secciones, cada uno con
+  una dirección. Los abres en el navegador, y el elegido es el código del que parte la web. En `L2` y `L3` no hay nadie que elija, así que no se hacen.
+- **Tus palabras llegan enteras** al director, al agente y a los revisores, y mandan sobre el resumen del planificador.
 - El código corrige el contraste, comprueba que las fuentes existen y rechaza tres opciones parecidas o repetidas de tus últimos proyectos.
 - Cada animación de `DESIGN.md` tiene nombre, disparador y duración. Se fotografía en ocho momentos, en escritorio y móvil, y se mide: si no
-  existe, tapa un texto al terminar o se rompe con dos clics seguidos, no pasa.
+  existe, tapa un texto al terminar o se rompe con dos clics seguidos, no pasa. Lo que debe responder al ratón se compara con y sin ratón: si la imagen es la
+  misma, no pasa.
+- Las capturas se hacen con la animación en marcha, también en una pantalla de 1920 px. En una web que debe impresionar no pasan los enlaces repetidos en la
+  misma pantalla ni una columna estrecha entre dos márgenes vacíos.
 - **Construye una sola voz.** El director pone la idea, las palabras y la paleta. Taste compone las páginas que presentan algo, Impeccable las pantallas de
   trabajo, Emil Kowalski dice cómo se mueven las cosas, y GSAP y Three.js cómo se usan. Son las skills originales, sin cambios.
 - **Lideran tres skills como mucho.** Con más a la vez, un agente sigue la que no toca. El código elige cuáles según tu diseño; las demás quedan a mano.
-- **Revisan varias.** El navegador mide, el detector de Impeccable busca marcas de plantilla, un modelo juzga el aspecto y otro solo el movimiento. El agente
+- **Revisan varias.** El navegador mide, el detector de Impeccable busca marcas de plantilla, un modelo juzga el aspecto y otro solo el movimiento. Si debe
+  impresionar, un tercero mira con **ojos nuevos**: no recibe `DESIGN.md`, solo lo que pediste, y compara con webs que la gente admira. El agente
   recibe todos los hallazgos juntos y corrige una vez.
 - En proyectos React puede tomar piezas sueltas de bibliotecas gratuitas, tres como mucho según lo que hagas, y vestirlas con tu diseño.
-- Cada tarea visual recibe como mucho unos 9.400 caracteres del pack, y 11.700 si debe impresionar. Las skills van en archivos: el agente lee al
+- Cada tarea visual recibe como mucho unos 9.700 caracteres del pack, y 14.400 si debe impresionar, más tus palabras. Las skills van en archivos: el agente lee al
   empezar tres como mucho y abre las demás solo si las necesita.
 
 ## 7. Corregir

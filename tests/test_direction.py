@@ -16,9 +16,20 @@ elif step == "check":
     if "bad" in names:
         sys.exit("- bad is not allowed")
     print(json.dumps({"text": "Elige", "options": [f"{n}. {x}" for n, x in enumerate(names, 1)], "recommended": 2}))
+elif step == "prototype":
+    names = json.loads(pathlib.Path(answer).read_text(encoding="utf-8"))["names"]
+    pieces = []
+    for n in (1, 3):
+        folder = pathlib.Path(answer).parent / f"p{n}"
+        folder.mkdir(exist_ok=True)
+        pieces.append({"choice": n, "folder": str(folder), "prompt": f"SMALL {names[n - 1]}", "open": "index.html"})
+    print(json.dumps({"pieces": pieces if names[0] == "sol" else []}))
+elif step == "prototype_check":
+    if "rough" in pathlib.Path(workspace, "index.html").read_text():
+        sys.exit("- it is rough")
 elif step == "apply":
     names = json.loads(pathlib.Path(answer).read_text(encoding="utf-8"))["names"]
-    pathlib.Path(workspace, "CHOICE.md").write_text(names[int(choice) - 1] + note)
+    pathlib.Path(workspace, "CHOICE.md").write_text(names[int(choice) - 1] + note + (pathlib.Path(sys.argv[6], "index.html").read_text() if sys.argv[6:] and sys.argv[6] else ""))
 elif step == "prepare" and not pathlib.Path(workspace, "CHOICE.md").exists():
     pathlib.Path(workspace, "CHOICE.md").write_text("automatic")
 """
@@ -34,7 +45,7 @@ class Direction(TeamTest):
         folder.mkdir(parents=True, exist_ok=True)
 
         def argv(step):
-            return ["{python}", "{pack}/taste.py", step, "{workspace}", "{answer_file}", "{choice}", "{note}"]
+            return ["{python}", "{pack}/taste.py", step, "{workspace}", "{answer_file}", "{choice}", "{note}", "{prototype}"]
         (folder / "taste.py").write_text(SCRIPT, encoding="utf-8")
         (folder / "ask.md").write_text(self.ASK, encoding="utf-8")
         (folder / "names.json").write_text(json.dumps({"type": "object", "required": ["names"]}), encoding="utf-8")
@@ -42,7 +53,7 @@ class Direction(TeamTest):
             "schema_version": 1, "id": "taste", "version": "1", "title": "Taste", "description": "x", "applies_to": ["**/*.html"],
             "default_variant": "all", "variants": {"all": {"title": "All", "gates": []}}, "gates": [],
             "protected_files": ["CHOICE.md"], "hooks": {"prepare": argv("prepare")},
-            "direction": {"work": "frontend", "prompt": "ask.md", "schema": "names.json", **{s: argv(s) for s in ("brief", "check", "apply")}}}),
+            "direction": {"work": "frontend", "prompt": "ask.md", "schema": "names.json", **{s: argv(s) for s in ("brief", "check", "apply", "prototype", "prototype_check")}}}),
             encoding="utf-8")
         super().agents(*rules)
 
@@ -90,6 +101,32 @@ class Direction(TeamTest):
         self.question("merge")
         self.assertEqual(self.on_branch("CHOICE.md"), "tresnombre Faro")
         self.assertEqual(self.store.one("SELECT COUNT(*) n FROM turns WHERE kind='direction'")["n"], 1, "no second proposal")
+
+    def test_the_person_tries_two_of_them_before_choosing(self):
+        self.agents({"match": self.ASK, "reply": {"names": ["sol", "mar", "luz"]}},
+                    {"match": "SMALL sol(?s:.*)it is rough", "write": {"index.html": " fine"}, "reply": reply(summary="Mueve el ratón")},
+                    {"match": "SMALL sol", "write": {"index.html": " rough"}, "reply": reply()},
+                    {"match": "SMALL luz", "write": {"index.html": " bright"}, "reply": reply()}, *self.BUILD)
+        self.work("L1")
+        question = self.question("direction")
+        self.assertEqual(question["options"], ["1. sol", "3. luz"])
+        self.assertIn("p1/index.html", question["text"])
+        self.assertIn("Mueve el ratón", question["text"])
+        self.assertEqual(self.store.one("SELECT COUNT(*) n FROM turns WHERE kind='prototype'")["n"], 3, "the rough one is corrected")
+        self.session.answer("1", question["id"])
+        self.question("merge")
+        self.assertEqual(self.on_branch("CHOICE.md"), "sol fine", "the chosen one goes with the decision")
+
+    def test_a_prototype_that_fails_is_left_out(self):
+        self.agents({"match": self.ASK, "reply": {"names": ["sol", "mar", "luz"]}},
+                    {"match": "SMALL luz", "write": {"index.html": " bright"}, "reply": reply()},
+                    {"match": "SMALL sol", "fail": "boom"}, *self.BUILD)
+        self.work("L1")
+        question = self.question("direction")
+        self.assertEqual(question["options"], ["3. luz"])
+        self.session.answer("ok", question["id"])
+        self.question("merge")
+        self.assertEqual(self.on_branch("CHOICE.md"), "luz bright")
 
     def test_notes_go_back_to_the_director(self):
         self.agents({"match": "The person answered:\nmás alegre", "reply": {"names": ["sol", "mar", "luz"]}},

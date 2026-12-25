@@ -118,7 +118,8 @@
      "agentic-ui",
      "characters",
      "charts-data-viz",
-     "showcase-story"
+     "showcase-story",
+     "living-background"
     ]
    },
    "minItems": 0,
@@ -139,6 +140,7 @@
      "type",
      "shape",
      "dials",
+     "stage",
      "composition_id",
      "facts",
      "words",
@@ -383,7 +385,8 @@
           "click",
           "hover",
           "scroll",
-          "drag"
+          "drag",
+          "pointer"
          ]
         },
         "duration_ms": {
@@ -463,6 +466,14 @@
         "type": "string"
        }
       }
+     },
+     "stage": {
+      "type": "string",
+      "enum": [
+       "background",
+       "page",
+       "framed"
+      ]
      }
     }
    },

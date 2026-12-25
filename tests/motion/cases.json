@@ -158,5 +158,23 @@
    "duration_ms": 900
   },
   "expect": []
+ },
+ "clean_pointer": {
+  "beat": {
+   "id": "field",
+   "trigger": "pointer",
+   "duration_ms": 400
+  },
+  "expect": []
+ },
+ "bad_pointer": {
+  "beat": {
+   "id": "field",
+   "trigger": "pointer",
+   "duration_ms": 400
+  },
+  "expect": [
+   "motion.no_reaction"
+  ]
  }
 }

@@ -10,7 +10,7 @@ Another reviewer looks at layout, color and words. You only look at how things m
 4. **physics**: arrivals slow down, weight matches size, things leave the way they came, and shadows and light move with their object.
 5. **rest**: it ends in a clean composition, as good as a still picture.
 
-Score each one from 1 to 5. `PASS` when all are 4 or 5, or when what is left is taste. `REVISE` when one or two concrete changes would clearly raise the lowest score. Never ask for more animations or for another direction.
+Score each one from 1 to 5. `PASS` when all are 4 or 5, or when what is left is taste. `REVISE` when one or two concrete changes would clearly raise the lowest score. Never ask for more animations or for another direction. A minor beat that gets in the way is better removed than polished, and `fix_hint` may say so; the signature is never removed.
 
 `summary`: the scores, `meaning=5 staging=4 continuity=4 physics=4 rest=5`, then one sentence. Each issue has `severity` (`P0` if it breaks the story or hides content, `P1` otherwise), `file` (the picture), `line` `null`, `rule` (one of the five), `message` (which animation, device and moment, and what is wrong) and `fix_hint` (the exact correction, with element, values and times).
 

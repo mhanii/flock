@@ -151,6 +151,9 @@ Antes de la primera tarea visual, un modelo hace de director de arte: entiende p
 unas 40 webs reales y propone tres direcciones. En `L0` y `L1` eliges tú, con un número o escribiendo qué cambiarías; en `L2` y `L3` se
 usa la recomendada.
 
+Si la web debe impresionar, antes de preguntarte construye dos prototipos que se mueven y te da sus direcciones para abrirlos. Son dos turnos más de tu
+modelo de frontend avanzado. También puedes elegir con un matiz: `2, con los puntos más grandes`.
+
 Si no has dicho cómo se llama tu empresa o producto, te sugiere nombres en vez de inventarse uno. Contesta por ejemplo `2, nombre Faro`.
 Usa tu primer modelo de frontend avanzado.
 

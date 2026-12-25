@@ -169,6 +169,22 @@
             "type": "string"
           },
           "minItems": 1
+        },
+        "prototype": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "description": "Optional. Prints {pieces: [{choice, folder, prompt, open}]}: the options to build small and working before a person chooses."
+        },
+        "prototype_check": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "description": "Runs in the folder of a prototype. An exit code other than 0 sends its output back to the author."
         }
       }
     },
@@ -219,6 +235,10 @@
               "type": "string"
             },
             "description": "Files of the pack that go after the rubric."
+          },
+          "blind": {
+            "type": "boolean",
+            "description": "This reviewer gets neither the protected files nor the result of the checks, only the person's words and the pictures."
           }
         }
       }

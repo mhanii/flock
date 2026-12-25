@@ -7,7 +7,7 @@ The question behind every point: would a stranger remember this and believe that
 Score each criterion from 1 to 5:
 
 1. **brief**: a stranger can say after five seconds what this company or product does, for whom and with what, as section 0 of `DESIGN.md` states, and the whole page tells the points a visitor must understand. If a team, a mascot or a demo has taken the place of that proposition, score 2 at most. Everything listed as "The person asked for" is there and is good, not only present. The brand name is the one of `DESIGN.md`.
-2. **identity**: the idea and the signature moment of `DESIGN.md` are recognizable. It could not be the page of another product. Where it has characters, they are well drawn and share a scene, instead of small heads in equal cards or circles. Penalize template looks: rows of equal cards, a label above every heading, purple gradients, decoration without a reason, stock icons doing the work of an illustration.
+2. **identity**: the idea and the signature moment of `DESIGN.md` are recognizable. It could not be the page of another product. A signature shut in a small box, when `Stage` is `background`, scores 2 at most. Where it has characters, they are well drawn and share a scene, instead of small heads in equal cards or circles. Penalize template looks: rows of equal cards, a label above every heading, purple gradients, decoration without a reason, stock icons doing the work of an illustration.
 3. **hierarchy**: within 3 seconds it is clear what this is, for whom and what to do next.
 4. **craft**: spacing, alignment, type and drawing. Characters look like one family and are well built. On mobile nothing is clipped, tiny or just piled up.
 5. **credibility**: names, data and copy are specific, believable and in the person's language.
@@ -15,6 +15,7 @@ Score each criterion from 1 to 5:
 ## Verdict
 - `PASS` when every score is 4 or 5, or when what is left is a matter of taste. `issues` must be `[]`.
 - `REVISE` when 1 to 3 concrete, localized changes would clearly raise the lowest scores. Choose the ones a person would notice first. One of them may recompose a single region when its layout is what makes the page look like a template. Never ask for a different direction or a change to `DESIGN.md`. For `ambition: utility`, do not ask for more show.
+- When a minor element is what hurts, the best correction is often to remove it: say so.
 - Do not report what you cannot see. Automatic checks already cover console errors, overflow and contrast ratios.
 - A state or page without a picture is not a reason to revise.
 

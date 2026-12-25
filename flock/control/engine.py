@@ -8,6 +8,7 @@ Every state lives in SQLite, so the supervisor can die at any point and continue
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 import hashlib
@@ -445,15 +446,17 @@ class Engine:
         """Planner, directors and reviewers: try accounts in order until one answers. Returns (result, problem).
         work borrows the person's preferences for a kind of task and its difficulty.
         insist is what to say, once and in the same conversation, to a model that ends without a valid answer."""
-        problem = ""
-        for _ in range(6):
+        problem, tries, hiccup = "", 0, False
+        patience = time.time() + (3600 if kind == "prototype" else 12)
+        while tries < 6:
             choice = self._reserve(*(work or (kind,)), avoid_tool=avoid_tool)
             if not choice.route:
-                if choice.wake_at and choice.wake_at - time.time() < 5:  # Only busy: a slot opens soon.
+                if choice.wake_at and choice.wake_at - time.time() < 5 and time.time() < patience:  # Only busy: a slot opens soon.
                     if (stop or self.stopping).wait(2):
                         return None, "detenido"
                     continue
                 return None, choice.reason or problem
+            tries += 1
             try:
                 turn = make_turn(choice.route)
                 result = self._invoke(run_id, task_id, kind, choice.route, turn, stop=stop)
@@ -469,7 +472,10 @@ class Engine:
                 return result, ""
             problem = f"{choice.route.account}: {io.clip(result.error, 200)}"
             if result.error_kind not in ("quota", "auth", "cli_missing") and not result.wrong_model:
-                return None, problem
+                if hiccup or result.error_kind != "unknown" or result.usage.output_tokens:
+                    return None, problem
+                hiccup = True  # The service failed before the model said a word. Once is not a reason to give up a whole job.
+                self.store.event("retry", f"{problem}. Se intenta otra vez", run_id, task_id)
         return None, problem
 
     # ================================================================ planning
@@ -621,11 +627,59 @@ class Engine:
         ask = io.find_json_object(done.output)
         state = {"pack": pack.id, "answer": str(values["answer_file"]), "options": ask["options"], "recommended": ask["recommended"]}
         if self.store.run(run_id)["level"] in ("L0", "L1"):
+            text, options, built = ask["text"], ask["options"], self._prototypes(run_id, pack, tree, values, stop)
+            if stop.is_set():
+                return
+            if built:  # What was not built can still be chosen by its number.
+                state["prototypes"] = {str(b["choice"]): b["folder"] for b in built}
+                if state["recommended"] not in [b["choice"] for b in built]:
+                    state["recommended"] = built[0]["choice"]
+                options = [ask["options"][b["choice"] - 1] for b in built]
+                text = "Puedes probarlas antes de elegir. Ábrelas en el navegador:\n" + "\n".join(
+                    f"- {ask['options'][b['choice'] - 1]}: {Path(b['open']).as_uri()}\n  {io.clip(b['summary'], 300)}" for b in built) + "\n\n" + text
             self._direction(run_id, {**state, "status": "asking"})
-            mail.ask_human(self.store, run_id=run_id, kind="direction", text=ask["text"], options=ask["options"])
+            mail.ask_human(self.store, run_id=run_id, kind="direction", text=text, options=options)
         else:
             self._direction(run_id, {**state, "status": "chosen", "choice": ask["recommended"]})
             self.store.event("direction", f"Dirección elegida: {ask['options'][ask['recommended'] - 1]}", run_id)
+
+    def _prototypes(self, run_id: str, pack, tree: Path, values: dict, stop: threading.Event) -> list[dict]:
+        """Small working versions of some options, made at the same time, so that a person chooses what they have tried and not a description.
+        The pack says which ones and how; one that cannot be used is left out, and with none the choice is made as before."""
+        spec = pack.direction
+        if "prototype" not in spec or "prototype_check" not in spec:
+            return []
+        done = pack.direct("prototype", tree, values)
+        pieces = (io.find_json_object(done.output) or {}).get("pieces", []) if done.code == 0 else []
+        if not pieces:
+            return []
+        self.store.event("direction", f"Construyendo {len(pieces)} prototipos para que elijas probándolos", run_id)
+
+        def build(piece: dict) -> dict | None:
+            folder, prompt, summary = Path(piece["folder"]), piece["prompt"], ""
+            for attempt in range(3):
+                result, problem = self._ask_model(run_id, None, "prototype", lambda r: invoke.Turn(
+                    prompt, folder, model=r.model, effort=r.effort, schema="worker_reply", permission=self.config["permissions"],
+                    timeout_s=float(self.config["limits"]["task_timeout_m"]) * 60,
+                    log_path=self._logs(run_id, "packs") / f"{int(time.time())}_prototype_{piece['choice']}.log"), work=(spec["work"], "advanced"), stop=stop)
+                if stop.is_set():
+                    return None
+                if result is not None and result.ok:
+                    summary = str((result.data or {}).get("summary") or "")
+                elif not attempt:
+                    problem and self.store.event("direction", f"Un prototipo no se ha podido hacer: {io.clip(problem, 160)}", run_id)
+                    return None
+                checked = pack.direct("prototype_check", folder, {**values, "artifacts": folder}, timeout=600)
+                self.store.event("direction", f"Prototipo {piece['choice']}, vuelta {attempt + 1}: "
+                                              + ("listo" if checked.code == 0 else io.clip(checked.output, 400)), run_id)
+                if checked.code == 0:
+                    break
+                prompt = f"{piece['prompt']}\n\n# This folder already holds your version. It was rejected for this. Fix it, keeping what works:\n{checked.output[-3000:]}"
+            file = folder / piece["open"]
+            return {"choice": piece["choice"], "folder": str(folder), "open": str(file), "summary": summary} if file.is_file() else None
+
+        with ThreadPoolExecutor(len(pieces)) as pool:
+            return [b for b in pool.map(build, pieces) if b]
 
     # ================================================================ one worker turn
     def _set(self, task: dict, **values) -> bool:
@@ -656,7 +710,9 @@ class Engine:
                     continue
                 values, chosen = self._pack_files(run, pack), self._direction(run["id"])
                 if chosen.get("status") == "chosen" and chosen["pack"] == pack.id:
-                    pack.direct("apply", tree, {**values, "choice": chosen["choice"], "note": chosen.get("note", "")})
+                    pack.direct("apply", tree, {
+                        **values, "choice": chosen["choice"], "note": chosen.get("note", ""),
+                        "prototype": chosen.get("prototypes", {}).get(str(chosen["choice"]), "")})
                 pack.hook("prepare", tree, values)  # Does nothing if the direction already left its result.
                 if git.commit_all(tree, f"chore: preparar {pack.manifest['title']}"):
                     self.store.meta(f"good:{run['id']}", git.head(tree))
@@ -959,8 +1015,8 @@ class Engine:
                 continue
             design = next((tree / f for f in pack.protected if (tree / f).is_file()), None)
             rubric = "\n\n".join((pack.path / f).read_text(encoding="utf-8") for f in (spec["rubric"], *spec.get("attach", [])))
-            prompt = review.visual_prompt(rubric, run["goal"],
-                                          design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""))
+            prompt = review.blind_prompt(rubric, run["goal"]) if spec.get("blind") else review.visual_prompt(
+                rubric, run["goal"], design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""))
             yield self._review(run, task, spec["id"], prompt, tree, [], images)
 
     def _review(self, run: dict, task: dict | None, name: str, prompt: str, tree: Path, files: list[str], images: list[str]) -> dict:

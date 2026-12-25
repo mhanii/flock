@@ -23,6 +23,7 @@ RECIPES: dict[str, set[str]] = {
     "showcase-story": {
         "showcase", "demo", "story", "storytelling", "hackathon", "launch", "impressive", "interactive", "wow", "hero",
     },
+    "living-background": {"cursor", "raton"},
     "webgl-in-a-page": {
         "3d", "three", "threejs", "webgl", "shader", "shaders", "canvas", "sculpture",
     },
@@ -87,7 +88,7 @@ def recommend(text: str, design_text: str = "", limit: int = 2) -> list[str]:
     header = re.search(r"(?im)^Recipes:\s*(.+)$", design_text)
     named = [r for r in (n.strip(" `").lower() for n in header.group(1).split(",")) if r in RECIPES] if header else []
     technique = re.search(r"(?m)^Technique:.*\b(three|webgl)\b", design_text)
-    if technique and "webgl-in-a-page" not in named:
+    if technique and not {"webgl-in-a-page", "living-background"} & set(named):  # Their advice on contrast is opposite.
         named.insert(0, "webgl-in-a-page")
     if re.search(r"(?m)^Source: director$", design_text):
         return named[:3]  # Chosen for this project by someone who read the brief.
