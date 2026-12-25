@@ -170,6 +170,8 @@ class PackTests(unittest.TestCase):
             self.assertTrue((PACK / manifest["direction"][step][1].replace("{pack}/", "")).is_file())
         self.assertLessEqual(set(manifest["direction"]["prototype_reviews"]), set(gates))
         self.assertEqual(manifest["direction"]["prototype_pictures"], direction.PICTURES)
+        self.assertLessEqual({r for r in manifest["optional_rules"]}, set(visual_check.FIXES))
+        self.assertFalse({r for r in manifest["optional_rules"]} & {"runtime_error", "motion.error", "broken_image"})
         for name in ("stranger.md", "fresh_review.md", "refine.md", "prototype.md"):
             self.assertTrue((PACK / name).is_file())
         recipes = json.loads((PACK / manifest["direction"]["schema"]).read_text(encoding="utf-8"))["properties"]["recipes"]["items"]["enum"]
@@ -593,12 +595,18 @@ class PackTests(unittest.TestCase):
     def test_motion_faults_3(self):
         self.motion_faults(2)
 
+    def test_motion_faults_4(self):
+        self.motion_faults(3)
+
+    def test_motion_faults_5(self):
+        self.motion_faults(4)
+
     @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
     def motion_faults(self, part: int):
         """One page per fault and clean pages made with different techniques. Each must get exactly its own verdict.
-        In three parts, which can run at the same time."""
+        In five parts, which can run at the same time."""
         cases = json.loads((ROOT / "tests" / "motion" / "cases.json").read_text(encoding="utf-8"))
-        cases = dict(list(cases.items())[part::3])
+        cases = dict(list(cases.items())[part::5])
         server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(ROOT / "tests" / "motion")))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -675,10 +683,15 @@ class PackTests(unittest.TestCase):
         self.assertIn("broken_image", found)
         self.assertIn("axe:color-contrast", found)
 
-        # Two pixels are told, but nobody rebuilds a page for them.
-        page.write_text(CLEAN.replace("<main>", '<main><div style="position:absolute;left:0;width:calc(100vw + 2px);height:9px"></div>'), encoding="utf-8")
+        # What matters is whether the page can be dragged sideways, not whether something sticks out. And who waits for a visitor gets one.
+        page.write_text(CLEAN.replace("<main>", """<style>html{overflow-x:clip}main{visibility:hidden}main.seen{visibility:visible}</style>
+            <script>setTimeout(() => addEventListener("pointermove", () => document.querySelector("main").classList.add("seen")), 50)</script>
+            <main><div style="position:absolute;left:0;width:calc(100vw + 90px);height:9px"></div>"""), encoding="utf-8")
         code, result = self.gate("visual_check.py", *args)
-        self.assertEqual({(i["rule"], i["severity"]) for i in result["issues"] if i["rule"] == "horizontal_overflow"}, {("horizontal_overflow", "P1")}, result)
+        self.assertEqual([i for i in result["issues"] if i["rule"] == "horizontal_overflow"], [], result)
+        outline = (out / "1_home_desktop_outline.txt").read_text(encoding="utf-8")
+        self.assertGreater((out / "1_home_desktop.png").stat().st_size, 9000, "the page is in the picture")
+        self.assertTrue(outline.strip())
 
         # In a showcase, two empty margins and the same link twice are reasons to send it back.
         links = '<nav><a href="/x">Proyectos</a></nav>'

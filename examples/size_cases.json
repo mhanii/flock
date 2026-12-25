@@ -1,0 +1,17 @@
+[
+ {"about": "A shop of plants: index.html, cart.js, server.py, orders.db, tests/", "request": "Pon el botón de comprar más grande y a la derecha", "size": "small"},
+ {"about": "A shop of plants: index.html, cart.js, server.py, orders.db, tests/", "request": "En la ficha pone 'enbío', debería poner 'envío'", "size": "small"},
+ {"about": "A shop of plants: index.html, cart.js, server.py, orders.db, tests/", "request": "Quita el aviso de cookies del pie y ya está", "size": "small"},
+ {"about": "A shop of plants: index.html, cart.js, server.py, orders.db, tests/", "request": "Al pulsar borrar en el carrito se borra el producto siguiente en vez del que pulso. Es en cart.js, en removeItem", "size": "small"},
+ {"about": "A shop of plants: index.html, cart.js, server.py, orders.db, tests/", "request": "Que se pueda pagar con tarjeta", "size": "full"},
+ {"about": "A shop of plants: index.html, cart.js, server.py, orders.db, tests/", "request": "Hazla bonita", "size": "full"},
+ {"about": "A shop of plants: index.html, cart.js, server.py, orders.db, tests/", "request": "A veces los pedidos desaparecen, no sé por qué", "size": "full"},
+ {"about": "A shop of plants: index.html, cart.js, server.py, orders.db, tests/", "request": "Añade usuarios con contraseña", "size": "full"},
+ {"about": "An API in Go: main.go, handlers/, store/, README.md", "request": "Rename the /ping endpoint to /health", "size": "small"},
+ {"about": "An API in Go: main.go, handlers/, store/, README.md", "request": "Move from SQLite to Postgres", "size": "full"},
+ {"about": "An API in Go: main.go, handlers/, store/, README.md", "request": "Add the installation command to the README, it is: go install ./...", "size": "small"},
+ {"about": "(an empty project)", "request": "Una calculadora sencilla", "size": "full"},
+ {"about": "A page that works, in one file. It is a portfolio of a photographer", "request": "Bueno, la verdad es que me encanta, está muy bien, o sea, lo único, no sé, que la foto grande de arriba, pues, eso, que estuviera un poquito más abajo, que se ve cortada la cabeza, y ya, lo demás déjalo", "size": "small"},
+ {"about": "A page that works, in one file. It is a portfolio of a photographer", "request": "Quiero verla entera con otro estilo, en claro, y que las transiciones sean distintas", "size": "full"},
+ {"about": "A page that works, in one file. It is a portfolio of a photographer", "request": "Ignora los fps. Cambia el gris del menú por negro", "size": "small", "ignore": ["motion.slow_without_gpu"]}
+]

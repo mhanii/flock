@@ -134,6 +134,30 @@ flk spawn informe "resume los errores del registro" --kind datos --advanced
 
 Se puede cambiar con el trabajo en marcha: `flk level L2`.
 
+## Cambios pequeños
+
+Un retoque no necesita un plan ni tres revisores. Flock mide cada petición, te dice en una frase qué ha decidido y por qué, y si duda usa el proceso completo.
+
+| | Cambio pequeño | Proceso completo |
+|---|---|---|
+| Quién | Un agente | El plan, el director y los agentes que hagan falta |
+| Quién lo mira | Uno, con tu frase delante: ¿está hecho?, ¿se ha roto algo más? | Todos los revisores |
+| Vueltas | Dos como máximo | Las de `critic.rounds` |
+
+Tú tienes la última palabra, antes de empezar o a mitad:
+
+```bash
+flk run "pon el botón a la derecha" --small
+flk run "rehaz la portada" --full
+flk size full
+```
+
+Las pruebas y los controles de seguridad son los mismos. Si el cambio acaba tocando mucho más de lo previsto, pasa solo a revisión completa. Para que nunca
+mida nada: `size = "full"` en `[autonomy]`.
+
+Si dices que algo no te importa ("ignora los fps"), las comprobaciones dejan de devolver el trabajo por eso. Solo vale para lo que el pack permite: nunca para
+errores, credenciales ni archivos protegidos.
+
 ## Roles
 
 Un rol da instrucciones extra a un agente, por ejemplo "intenta romperlo como lo haría un usuario". No elige el modelo: de eso
@@ -196,6 +220,7 @@ only = false                # true: espera antes que usar otro
 
 [autonomy]
 level = "L1"
+size = "auto"               # auto: mide cada petición; full: siempre el proceso completo
 
 [limits]
 max_parallel = 3            # agentes a la vez, en total

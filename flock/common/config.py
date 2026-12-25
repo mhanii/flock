@@ -21,7 +21,7 @@ TASK_KINDS = [k for k in WORK if k not in ("plan", "review")]
 DIFFICULTY = ("normal", "advanced")
 
 DEFAULTS: dict = {
-    "autonomy": {"level": "L1"},
+    "autonomy": {"level": "L1", "size": "auto"},  # size: "auto" measures each request; "full" always gives it the whole process.
     "permissions": "auto",
     "accounts": {},
     "work": {},
@@ -103,6 +103,8 @@ def is_rounds(value) -> bool:
 
 def validate(config: dict) -> list[str]:
     out = []
+    if config["autonomy"].get("size") not in ("auto", "full"):
+        out.append("autonomy.size debe ser auto o full")
     if config["autonomy"].get("level") not in LEVELS:
         out.append(f"autonomy.level debe ser uno de {', '.join(LEVELS)}")
     if config["permissions"] not in PERMISSIONS:

@@ -153,7 +153,7 @@ flowchart LR
 - El código corrige el contraste, comprueba que las fuentes existen y rechaza tres opciones parecidas o repetidas de tus últimos proyectos.
 - Cada animación de `DESIGN.md` tiene nombre, disparador y duración. Se fotografía en ocho momentos, en escritorio y móvil, y se mide: si no
   existe, tapa un texto al terminar o se rompe con dos clics seguidos, no pasa. Lo que debe responder al ratón se compara con y sin ratón: si la imagen es la
-  misma, no pasa.
+  misma, no pasa. Si se mueve tanto por sí misma que no se puede saber, lo dice en vez de inventar un fallo.
 - Las capturas se hacen con la animación en marcha, también en una pantalla de 1920 px. En una web que debe impresionar no pasan los enlaces repetidos en la
   misma pantalla ni una columna estrecha entre dos márgenes vacíos.
 - **Construye una sola voz.** El director pone la idea, las palabras y la paleta. Taste compone las páginas que presentan algo, Impeccable las pantallas de
@@ -172,7 +172,8 @@ Un fallo vuelve a quien lo hizo, resumido: el error y las líneas útiles, no to
 intento usa tu modelo para lo avanzado o más esfuerzo.
 
 Si el mismo error se repite tres veces, o se agotan cuatro intentos, Flock para esa tarea y te pregunta. Puedes darle una pista,
-saltarla o parar. Los hallazgos de la revisión final se reparten: cada uno a quien escribió ese archivo.
+saltarla o parar. En un prototipo no te pregunta: si una comprobación repite lo mismo después de corregirlo, puede equivocarse ella, así que deja de bloquear y
+te lo cuenta. Se enseña la mejor versión, no la última. Los hallazgos de la revisión final se reparten: cada uno a quien escribió ese archivo.
 
 Una credencial o un cambio en `docs/CONTRACT.md` son distintos: abren una alerta, no llegan a Git y no empieza ningún agente nuevo
 hasta que la confirmes con `flk ack`.

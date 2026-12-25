@@ -257,6 +257,20 @@
           }
         }
       }
+    },
+    "compare": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Pictures of its checks that show a small change before and after, as name patterns."
+    },
+    "optional_rules": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Rules of its checks that the person may ask to ignore, and what they are about in plain words. No other can be ignored."
     }
   }
 }

@@ -16,6 +16,7 @@ const LEVELS = {
   L0: "Manual: apruebas el plan y cada entrega", L1: "Colaborativo: apruebas el plan y la fusión",
   L2: "Supervisado: solo te pregunta si algo se atasca", L3: "Autónomo: no pregunta hasta la fusión",
 };
+const SIZES = { small: ["Pequeño", "Cambio pequeño: un agente y dos vueltas como máximo"], full: ["Completo", "Proceso completo, con todos los revisores"] };
 const KINDS = { general: "General", frontend: "Frontend", backend: "Backend", data: "Datos", tests: "Pruebas", docs: "Documentación" };
 const DIFFICULTY = { normal: "Normal", advanced: "Avanzado" };
 const TITLES = { plan: "Aprueba el plan", direction: "Elige la dirección visual", merge: "Listo para fusionar", budget: "Presupuesto agotado", worker: "Un agente te pregunta",
@@ -111,8 +112,11 @@ function controls(run) {
     h("div", { class: "level", role: "group", "aria-label": "Autonomía" }, Object.entries(LEVELS).map(([level, title]) =>
       h("button", { type: "button", title, "aria-label": `${level}. ${title}`, "aria-pressed": String(run.level === level),
         onclick: () => act({ action: "level", level }, title) }, level))),
+    run.size && h("div", { class: "level", role: "group", "aria-label": "Tamaño" }, Object.entries(SIZES).map(([size, [word, title]]) =>
+      h("button", { type: "button", title, "aria-label": title, "aria-pressed": String(run.size === size),
+        onclick: () => act({ action: "size", size }, title) }, word))),
     h("button", { type: "button", onclick: stop }, "Parar"),
-  ];
+  ].filter(Boolean);
 }
 
 let armed = 0;
@@ -302,7 +306,7 @@ function render() {
   const { run, tasks, questions } = state;
   document.title = questions.length ? `(${questions.length}) Flock` : "Flock";
   $("project").textContent = state.project;
-  draw("controls", run && [run.status, run.level], () => controls(run));
+  draw("controls", run && [run.status, run.level, run.size], () => controls(run));
   const still = tasks.map(({ step_at, lane: _, ...rest }) => rest);
   draw("work", [run && { ...run, warned: 0 }, still, questions, state.spent, selected], work);
   if (run && tasks.length) {

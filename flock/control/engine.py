@@ -23,9 +23,10 @@ from flock.budget import pricing, probes
 from flock.budget.quota import Quota
 from flock.budget.routing import Choice, Route, Router
 from flock.common import config as cfg, gate, git, io, paths, proc, schema
-from flock.control import mail, plan as plans, worktrees
+from flock.control import mail, plan as plans, size as sizes, worktrees
 from flock.control.answers import intent
 from flock.control.direction import Directing
+from flock.control.size import Sizing
 from flock.control.store import CLOSED, Store
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
 
@@ -41,7 +42,7 @@ class Job:
     why: str = ""
 
 
-class Engine(Directing):
+class Engine(Sizing, Directing):
     def __init__(self, root: Path, config: dict, store: Store, quota: Quota):
         self.root, self.config, self.store, self.quota = Path(root), config, store, quota
         self.router = Router(config, quota)
@@ -55,12 +56,13 @@ class Engine(Directing):
         self.stopping = threading.Event()
         self._refreshed = 0.0
         self.watch = cfg.Watch(config, self.root)
+        self.stamp, self.outdated = paths.code_stamp(), False  # Flock was updated while this was running.
 
     # ================================================================ main loop
     def serve(self) -> None:
         """Run until there is nothing left to do. The caller must own the supervisor claim."""
         self.recover()
-        beat = 0.0
+        beat, seen = 0.0, self.stamp
         try:
             while not self.stopping.is_set():
                 if time.time() - beat > 3:
@@ -69,6 +71,11 @@ class Engine(Directing):
                     self.quota.renew(dict(self.slots), self.root.name)
                     self._reload()
                     self._refresh_quota()
+                    now = paths.code_stamp()
+                    if now and now == seen and now != self.stamp and not self.outdated:  # Twice the same: it is no longer being copied.
+                        self.outdated = True
+                        self.store.event("update", "Flock se ha actualizado: acabo lo que está en marcha y sigo con la versión nueva")
+                    seen = now
                 if not self.tick():
                     break
                 self.stopping.wait(TICK)
@@ -85,6 +92,8 @@ class Engine(Directing):
     def tick(self) -> bool:
         """One pass. Returns False when the supervisor can exit."""
         self.jobs = {k: j for k, j in self.jobs.items() if j.thread.is_alive()}
+        if self.outdated:  # Nothing new starts with the old code.
+            return any(key != "quota" for key in self.jobs)
         mail.fire_due(self.store)
         self._apply_answers()
         run = self.store.active_run()
@@ -96,7 +105,9 @@ class Engine(Directing):
         if run["status"] == "paused":
             self._stop_jobs(lambda key: not key.startswith(("quota", "final:")), "pause")
             return bool(self.jobs)
-        if run["status"] == "planning" and f"plan:{run['id']}" not in self.jobs:
+        if run["status"] == "planning" and any(k.startswith("task:") for k in self.jobs):  # It was a small change and it no longer is.
+            self._stop_jobs(lambda key: key.startswith("task:"), "cancel")
+        elif run["status"] == "planning" and f"plan:{run['id']}" not in self.jobs:
             self._spawn(f"plan:{run['id']}", self._plan, run["id"])
         elif run["status"] in ("running", "review"):
             self._schedule(run)
@@ -456,15 +467,16 @@ class Engine(Directing):
         return result
 
     def _ask_model(self, run_id: str, task_id: str | None, kind: str, make_turn, *, avoid_tool: str | None = None,
-                   work: tuple[str, str] | None = None, insist: str = "",
+                   work: tuple[str, str] | None = None, insist: str = "", stay: str | None = None,
                    stop: threading.Event | None = None) -> tuple[invoke.TurnResult | None, str]:
         """Planner, directors and reviewers: try accounts in order until one answers. Returns (result, problem).
         work borrows the person's preferences for a kind of task and its difficulty.
+        stay is the account that holds the conversation, if there is one: it goes first.
         insist is what to say, once and in the same conversation, to a model that ends without a valid answer."""
         problem, tries, hiccup = "", 0, False
         patience = time.time() + (3600 if kind == "prototype" else 12)
         while tries < 6:
-            choice = self._reserve(*(work or (kind,)), avoid_tool=avoid_tool)
+            choice = self._reserve(*(work or (kind,)), avoid_tool=avoid_tool, session=(stay, True) if stay else None)
             if not choice.route:
                 if choice.wake_at and choice.wake_at - time.time() < 5 and time.time() < patience:  # Only busy: a slot opens soon.
                     if (stop or self.stopping).wait(2):
@@ -518,6 +530,10 @@ class Engine(Directing):
         roles = {k: v for k, v in context.list_roles(self.root).items() if k in self.config["roles"]}
         notes = self.store.meta(f"notes:{run_id}") or ""
         extra = ""
+        if not notes and self._measured_small(run, tree, stop):
+            return
+        if stop.is_set():
+            return
         if notes:
             old = self.store.meta(f"plan:{run_id}") or ""
             extra = f"Your previous plan:\n{old}\n\nThe human asked for these changes:\n{notes}"
@@ -547,6 +563,20 @@ class Engine(Directing):
         git.run(tree, "reset", "--hard", "-q")
         git.run(tree, "clean", "-fdq")
         self.accept_plan(run, plan, remarks)
+
+    def _measured_small(self, run: dict, tree: Path, stop: threading.Event) -> bool:
+        """A small change goes straight to one agent. The person approves the result, not a plan."""
+        if self.config["autonomy"]["size"] == "full" and not sizes.read(self.store, run["id"]):
+            return False
+        now = self._measure(run["id"], run["goal"], repo_map.build(tree, max_chars=int(self.config["context"]["repo_map_chars"])), stop)
+        if now["size"] != "small" or stop.is_set():
+            return False
+        used = [p.id for p in self.packs if now["touches"] and p.applies({"packs": []}, now["touches"])]
+        with self.store.tx():
+            self.store.execute("DELETE FROM tasks WHERE run_id=?", run["id"])
+            self.store.add_task(run["id"], {"key": "cambio", "title": now["title"], "what": run["goal"], "kind": now["kind"], "packs": used})
+            self.store.update("runs", run["id"], status="running", title=io.clip(now["title"], 120))
+        return True
 
     def accept_plan(self, run: dict, plan: dict, remarks: list[str]) -> None:
         text = plans.render(plan, remarks, self.router.preview)
@@ -792,13 +822,18 @@ class Engine(Directing):
             return
         logs = self._logs(run["id"], task["key"])
         results = gates.run(tree, base, task, self.config, self.packs, logs, delegated=self._delegated(task),
-                            on_gate=lambda name: self.store.update("tasks", task_id, step=f"comprobando {name}", step_at=time.time()))
+                            on_gate=lambda name: self.store.update("tasks", task_id, step=f"comprobando {name}", step_at=time.time()),
+                            ignored=sizes.ignored(self.store, run["id"]))
         for res in results:
             self._record(task, res)
         if gate.blocks(results[-1]):
             self._gate_failed(task, results[-1])
             return
         self._commit(task, tree)
+        if sizes.is_small(self.store, run["id"]):
+            files, lines = git.changed_files(tree, base), sum(_changed_lines(tree, base))
+            if sizes.grew(sizes.read(self.store, run["id"])["touches"], files, lines):
+                self._promote(run["id"], f"{len(files)} archivos y {lines} líneas")
         looks, versions = self._looks(task, base)
         now = git.out(tree, "rev-parse", "HEAD^{tree}").strip()
         # With the limit reached, or an author who insists on the same work, another review would add nothing.
@@ -811,9 +846,9 @@ class Engine(Directing):
             issues = [i for r in failed for i in r["issues"]]
             if looked:
                 versions.append({"sha": git.head(tree), "tree": now, "base": base, "ts": time.time(), "look": looks + 1, "issues": issues,
-                                 "score": [sum(i["severity"] == s for i in issues) for s in ("P0", "P1")]})
+                                 "score": sizes.score(issues)})
                 self.store.meta(f"looks:{task_id}", json.dumps({"looks": looks + 1, "ts": time.time(), "versions": versions}))
-            if failed and self._worth_another(run, versions):  # Every reviewer has spoken: the author fixes everything in one go.
+            if failed and sizes.worth_another(versions, self._rounds(run["id"])):  # Every reviewer has spoken: the author fixes everything in one go.
                 self._gate_failed(task, failed[0] if len(failed) == 1 else gate.result(
                     " + ".join(r["gate"] for r in failed), "FAIL", "\n".join(r["summary"] for r in failed), issues=issues), looks=looks + 1)
                 return
@@ -835,7 +870,7 @@ class Engine(Directing):
 
     def _rounds(self, run_id: str) -> int:
         """Corrections after a review, at most. The work is looked at once more than that, so the last one is not taken on trust."""
-        return int(self.store.meta(f"rounds:{run_id}") or self.config["critic"]["rounds"])
+        return int(self.store.meta(f"rounds:{run_id}") or (sizes.ROUNDS if sizes.is_small(self.store, run_id) else self.config["critic"]["rounds"]))
 
     def _looks(self, task: dict, base: str) -> tuple[int, list[dict]]:
         """How many times this task was reviewed since a person last wrote to it, and the versions that it may still go back to:
@@ -847,17 +882,9 @@ class Engine(Directing):
         asked = max((m["delivered_at"] for m in mails if m["sender"] == mail.HUMAN), default=0)
         return 0 if asked > past["ts"] else past["looks"], [v for v in past["versions"] if v["base"] == base and v["ts"] > read]
 
-    def _worth_another(self, run: dict, versions: list[dict]) -> bool:
-        """No when the corrections are used up, when the last one made things worse or when it changed nothing for the reviewers."""
-        last, before = versions[-1], versions[:-1]
-        if last["look"] > self._rounds(run["id"]):
-            return False
-        return not before or (last["score"] <= min(v["score"] for v in before)
-                              and [i["message"] for i in last["issues"]] != [i["message"] for i in before[-1]["issues"]])
-
     def _keep_best(self, task: dict, tree: Path, versions: list[dict]) -> None:
         """Deliver the version with the fewest serious findings, the newest among equals, and say what is left in it."""
-        best = min(reversed(versions), key=lambda v: v["score"])
+        best = sizes.best(versions)
         if best is not versions[-1]:
             git.run(tree, "reset", "--hard", "-q", best["sha"])
             git.run(tree, "clean", "-fdq")
@@ -882,6 +909,13 @@ class Engine(Directing):
         if mode == "off":
             return
         changed = git.changed_files(tree, base)
+        if sizes.is_small(self.store, run["id"]):
+            diff, names = review.diff(tree, base)
+            shown = [p for r in results for p in r["evidence_paths"] if any(
+                fnmatch(Path(p).name, g) for pack in self.packs for g in pack.manifest.get("compare") or [])]
+            yield self._review(run, task, "cambio", review.small_prompt(
+                run["goal"], diff, [f"after, {Path(p).stem}" for p in shown]), tree, names, shown)
+            return
         delegated = self._delegated(task)
         yield from self._pack_reviews(run, task, tree, [p for p in self.packs if p.id not in delegated and p.applies(task, changed)],
                                       results)
@@ -1028,7 +1062,7 @@ class Engine(Directing):
         verdict = ""
         if stat and not self._packs_on_the_whole(run, tree, done):
             return
-        if stat and not run["reviewed"] and self.config["critic"]["mode"] == "final":
+        if stat and not run["reviewed"] and self.config["critic"]["mode"] == "final" and not sizes.is_small(self.store, run_id):
             self.store.update("runs", run_id, reviewed=1)
             if sum(_changed_lines(tree, run["base_sha"])) >= SMALL_DIFF:
                 self.store.event("review", "Revisión final del conjunto", run_id)
@@ -1074,8 +1108,9 @@ class Engine(Directing):
             values, results = gates.pack_values(whole, changed, logs), []
             commands.setup(tree, self.config["verify"], logs)
             for spec in specs:
-                results.append(pack.run_gate(spec, tree, values))
-            results += [r for r in self._pack_reviews(run, None, tree, [pack], results) if r]
+                results.append(gate.waive(pack.run_gate(spec, tree, values), sizes.ignored(self.store, run["id"])))
+            if not sizes.is_small(self.store, run["id"]):
+                results += [r for r in self._pack_reviews(run, None, tree, [pack], results) if r]
             git.run(tree, "clean", "-fdq")
             for res in results:
                 self.store.insert("gates", ts=time.time(), run_id=run["id"], task_id=None, gate=res["gate"], verdict=res["verdict"], result=res)

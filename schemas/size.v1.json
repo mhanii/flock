@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SizeV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["size", "title", "why", "kind", "touches", "ignore"],
+  "properties": {
+    "size": {"type": "string", "enum": ["small", "full"]},
+    "title": {"type": "string"},
+    "why": {"type": "string"},
+    "kind": {"type": "string", "enum": ["general", "frontend", "backend", "data", "tests", "docs"]},
+    "touches": {"type": "array", "items": {"type": "string"}},
+    "ignore": {"type": "array", "items": {"type": "string"}}
+  }
+}

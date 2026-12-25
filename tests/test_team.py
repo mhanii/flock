@@ -599,7 +599,7 @@ class Several(TeamTest):
         eng.end()
 
     def test_a_failed_plan_does_not_freeze_the_next_job(self):
-        self.agents({"match": "Goal: malo", "reply": "nada"}, {"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
+        self.agents({"match": "You plan work.*malo", "reply": "nada"}, {"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
         self.session.start("malo", level="L2")
         self.start_engine()
         self.wait(lambda: self.store.last_run()["status"] == "failed")
@@ -673,3 +673,78 @@ class Several(TeamTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Size(TeamTest):
+    """A small change does not go through everything, and the person has the last word."""
+    settings = {"critic": {"mode": "final"}}
+
+    @staticmethod
+    def sized(kind="small", touches=("README.md",)):
+        return {"match": "how much process", "reply": {"size": kind, "title": "Corregir el saludo", "why": "Es una palabra.", "kind": "docs", "touches": list(touches), "ignore": []}}
+
+    def events(self, like):
+        return self.store.one("SELECT COUNT(*) n FROM events WHERE text LIKE ?", like)["n"]
+
+    def test_one_agent_no_plan_and_one_review(self):
+        self.agents(self.sized(), {"match": "Task: cambio.*pon buenas", "write": {"README.md": "buenas\n"}, "reply": reply()},
+                    {"match": "small change to something.*pon buenas.*buenas", "reply": {"verdict": "PASS", "summary": "hecho", "issues": []}})
+        self.session.start("pon buenas en el README", level="L1")
+        self.start_engine()
+        self.question("merge")
+        kinds = [r["kind"] for r in self.store.all("SELECT kind FROM turns ORDER BY id")]
+        self.assertEqual(sorted(kinds), ["review", "size", "worker"])
+        self.assertEqual(self.on_branch("README.md"), "buenas\n")
+
+    def test_two_passes_at_most(self):
+        no = {"verdict": "REVISE", "summary": "no", "issues": [{"severity": "P0", "file": None, "line": None, "rule": "done", "message": "falta la tilde", "fix_hint": None}]}
+        self.agents(self.sized(), {"match": "small change to something", "reply": no}, {"match": "falta la tilde", "write": {"README.md": "dos\n"}, "reply": reply()},
+                    {"match": "Task: cambio", "write": {"README.md": "uno\n"}, "reply": reply()})
+        self.session.start("x", level="L1")
+        self.start_engine()
+        text = self.question("merge")["text"]
+        self.assertIn("falta la tilde", text)
+        self.assertEqual(self.store.one("SELECT COUNT(*) n FROM turns WHERE kind='worker'")["n"], 2)
+
+    def test_what_grows_stops_being_small(self):
+        self.agents(self.sized(), {"match": "Task: cambio", "write": {f"n{i}.txt": "x\n" * 9 for i in range(6)}, "reply": reply()})
+        self.session.start("x", level="L1")
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(self.events("Este cambio no era pequeño (6 archivos%"), 1)
+        self.assertEqual(self.events("revisión final:%"), 1, "it gets the review of the big ones")
+
+    def test_the_person_forces_it_before_and_after(self):
+        self.agents(self.sized("full"), {"match": "Task: cambio", "write": {"README.md": "x\n" * 30}, "reply": reply()})
+        self.session.start("x", level="L1", size="small")
+        self.start_engine()
+        self.question("merge")
+        self.session.set_size("full")
+        self.question("merge")
+        self.assertEqual(self.events("revisión final:%"), 1)
+        with self.assertRaises(ValueError):
+            self.session.start("x", size="enorme")
+
+    def test_when_nobody_can_measure_it_goes_the_long_way(self):
+        self.agents({"match": "how much process", "fail": "boom"})
+        self.session.start("x", level="L1")
+        self.start_engine()
+        self.question("plan")
+        self.assertEqual(self.events("No he podido medir el cambio%"), 1)
+
+
+class Update(TeamTest):
+    def test_after_an_update_what_is_running_ends_and_nothing_starts_with_the_old_code(self):
+        from unittest import mock
+        self.agents({"match": "Task: a", "sleep": 5, "write": {"a.txt": "1"}, "reply": reply()}, {"match": "Task: b", "write": {"b.txt": "1"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a"), task("b", after=["a"])))
+        eng = self.start_engine()
+        self.wait(lambda: self.status("a") == "running")
+        with mock.patch("flock.common.paths.code_stamp", return_value="another"):
+            self.wait(lambda: eng.outdated, timeout=15)
+            self.wait(lambda: not self.store.supervisor_alive(), timeout=30)
+        self.assertNotEqual(self.status("a"), "running")
+        self.assertEqual(self.store.find_task(self.store.last_run()["id"], "b")["started_at"], None)
+        self.start_engine()  # The new one goes on from there.
+        self.question("merge")
+        self.assertEqual(self.on_branch("b.txt"), "1")

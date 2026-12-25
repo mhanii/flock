@@ -43,6 +43,13 @@ function pageHelpers() {
   };
 }
 
+// Somebody arrives: they look for a moment and move the pointer, which some pages wait for. It ends where it covers nothing.
+async function arrive(page, width, height) {
+  await page.waitForTimeout(moving ? 1100 : 100);
+  for (let i = 0; i <= 10; i++) { await page.mouse.move(width * (0.35 + 0.03 * i), height * (0.6 - 0.02 * i)); await page.waitForTimeout(moving ? 30 : 5); }
+  await page.mouse.move(width - 2, height * 0.5);
+}
+
 // Lazy images and reveal-on-scroll content need a visit before the full-page image.
 async function scrollThrough(page) {
   await page.evaluate(async () => {
@@ -61,9 +68,11 @@ async function scrollThrough(page) {
 
 function auditLayout() {
   const { visible, name } = window.__flock;
-  const result = { overflow: [], brokenImages: [], clipped: [], overlaps: [], touchTargets: [], missingViewport: false };
+  const result = { over: 0, overflow: [], brokenImages: [], clipped: [], overlaps: [], touchTargets: [], missingViewport: false };
   const width = document.documentElement.clientWidth;
-  if (document.documentElement.scrollWidth > width + 1) {
+  // What matters is whether a visitor can drag the page sideways, not whether something sticks out of it. One pixel is rounding.
+  const root = getComputedStyle(document.documentElement).overflowX, held = root === "visible" ? getComputedStyle(document.body).overflowX : root;
+  if (!["hidden", "clip"].includes(held) && document.documentElement.scrollWidth > width + 1) {
     const scrolls = el => {
       for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
         if (getComputedStyle(p).overflowX !== "visible") return true;
@@ -291,6 +300,7 @@ async function photograph(browser, url, prefix, device, width, height, whole) {
     const page = await context.newPage();
     await page.goto(url, { waitUntil: "load", timeout: 30000 });
     await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+    await arrive(page, width, height);
     await page.waitForTimeout(moving ? 1800 : 400);  // The entrance has finished.
     const first = `${prefix}_${device}.png`, all = `${prefix}_${device}_full.png`;
     await page.screenshot({ path: path.join(out, first), timeout: 20000 });
@@ -336,13 +346,14 @@ async function checkPage(browser, route, prefix, [device, width, height], fonts,
   page.on("requestfailed", r => { if (r.failure()?.errorText !== "net::ERR_ABORTED") record(own(r.url()), `${r.failure()?.errorText} ${r.url()}`); });
 
   const check = { route, device, errors, screenshot: null, fullPage: null, states: [], overflow: [], brokenImages: [], clipped: [], overlaps: [],
-    touchTargets: [], missingViewport: false, missingFonts: [], domSlop: [], axe: [], space: null };
+    touchTargets: [], missingViewport: false, over: 0, missingFonts: [], domSlop: [], axe: [], space: null };
   try {
     await page.goto(url.href, { waitUntil: "load" });
     await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
     await page.evaluate(pageHelpers);
     check.missingFonts = await missingFonts(page, fonts);
-    Object.assign(check, await photograph(browser, url.href, prefix, device, width, height, true));
+    const [shots] = await Promise.all([photograph(browser, url.href, prefix, device, width, height, true), arrive(page, width, height)]);
+    Object.assign(check, shots);
     await scrollThrough(page);
     const layout = await page.evaluate(auditLayout);
     Object.assign(check, layout, device === "desktop" ? { touchTargets: [], missingViewport: false } : {});

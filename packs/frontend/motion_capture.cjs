@@ -14,6 +14,7 @@ function pageScript() {
   // The same dice in every run, so that two runs differ only in what the visitor did.
   let seed = 20261225;
   Math.random = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  crypto.getRandomValues = a => { const b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < b.length; i++) b[i] = Math.random() * 256; return a; };
   const known = new Map();  // Animation -> true while this script drives it.
   const seen = new Map();   // Element -> its recorded states.
   const cap = { on: false, now: 0, zero: 0, draws: 0, lastChange: 0 };
@@ -259,6 +260,47 @@ async function playPointer(run, beat, { take = null, still = false, only = false
 }
 
 // How much of two series of pictures differs, from 0 to 1: the largest difference of the series.
+// Does it answer the pointer? The page is alive, so two pictures always differ. The pointer goes left, right, left, right... in one page: if the
+// page answers, a picture looks more like the one before the last (same place, longer ago) than like the last one (another place, more recent).
+// What moves by itself does the opposite, so nothing has to be known about how it moves.
+async function sway(browser, run, beat) {
+  const { page, tick } = run, el = await ready(run, beat), size = page.viewportSize();
+  if (!el) return { other: 0, same: 0 };
+  await page.addStyleTag({ content: `body *{visibility:hidden!important}[data-motion~="${beat.id}"],[data-motion~="${beat.id}"] *{visibility:visible!important}` });
+  const b = (await el.boundingBox()) || { x: 0, y: 0, ...size };
+  const [l, t] = [Math.max(0, b.x), Math.max(0, b.y)], [r, d] = [Math.min(size.width, b.x + b.width), Math.min(size.height, b.y + b.height)];
+  const spot = left => [l + (r - l) * (left ? 0.3 : 0.7), t + (d - t) * (left ? 0.42 : 0.58)];
+  const shots = [];
+  let [x, y] = spot(false);
+  for (let i = 0; i < 40; i++) { await run.move(x + (i % 2) * 6, y); await tick(32); }  // Time to appear, for what waits for a visitor.
+  for (let turn = 0; turn < 6; turn++) {
+    const [tx, ty] = spot(turn % 2 === 0);
+    for (let k = 1; k <= 6; k++) { await run.move(x + ((tx - x) * k) / 6, y + ((ty - y) * k) / 6); await tick(); }
+    [x, y] = [tx, ty];
+    for (let k = 0; k < 10; k++) await tick(32);
+    shots.push(await page.screenshot());
+  }
+  const mean = async gap => { const all = await Promise.all(shots.slice(gap).map((s, i) => difference(browser, [shots[i]], [s]))); return all.reduce((a, v) => a + v, 0) / all.length; };
+  const [other, same] = await Promise.all([mean(1), mean(2)]);
+  return { other, same };
+}
+
+// "yes", "none", "calm-none" (only without reduced motion) or "unsure". One clean proof is enough, and the cleanest goes first: with reduced
+// motion the page is still, so what changes is the pointer's doing. The others are for pages that also move then, or that are dead then.
+async function answers(browser, once, beat) {
+  const SEEN = 0.004, proves = s => s.other >= SEEN && s.other > 1.25 * s.same;
+  const calm = await once({ reduced: true }, run => sway(browser, run, beat));
+  if (proves(calm)) return "yes";
+  const [free, ...runs] = await Promise.all([once({}, run => sway(browser, run, beat)),
+    ...[false, false, true, true].map(still => once({}, run => playPointer(run, beat, { still, only: true })).then(r => r.shots))]);
+  // Two loads with the pointer and two without it: every pair that crosses must differ more than those of the same kind, not one by luck.
+  const [a, b, c, d] = runs, far = (x, y) => difference(browser, x, y);
+  const [ab, cd, ...across] = await Promise.all([far(a, b), far(c, d), far(a, c), far(a, d), far(b, c), far(b, d)]);
+  const change = Math.min(...across), alone = Math.max(ab, cd);
+  if (proves(free) || (change >= SEEN && change > 1.5 * alone)) return calm.other < SEEN ? "calm-none" : "yes";
+  return calm.other < SEEN || change < SEEN ? "none" : "unsure";
+}
+
 async function difference(browser, one, two) {
   const page = await browser.newPage();
   try {
@@ -360,12 +402,9 @@ function judge(beat, device, main, extra) {
     const took = Math.max(...timed.map(e => e.end || 0)) - Math.min(...timed.map(e => e.start)) + STEP;
     if (Math.abs(took - beat.duration_ms) > Math.max(150, 0.4 * beat.duration_ms)) add("motion.duration", "P1", `It takes ${took} ms and the design says ${beat.duration_ms} ms`);
   }
-  if (extra.reaction !== undefined && extra.reaction < 0.004) {
-    add("motion.no_reaction", "P0", `The pointer crossed it and ${extra.reaction ? `only ${(100 * extra.reaction).toFixed(2)}% of the picture changed` : "the picture is the same as without it"}`);
-  }
-  if (extra.calm !== undefined && extra.calm < 0.004 && !(extra.reaction < 0.004)) {
-    add("motion.reduced_dead", "P0", "With reduced motion, which many people have on without knowing, the pointer no longer changes anything: the page looks broken");
-  }
+  if (extra.pointer === "none") add("motion.no_reaction", "P0", "The pointer crossed it and nothing in the picture changed because of it");
+  if (extra.pointer === "calm-none") add("motion.reduced_dead", "P0", "With reduced motion, which many people have on without knowing, the pointer no longer changes anything: the page looks broken");
+  if (extra.pointer === "unsure") add("motion.unsure", "P2", "It moves so much by itself that it cannot be told whether it answers the pointer. Look at it yourself");
   for (const message of main.errors.slice(0, 2)) add("motion.error", "P0", message);
   if (beat.id && extra.twice && extra.start && main.elements.length && !sameRest(extra.twice, main) && !sameRest(extra.twice, extra.start)) {
     add("motion.interrupt", "P0", "Triggering it twice quickly leaves it in a state that is neither the start nor the end");
@@ -428,17 +467,7 @@ async function capture(browser, url, beat, device, viewport, out) {
   if (device === "desktop") {
     jobs.push(once({ reduced: true }, run => film(run)).then(r => { extra.reduced = r; }));
     if (points && beat.id) {
-      const pair = {};
-      // Two runs without the pointer say how much changes by itself, because the page loads at its own pace.
-      jobs.push(Promise.all(["moved", "still", "again"].map(name => once({}, run => playPointer(run, beat, { still: name !== "moved", only: true })).then(r => { pair[name] = r.shots; })))
-        .then(async () => {
-          const [change, alone] = await Promise.all([difference(browser, pair.moved, pair.still), difference(browser, pair.again, pair.still)]);
-          // When it changes that much by itself, these pictures cannot tell, and what cannot be told is not a fault.
-          extra.reaction = change > 2 * alone ? change : alone < 0.02 ? 0 : undefined;
-        }));
-      const calm = {};
-      jobs.push(Promise.all(["moved", "still"].map(name => once({ reduced: true }, run => playPointer(run, beat, { still: name !== "moved", only: true })).then(r => { calm[name] = r.shots; })))
-        .then(async () => { extra.calm = await difference(browser, calm.moved, calm.still); }));
+      jobs.push(answers(browser, once, beat).then(r => { extra.pointer = r; }));
     }
     if (beat.trigger === "click") {
       jobs.push(once({}, run => play(run, beat, { again: Math.max(80, Math.round(end * 0.4)) })).then(r => { extra.twice = r; }));
@@ -500,10 +529,15 @@ async function plain(url) {
     const page = await context.newPage();
     await page.goto(url, { waitUntil: "load", timeout: 30000 });
     for (let i = 0; i < 40; i++) { await page.mouse.move(700 + 12 * i, 420 + 90 * Math.sin(i / 6)); await page.waitForTimeout(75); }
-    const watching = page.evaluate(() => window.__cap.frames(2000));
-    for (let i = 0; i < 24; i++) { await page.mouse.move(1180 - 20 * i, 420 + 90 * Math.sin(i / 6)); await page.waitForTimeout(60); }
-    const gaps = await watching;
-    return Math.round(1000 / (gaps.reduce((a, b) => a + b, 0) / gaps.length));
+    let best = 0;
+    for (let turn = 0; turn < 3 && best < 45; turn++) {
+      const watching = page.evaluate(() => window.__cap.frames(2000));
+      for (let i = 0; i < 24; i++) { await page.mouse.move(1180 - 20 * i, 420 + 90 * Math.sin(i / 6)); await page.waitForTimeout(60); }
+      const gaps = await watching;
+      best = Math.max(best, Math.round(1000 / (gaps.reduce((a, b) => a + b, 0) / gaps.length)));
+    }
+    // A page is blamed only if an empty one still runs well right after it: something else may have started meanwhile.
+    return best >= 45 || (await smooth(browser)) ? best : null;
   } catch { return null; } finally { await browser.close().catch(() => {}); }
 }
 
@@ -573,7 +607,7 @@ async function main() {
       }
       result.plain = await plain(url);
       if (result.plain !== null && result.plain < 45) {
-        result.issues.push({ rule: "motion.slow_without_gpu", severity: "P1", beat: beats[0].id || "page", device: "desktop",
+        result.issues.push({ rule: "motion.slow_without_gpu", severity: result.plain < 25 ? "P0" : "P1", beat: beats[0].id || "page", device: "desktop",
           message: `${result.plain} frames per second on a 1920 px screen when hardware acceleration is off, as many people have it without knowing` });
       }
     }

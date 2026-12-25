@@ -11,7 +11,7 @@ import time
 from flock.budget import routing
 from flock.budget.quota import Quota
 from flock.common import config as cfg, git, io, paths, proc
-from flock.control import direction, engine, mail, plan as plans, projects
+from flock.control import direction, engine, mail, plan as plans, projects, size as sizes
 from flock.control.store import ACTIVE_RUN, Store
 from flock.guards import hooks
 from flock.verify import packs
@@ -72,10 +72,12 @@ class Session:
         return git.changed_files(self.root, "HEAD")
 
     def start(self, goal: str, *, level: str | None = None, budget: float | None = None, plan: dict | None = None,
-              single: dict | None = None, rounds: int | None = None) -> str:
+              single: dict | None = None, rounds: int | None = None, size: str | None = None) -> str:
         """Plan with a model, use the caller's plan, or run the goal as a single task."""
         if rounds is not None and not cfg.is_rounds(rounds):
             raise ValueError("Las vueltas deben ser un número del 1 al 10")
+        if size not in (None, *sizes.SIZES):
+            raise ValueError("El tamaño es small o full")
         if plan is not None:
             from flock.verify import context
             known = {p.id for p in packs.enabled(self.config, self.root)}
@@ -86,6 +88,8 @@ class Session:
                                level, budget)
         if rounds is not None:
             self.store.meta(f"rounds:{run_id}", str(rounds))
+        if size is not None:
+            sizes.write(self.store, run_id, size=size, by="human")
         if plan is not None:
             for spec in plan["tasks"]:
                 self.store.add_task(run_id, spec)
@@ -180,6 +184,10 @@ class Session:
                     eng.stopping.set()
                     if bus:
                         bus.join(timeout=5)
+                if eng.outdated:  # The rest is for a process with the new code.
+                    if self._work_left():
+                        self.ensure_supervisor()
+                    return True
                 if not self._work_left():  # Mail may have arrived just as it was closing.
                     return True
             return False
@@ -234,6 +242,34 @@ class Session:
             for q in mail.open_questions(self.store, run["id"]):
                 if q["kind"] in ("plan", "delivery", "direction"):
                     mail.close(self.store, q["id"], "ok")
+
+    def set_size(self, size: str) -> str:
+        """The person knows better than Flock how big their request is. Nothing that is done is lost."""
+        run = self.store.active_run()
+        if not run:
+            raise ValueError("No hay ningún trabajo abierto. Al empezar uno: flk run --small, o --full")
+        if size not in sizes.SIZES:
+            raise ValueError("El tamaño es small o full")
+        before = sizes.read(self.store, run["id"]).get("size")
+        sizes.write(self.store, run["id"], size=size, by="human")
+        words = "cambio pequeño" if size == "small" else "proceso completo"
+        self.store.event("size", f"Has elegido: {words}", run["id"])
+        if before == size:
+            return f"Ya iba como {words}."
+        if direction.again(self.store, run):
+            return f"Sigue como {words}, sobre lo que ya está hecho."
+        if size == "full" and before == "small":
+            task = self.store.find_task(run["id"], "cambio")
+            if task and run["status"] == "review":  # It was finished: what is missing is that everybody looks at it.
+                mail.cancel_questions(self.store, run["id"])
+                self.store.meta(f"looks:{task['id']}", '{"looks": 0, "ts": 0, "versions": []}')
+                self.store.update("tasks", task["id"], status="to_check")
+                self.store.update("runs", run["id"], status="running")
+                return "Se revisa entero, como los trabajos grandes."
+            if task and not task["summary"]:
+                self.store.update("runs", run["id"], status="planning")
+                return "Se planifica desde el principio, con el proceso completo."
+        return f"Desde ahora va como {words}."
 
     def stop(self) -> dict:
         run = self.store.active_run()
@@ -323,7 +359,7 @@ class Session:
                 "issues": len(g["result"].get("issues") or [])}
         keep = ("id", "key", "title", "what", "kind", "difficulty", "role", "packs", "scope", "depends_on", "verify", "status", "reason", "attempt",
                 "escalated", "summary", "account", "model", "step", "step_at", "started_at", "branch", "wake_at")
-        return {**base, "run": run, "spent": self.store.spent(run["id"]),
+        return {**base, "run": {**run, "size": sizes.read(self.store, run["id"]).get("size")}, "spent": self.store.spent(run["id"]),
                 "tasks": [{**{k: t[k] for k in keep}, "usage": usage.get(t["id"]), "gates": checks.get(t["id"], {})} for t in tasks],
                 "gates": checks.get("run", {}),
                 "timers": self.store.all("SELECT * FROM timers ORDER BY due_at"),

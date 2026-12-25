@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
 
-from flock.common import io, schema
+from flock.common import gate, io, schema
 
 import context
 import design_selector as selector
@@ -287,27 +287,37 @@ def render(answer: dict, choice: int, lookup=_google, note: str = "") -> str:
 
 
 # ------------------------------------------------------------------ prototypes
-def _piece(answer: dict, choice: int, out: Path, lookup, note: str = "") -> dict:
+def _piece(answer: dict, choice: int, out: Path, lookup, note: str = "", small: bool = False) -> dict:
     folder = (out / "prototypes" / f"{choice}-{io.slugify(answer['options'][choice - 1]['name'], 32)}").resolve()
     if not note:
         shutil.rmtree(folder, ignore_errors=True)  # From an earlier proposal of this same job.
     folder.mkdir(parents=True, exist_ok=True)
+    ready = (folder / "index.html").is_file()
+    if small and note and ready:  # Its design holds everything they said before and only changes with a request that is not small.
+        _archive(folder)
+        return {"choice": choice, "folder": str(folder), "prompt": (PACK / "small.md").read_text(encoding="utf-8") + "\n" + note, "open": "index.html"}
     io.atomic_write_text(folder / "DESIGN.md", render(answer, choice, lookup, note))
     task = {"title": "Prototype of the page", "what": "The first screen and the passage to two more sections", "scope": ["index.html"]}
     parts = [(PACK / "RULES.md").read_text(encoding="utf-8"), (PACK / "prototype.md").read_text(encoding="utf-8"), context.build(folder, task)]
-    if note and (folder / "index.html").is_file():
-        kept = folder / "versions"  # The person may prefer an earlier one.
-        kept.mkdir(exist_ok=True)
-        shutil.copyfile(folder / "index.html", kept / f"{len(list(kept.glob('*.html'))) + 1}.html")
+    if note and ready:
+        _archive(folder)
         parts.append((PACK / "refine.md").read_text(encoding="utf-8") + "\n" + note)
     return {"choice": choice, "folder": str(folder), "prompt": "\n\n".join(parts), "open": "index.html"}
 
 
-def prototypes(answer: dict, out: Path, lookup=_google, choice: int = 0, note: str = "") -> list[dict]:
+def _archive(folder: Path) -> None:
+    """The person may prefer an earlier one. The same page is kept once."""
+    kept, now = folder / "versions", (folder / "index.html").read_bytes()
+    kept.mkdir(exist_ok=True)
+    if not any(old.read_bytes() == now for old in kept.glob("*.html")):
+        (kept / f"{len(list(kept.glob('*.html'))) + 1}.html").write_bytes(now)
+
+
+def prototypes(answer: dict, out: Path, lookup=_google, choice: int = 0, note: str = "", small: bool = False) -> list[dict]:
     """The recommended option and the boldest of the others, each in a folder with its own DESIGN.md and what its author must read.
     With `choice`, only that one, to be improved with what the person said after trying it."""
     if choice:
-        return [_piece(answer, choice, out, lookup, note)]
+        return [_piece(answer, choice, out, lookup, note, small)]
     if answer["ambition"] == "utility":
         return []
     first = answer["recommended"]
@@ -315,7 +325,7 @@ def prototypes(answer: dict, out: Path, lookup=_google, choice: int = 0, note: s
     return [_piece(answer, n, out, lookup) for n in (first, bold)]
 
 
-def prototype_problems(folder: Path) -> list[str]:
+def prototype_problems(folder: Path, ignored: frozenset[str] = frozenset()) -> list[str]:
     """What would spoil the choice: it does not open, it breaks, or it does not answer the visitor. Its pictures stay for the reviewers."""
     if not (folder / "index.html").is_file():
         return ["There is no index.html in this folder"]
@@ -323,7 +333,7 @@ def prototype_problems(folder: Path) -> list[str]:
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     try:
-        result = visual_check.run(folder, {}, out, folder / "DESIGN.md")
+        result = gate.waive(visual_check.run(folder, {}, out, folder / "DESIGN.md"), ignored)
     except (visual_check.Skip, visual_check.ServerError, RuntimeError, OSError):
         return []  # Nobody could look at it here, and that is not its fault.
     return [f"{i['rule']}: {i['message']}" + (f" Fix: {i['fix_hint']}" if i.get("fix_hint") else "") for i in result["issues"] if i["severity"] == "P0"][:8]
@@ -352,6 +362,8 @@ def main() -> int:
     parser.add_argument("--answer", type=Path)
     parser.add_argument("--choice", type=int, default=0)
     parser.add_argument("--note", default="", help="What the person added to the choice, such as a name")
+    parser.add_argument("--size", default="full", choices=("small", "full"))
+    parser.add_argument("--ignore", default="", help="Rules that the person does not care about, with commas")
     parser.add_argument("--prototype", default="", help="Folder of the prototype that was chosen")
     args = parser.parse_args()
     if args.step == "brief":
@@ -359,13 +371,13 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False) if result else "")
         return 0
     if args.step == "prototype_check":
-        wrong = prototype_problems(args.workspace)
+        wrong = prototype_problems(args.workspace, frozenset(args.ignore.split(",")))
         film = io.read_json(args.workspace / PICTURES / "motion.json", {}) or {}
         print("\n".join(f"- {w}" for w in wrong) or visual_check.measured(film))
         return 1 if wrong else 0
     answer = io.read_json(args.answer)
     if args.step == "prototype":
-        print(json.dumps({"pieces": prototypes(answer, args.out, choice=args.choice, note=args.note) if args.variant != "light" else []}))
+        print(json.dumps({"pieces": prototypes(answer, args.out, choice=args.choice, note=args.note, small=args.size == "small") if args.variant != "light" else []}))
         return 0
     if args.step == "check":
         goal = args.goal_file.read_text(encoding="utf-8") if args.goal_file else None

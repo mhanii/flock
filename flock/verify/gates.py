@@ -54,7 +54,7 @@ def restore_protected(worktree: Path, base: str, task: dict, changed: list[str],
 
 
 def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], logs: Path,
-        on_gate=lambda name: None, delegated: frozenset[str] = frozenset()) -> list[dict]:
+        on_gate=lambda name: None, delegated: frozenset[str] = frozenset(), ignored: frozenset[str] = frozenset()) -> list[dict]:
     """Stops at the first gate that blocks. One that could not run (ESCALATE) is recorded and does not."""
     limits, results = config["context"], []
     changed = git.changed_files(worktree, base)
@@ -84,7 +84,7 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
             if spec["stage"] == "llm" or (spec["stage"] == "runtime" and pack.id in delegated):
                 continue
             on_gate(spec["id"])
-            results.append(pack.run_gate(spec, worktree, values))
+            results.append(gate.waive(pack.run_gate(spec, worktree, values), ignored))
             if gate.blocks(results[-1]):
                 return results
     return results

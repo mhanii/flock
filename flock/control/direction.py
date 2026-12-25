@@ -5,20 +5,23 @@ It is an extra of the engine. Only the tasks of that pack wait for it, and if an
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatch
 import json
 from pathlib import Path
 import re
+import shutil
 import threading
 import time
 
-from flock.adapters import invoke
+from flock.adapters import invoke, registry
 from flock.common import gate, io
-from flock.control import mail
+from flock.control import mail, size as sizes
 from flock.control.answers import intent
-from flock.verify import context, review
+from flock.verify import compact, context, review
 
 
-REVIEWS = 2  # Of a prototype, before the person sees it. More would only delay the opinion that counts.
+REVIEWS = 2   # Of a prototype, before the person sees it. More would only delay the opinion that counts.
+FAILURES = 3  # Times that the check may send it back in all.
 
 
 class Directing:
@@ -60,7 +63,7 @@ class Directing:
         logs = self._logs(run["id"], "packs")
         io.atomic_write_text(logs / "goal.txt", run["goal"])
         return {"goal_file": logs / "goal.txt", "history_file": self._history(pack), "artifacts": logs,
-                "answer_file": logs / f"direction-{pack.id}.json", "choice": 0, "note": "", "prototype": ""}
+                "answer_file": logs / f"direction-{pack.id}.json", "choice": 0, "note": "", "prototype": "", "size": "full", "ignore": ""}
 
     # ---------------------------------------------------------------- the person's answer
     def _answer_direction(self, run: dict, answer: str) -> None:
@@ -76,8 +79,9 @@ class Directing:
         if not choice and state.get("choice") and intent(answer) == "notes":  # They are talking about the one they have in front of them.
             choice, note = state["choice"], answer.strip()
         if choice and note and str(choice) in built:
-            notes = (state.get("notes") or []) if choice == state.get("choice") else []
-            self._direction(run["id"], {**state, "status": "refine", "choice": choice, "notes": [*notes, note]})
+            same = choice == state.get("choice")
+            now = state if same else {k: v for k, v in state.items() if k not in ("notes", "shown", "measured")}
+            self._direction(run["id"], {**now, "status": "refine", "choice": choice, "notes": [*(now.get("notes") or []), note]})
         elif choice:
             said = [*((state.get("notes") or []) if choice == state.get("choice") else []), *([note] if note else [])]
             self._direction(run["id"], {**state, "status": "chosen", "choice": choice, "note": "\n\n".join(said)})
@@ -145,7 +149,11 @@ class Directing:
             self._direction(run_id, {**state, "status": "chosen", "choice": ask["recommended"]})
             self.store.event("direction", f"Dirección elegida: {ask['options'][ask['recommended'] - 1]}", run_id)
             return
-        pieces = self._pieces(pack, tree, values)
+        try:
+            pieces = self._pieces(pack, tree, values)
+        except (ValueError, OSError) as exc:
+            pieces = []
+            self.store.event("direction", f"No se pudieron preparar los prototipos: {exc}. Eliges por la descripción", run_id)
         if pieces:
             self.store.event("direction", f"Construyendo {len(pieces)} prototipos para que elijas probándolos", run_id)
         with ThreadPoolExecutor(max(1, len(pieces))) as pool:
@@ -166,7 +174,7 @@ class Directing:
     # ---------------------------------------------------------------- prototypes
     @staticmethod
     def _line(options: list[str], built: dict) -> str:
-        extra = "".join(f"\n  {title}: {built[key]}" for key, title in (("measured", "Medido por Flock"), ("left", "El revisor aún le ve")) if built.get(key))
+        extra = "".join(f"\n  {title}: {built[key]}" for key, title in (("measured", "Medido por Flock"), ("left", "Quien lo ha revisado aún le ve"), ("doubt", "La comprobación insiste en esto, y puede equivocarse")) if built.get(key))
         return f"- {options[built['choice'] - 1]}: {Path(built['open']).as_uri()}\n  {io.clip(built['summary'], 1200)}{extra}"
 
     @staticmethod
@@ -175,77 +183,167 @@ class Directing:
         if "prototype" not in pack.direction or "prototype_check" not in pack.direction:
             return []
         done = pack.direct("prototype", tree, values)
-        return (io.find_json_object(done.output) or {}).get("pieces", []) if done.code == 0 else []
+        if done.code:
+            raise ValueError(io.clip(done.output.strip().splitlines()[-1] if done.output.strip() else f"código {done.code}", 200))
+        return (io.find_json_object(done.output) or {}).get("pieces", [])
 
-    def _build(self, run_id: str, pack, values: dict, piece: dict, stop: threading.Event, words: str) -> dict | None:
+    def _build(self, run_id: str, pack, values: dict, piece: dict, stop: threading.Event, words: str, request: str = "") -> dict | None:
         """Have a model make one prototype and correct what the pack's check and its reviewers reject. None if there is nothing to show.
-        `words`: everything that the person has said about it."""
-        folder, prompt, summary, measured, left, looks, fails = Path(piece["folder"]), piece["prompt"], "", "", "", 0, 0
-        attempt = -1
-        while fails < 3:
-            attempt += 1
-            result, problem = self._ask_model(run_id, None, "prototype", lambda r: invoke.Turn(
-                prompt, folder, model=r.model, effort=r.effort, schema="worker_reply", permission=self.config["permissions"],
-                timeout_s=float(self.config["limits"]["task_timeout_m"]) * 60,
-                log_path=self._logs(run_id, "packs") / f"{int(time.time())}_prototype_{piece['choice']}.log"), work=(pack.direction["work"], "advanced"), stop=stop)
+        `words`: everything that the person has said about it. `request`: only the last thing, when it is a small change to it.
+
+        What the check finds is repaired in the same conversation. If it repeats the same complaint after a correction it may be the check who
+        is wrong: it stops blocking and the person is told. What is shown is the best version, not the last one."""
+        folder, file = Path(piece["folder"]), Path(piece["folder"]) / piece["open"]
+        tries, before = folder / ".flock" / "tries", None
+        shutil.rmtree(tries, ignore_errors=True)
+        tries.mkdir(parents=True)
+        if request:
+            before = self._before(pack, values, folder, file, tries)
+        prompt, short, session = piece["prompt"], "", None
+        summary, versions, looks, complaints = "", [], 0, []
+        rounds = sizes.ROUNDS if request else REVIEWS
+        while True:
+            used: list = []
+
+            def turn(route) -> invoke.Turn:
+                used.append(route)
+                same = bool(session and short and route.account == session[0] and registry.get(route.tool)["capabilities"]["resume"])
+                return invoke.Turn(
+                    short if same else prompt, folder, model=route.model, effort=route.effort, schema="worker_reply", session_id=session[1] if same else None,
+                    permission=self.config["permissions"], timeout_s=float(self.config["limits"]["task_timeout_m"]) * 60,
+                    log_path=self._logs(run_id, "packs") / f"{int(time.time())}_prototype_{piece['choice']}.log")
+            result, problem = self._ask_model(run_id, None, "prototype", turn, work=(pack.direction["work"], "normal" if request else "advanced"),
+                                              stop=stop, stay=session and session[0])
             if stop.is_set():
                 return None
             if result is not None and result.ok:
                 summary = summary or str((result.data or {}).get("summary") or "")  # The first says what it is; the next ones, what was corrected.
-            elif not attempt:
+                session = (used[-1].account, result.session_id) if result.session_id else None
+            elif not versions:
                 self.store.event("direction", f"Un prototipo no se ha podido hacer: {io.clip(problem or 'sin respuesta', 160)}", run_id)
                 return None
-            checked = pack.direct("prototype_check", folder, {**values, "artifacts": folder}, timeout=600)
-            self.store.event("direction", f"Prototipo {piece['choice']}, vuelta {attempt + 1}: "
-                                          + ("listo" if checked.code == 0 else io.clip(checked.output, 400)), run_id)
-            wrong = checked.output[-3000:]
-            if checked.code:
-                fails, left = fails + 1, io.clip(wrong, 400)
+            if request and before and file.is_file() and (lines := sizes.changed_lines(before / "page", file)) > sizes.GREW_LINES:
+                self._promote(run_id, f"{lines} líneas")
+                request, rounds = "", REVIEWS
+            checked = pack.direct("prototype_check", folder, {**values, "artifacts": folder, "ignore": ",".join(sorted(sizes.ignored(self.store, run_id)))}, timeout=600)
+            said = checked.output.strip()
+            self.store.event("direction", f"Prototipo {piece['choice']}, vuelta {len(versions) + 1}: " + ("listo" if checked.code == 0 else io.clip(said, 400)), run_id)
+            mark = compact.fingerprint(said) if checked.code else ""
+            insists = bool(mark) and mark in complaints
+            if insists:
+                self.store.event("direction", "La comprobación repite lo mismo después de corregirlo. Puede equivocarse ella: no bloquea más", run_id)
+            version = {"look": looks, "issues": [], "score": [0, 0, 0], "measured": "" if checked.code else (said.splitlines() or [""])[-1],
+                       "doubt": io.clip(said, 300) if insists else "", "kept": tries / f"{len(versions) + 1}"}
+            if mark and not insists:
+                complaints.append(mark)
+                version |= {"score": [1, len(said.splitlines()), 0], "issues": [gate.issue("check", said)]}
             else:
-                measured, left = checked.output.strip().splitlines()[-1] if checked.output.strip() else "", ""
-                issues = self._judge(run_id, pack, piece, folder, words)
+                looks += 1
+                issues = self._judge(run_id, pack, piece, folder, words, request, before)
                 if stop.is_set():
                     return None
-                if not issues:
+                version |= {"look": looks, "issues": issues, "score": [0, *sizes.score(issues)]}
+            if file.is_file():
+                shutil.copyfile(file, version["kept"])
+            versions.append(version)
+            if version["score"][0]:
+                if len(complaints) >= FAILURES:
                     break
-                left, looks = "; ".join(io.clip(i["message"], 160) for i in issues if i["severity"] == "P0")[:600], looks + 1
-                if looks > REVIEWS:
+                short = f"This was found when your page was opened. Fix only this, and leave the rest as it is:\n{said[-3000:]}"
+                found = said[-3000:]
+            else:
+                if not version["issues"] or not sizes.worth_another([v for v in versions if not v["score"][0]], rounds):
                     break
-                wrong = "\n".join(gate.issue_line(i) for i in issues)
-            prompt = f"{piece['prompt']}\n\n# This folder already holds your version. It was rejected for this. Fix it, keeping what works:\n{wrong}"
-        file = folder / piece["open"]
-        return {"choice": piece["choice"], "folder": str(folder), "open": str(file), "summary": summary, "measured": measured, "left": left} if file.is_file() else None
+                found = "\n".join(gate.issue_line(i) for i in version["issues"])
+                short = f"Somebody who has not made it has looked at it. Fix this, keeping what works:\n{found}"
+            prompt = f"{piece['prompt']}\n\n# This folder already holds your version. It was rejected for this. Fix it, keeping what works:\n{found}"
+        good = sizes.best(versions)
+        if good is not versions[-1] and good["kept"].is_file():
+            shutil.copyfile(good["kept"], file)
+            self.store.event("direction", f"La última corrección era peor: se enseña la versión {versions.index(good) + 1} de {len(versions)}", run_id)
+        left = "; ".join(io.clip(i["message"], 160) for i in good["issues"] if i["severity"] in ("P0", "P1"))[:600]
+        return {"choice": piece["choice"], "folder": str(folder), "open": str(file), "summary": summary, "measured": good["measured"], "left": left,
+                "doubt": good["doubt"], "small": bool(request)} if file.is_file() else None
 
-    def _judge(self, run_id: str, pack, piece: dict, folder: Path, words: str) -> list[dict]:
+    def _before(self, pack, values: dict, folder: Path, file: Path, tries: Path) -> Path:
+        """How it is now, page and pictures, to compare with later."""
+        shown, kept = folder / (pack.direction.get("prototype_pictures") or ".flock/none"), tries / "before"
+        if not shown.is_dir() or any(p.stat().st_mtime < file.stat().st_mtime for p in _pictures(shown)) or not _pictures(shown):
+            pack.direct("prototype_check", folder, {**values, "artifacts": folder}, timeout=600)
+        kept.mkdir()
+        shutil.copyfile(file, kept / "page")
+        for picture in _pictures(shown):
+            shutil.copyfile(picture, kept / picture.name)
+        return kept
+
+    def _judge(self, run_id: str, pack, piece: dict, folder: Path, words: str, request: str = "", before: Path | None = None) -> list[dict]:
         """What somebody finds who has not made it and has not read its design. A review that fails says nothing."""
-        wanted, where = pack.direction.get("prototype_reviews") or [], folder / (pack.direction.get("prototype_pictures") or ".")
+        wanted, where = pack.direction.get("prototype_reviews") or [], folder / (pack.direction.get("prototype_pictures") or ".flock/none")
         if self.config["critic"]["mode"] == "off" or not wanted:
             return []
-        shown = sorted(str(p) for p in where.glob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"))
-        specs = [g for name in wanted for g in pack.manifest["gates"] if g["id"] == name]
-        run, found = {**self.store.run(run_id), "goal": words}, []
-        for res in self._pack_reviews(run, None, folder, [_Only(pack, specs)], [
-                gate.result(source, "PASS", evidence=shown) for source in {s["images_from"] for s in specs if s.get("images_from")}]):
+        shown, run = _pictures(where), self.store.run(run_id)
+        if request:
+            pairs = [(when, p) for name in dict.fromkeys(p.name for p in shown if any(fnmatch(p.name, g) for g in pack.manifest.get("compare") or []))
+                     for when, p in (("before", before / name), ("after", where / name)) if p.is_file()]
+            results = [self._review(run, None, "cambio", review.small_prompt(request, "", [f"{when}, {p.stem}" for when, p in pairs]), folder, [], [str(p) for _, p in pairs])]
+        else:
+            specs = [g for name in wanted for g in pack.manifest["gates"] if g["id"] == name]
+            results = self._pack_reviews({**run, "goal": words}, None, folder, [_Only(pack, specs)], [
+                gate.result(source, "PASS", evidence=[str(p) for p in shown]) for source in {s["images_from"] for s in specs if s.get("images_from")}])
+        found = []
+        for res in results:
             self.store.event("direction", f"Prototipo {piece['choice']}, {res['gate']}: {res['verdict']}. {io.clip(res['summary'], 400)}", run_id)
             found += res["issues"] if res["verdict"] == "FAIL" else []
         return found
 
     def _refine(self, run_id: str, pack, tree: Path, values: dict, state: dict, stop: threading.Event) -> None:
         """Improve the prototype that the person chose, with their words whole, and show it to them again."""
-        choice, options, run = state["choice"], state["options"], self.store.run(run_id)
+        choice, options, run, notes = state["choice"], state["options"], self.store.run(run_id), state["notes"]
         name = options[choice - 1].partition(". ")[2] or options[choice - 1]
         self.store.event("direction", f"Mejorando «{name}» con lo que has dicho", run_id)
-        piece = next((p for p in self._pieces(pack, tree, {**values, "choice": choice, "note": "\n\n".join(state["notes"])}) if p["choice"] == choice), None)
-        said = "\n\n---\n\n".join([f"(At the beginning)\n{run['goal']}", *(f"({'The latest, which rules' if n == len(state['notes']) else 'Later'})\n{note}" for n, note in enumerate(state["notes"], 1))])
-        built = self._build(run_id, pack, values, piece, stop, said) if piece else None
-        head = f"«{name}» está mejorada. Pruébala otra vez:\n{self._line(options, built)}" if built else (
-            f"No he podido mejorar «{name}», así que sigue como estaba. Puedes construir con ella o repetir qué cambiarías.")
+        # What is asked now is what they have said since they last saw it.
+        fresh = notes[state.get("shown", len(notes) - 1):] or notes[-1:]
+        if state.get("measured") != len(notes):  # Each request has its own size. The one that the person chose for this one stays.
+            if self.config["autonomy"]["size"] == "full" and sizes.read(self.store, run_id).get("by") != "human":
+                sizes.write(self.store, run_id, size="full", by="flock")
+            else:
+                self._measure(run_id, "\n\n".join(fresh), f"A page that works, in one file. It is the prototype «{name}» of: {io.clip(run['goal'], 1500)}",
+                              stop, before=notes[:len(notes) - len(fresh)])
+            if stop.is_set():
+                return
+            with self.store.tx():
+                self._direction(run_id, {**self._direction(run_id), "measured": len(notes)})
+        small, why, piece = sizes.is_small(self.store, run_id), "", None
+        said = "\n\n---\n\n".join([f"(At the beginning)\n{run['goal']}", *(f"({'The latest, which rules' if n == len(notes) else 'Later'})\n{note}" for n, note in enumerate(notes, 1))])
+        for _ in range(2):  # Preparing it can fail for a moment: a file in use, an update that is being copied.
+            try:
+                piece = next((p for p in self._pieces(pack, tree, {
+                    **values, "choice": choice, "note": "\n\n".join(fresh if small else notes), "size": "small" if small else "full"}) if p["choice"] == choice), None)
+                break
+            except (ValueError, OSError) as exc:
+                why = f" No se pudo preparar: {exc}."
+                if stop.wait(3):
+                    return
+        built = self._build(run_id, pack, values, piece, stop, said, "\n\n".join(fresh) if small else "") if piece else None
+        if built:
+            head = f"«{name}» está mejorada. Pruébala otra vez:\n{self._line(options, built)}"
+            if built["small"] and built["left"]:
+                head += "\n  Lo he tratado como un cambio pequeño y no ha quedado del todo. Para que pase por el proceso completo: flk size full"
+        else:
+            head = f"No he podido mejorar «{name}», así que sigue como estaba.{why} Puedes construir con ella o repetir qué cambiarías."
         with self.store.tx():
-            if stop.is_set() or len(self._direction(run_id)["notes"]) > len(state["notes"]):
+            now = self._direction(run_id)
+            if stop.is_set() or len(now["notes"]) > len(notes):
                 return  # Still to be refined: the next pass takes everything they have said.
-            self._direction(run_id, {**state, "status": "asking"})
+            self._direction(run_id, {**now, "status": "asking", "shown": len(notes) if built else now.get("shown", len(notes) - 1)})
+            size = sizes.read(self.store, run_id)
+            sizes.write(self.store, run_id, by="flock", size=size.get("size", "full"))  # The next request is measured again.
             mail.ask_human(self.store, run_id=run_id, kind="direction", options=["construir así"], text=(
                 head + "\n\nEscribe qué más cambiarías, las veces que quieras. También puedes elegir otra: " + ", ".join(o for n, o in enumerate(options, 1) if n != choice)))
+
+
+def _pictures(folder: Path) -> list[Path]:
+    return sorted(p for p in folder.glob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"))
 
 
 def _chosen(options: list[str], answer: str) -> tuple[int, str]:
@@ -278,4 +376,20 @@ def hear(store, run: dict | None, text: str) -> bool:
             return False
         store.meta(key, json.dumps({**state, "heard": state.get("heard", len(state["notes"])), "notes": [*state["notes"], text.strip()]}, ensure_ascii=False))
         store.event("answer", f"human → flock: {text}", run["id"])
+    return True
+
+
+def again(store, run: dict) -> bool:
+    """Work once more on what the person asked for last, because they have changed how much process it gets. False if there is no prototype of theirs."""
+    key = f"direction:{run['id']}"
+    with store.tx():
+        state = json.loads(store.meta(key) or "{}")
+        if state.get("status") not in ("refine", "asking") or not state.get("notes") or not state.get("choice"):
+            return False
+        count = len(state["notes"])
+        # One less heard: whoever is working on it stops and starts again.
+        store.meta(key, json.dumps({**state, "status": "refine", "heard": count - 1, "measured": -1, "shown": min(state.get("shown", count - 1), count - 1)}, ensure_ascii=False))
+        for q in mail.open_questions(store, run["id"]):
+            if q["kind"] == "direction":
+                store.update("messages", q["id"], closed_at=time.time(), answer="", kind="direction/handled")
     return True

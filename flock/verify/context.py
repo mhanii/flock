@@ -30,7 +30,7 @@ Your last message is one JSON object:
 - summary: at most 3 sentences, in the language of the task. Say what exists now, the exact interface others will use (paths, functions, endpoints) and any placeholder to replace.
 - question: null, or the question with 2 to 4 options, your recommendation first.
 - messages: notes for other workers by their key, or "all". type is request (needs an answer), answer, decision or fyi (does not wake anyone). Never send thanks, acknowledgements or progress.
-- preview: null, or how to open the project's UI in a browser once your task is done: command as an argument list with {port}, url with {port}, and the routes to check.
+- preview: null, or how to open the project's UI in a browser once your task is done: command as an argument list with {port}, url with {port}, and the routes to check: every page that you made or changed, also the private ones, such as an admin panel. A page that nobody opens is not checked.
 End your turn instead of waiting or polling: replies are delivered to you."""
 
 PLANNER = """You plan work for a small team of coding agents. Read what you need of the repo with your file tools, then answer with one JSON object. Do not change anything and do not run shell commands.

@@ -12,6 +12,15 @@
 **Sección 5.**
 > Si varios revisores piden cambios en una tarea, el agente los recibe juntos y corrige una vez.
 
+**Sección 5, al final.**
+> Cada petición tiene un tamaño: `small` o `full`. Lo decide un modelo, se le dice a la persona y ella puede cambiarlo cuando quiera. Ante la duda, `full`. Un
+> trabajo `small` tiene una sola tarea, sin plan ni dirección, y una revisión que solo pregunta si está hecho y si se ha roto algo. Las comprobaciones gratuitas y
+> las de seguridad no cambian. Si crece, pasa a `full`.
+> La persona puede pedir que se ignore una regla de un pack, solo de las que el pack declara en `optional_rules`.
+
+**Sección 3, al final.**
+> Si Flock se actualiza con un trabajo en marcha, el supervisor no empieza nada más, espera a que acabe lo que corre y deja su sitio a uno nuevo.
+
 **Sección 7.**
 > El límite de agentes a la vez de una cuenta (`max_parallel`) se cuenta entre todos los proyectos.
 

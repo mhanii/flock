@@ -44,6 +44,16 @@ def issue_line(i: dict) -> str:
     return line + (f" Fix: {i['fix_hint']}" if i.get("fix_hint") else "")
 
 
+def waive(res: dict, ignored) -> dict:
+    """The same result when the person has asked to ignore some rules: they are told, and they no longer send anything back."""
+    if not any(i["rule"] in ignored for i in res["issues"]):
+        return res
+    issues = [{**i, "severity": "P2"} if i["rule"] in ignored else i for i in res["issues"]]
+    left = any(i["severity"] == "P0" for i in issues)
+    return {**res, "issues": sorted(issues, key=lambda i: i["severity"]), "verdict": "PASS" if res["verdict"] == "FAIL" and not left else res["verdict"],
+            "severity": min(i["severity"] for i in issues)}
+
+
 def render(res: dict, limit: int = 3000) -> str:
     """Compact text for a worker: the failure and how to fix it, nothing else."""
     lines = [f"[{res['gate']}] {res['verdict']}"]

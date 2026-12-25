@@ -52,3 +52,13 @@ def packs_dirs(root: Path | None = None) -> list[Path]:
     if root is not None:
         dirs.append(Path(root) / "packs")
     return [d for d in dirs if d.is_dir()]
+
+
+def code_stamp() -> str:
+    """Changes when Flock itself is updated. Empty while the update is being copied."""
+    app = Path(__file__).resolve().parents[2]
+    try:
+        files = [f.stat() for pattern in ("flock/**/*.py", "schemas/*.json", "packs/*/pack.json") for f in app.glob(pattern)]
+    except OSError:
+        return ""
+    return f"{len(files)}:{max(f.st_mtime_ns for f in files)}:{sum(f.st_size for f in files)}" if files else ""

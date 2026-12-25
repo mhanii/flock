@@ -48,6 +48,7 @@ FIXES = {
     "motion.extra_loops": "Keep one handle: cancelAnimationFrame before asking for a new loop, or never stop asking and skip the work while the tab is hidden.",
     "motion.reduced_dead": "With prefers-reduced-motion stop only what moves by itself. Keep the loop running and let the pointer still change the drawing.",
     "motion.no_reaction": "Let the pointer enter the formula of what is drawn, listening on window, so that it changes shape near it. Make the change big enough to notice.",
+    "motion.unsure": "Move the pointer over it and check that something near it changes within 100 ms.",
     "duplicate_link": "Keep one, where people look for it, and remove the other.",
     "narrow_page": "Let the layout breathe with the screen: a fluid container and margins, with only the running text limited in width.",
 }
@@ -171,8 +172,8 @@ def prioritize(checks: list[dict], showcase: bool = False) -> list[dict]:
     for check in checks:
         for error in check["errors"]:
             add(error["severity"], "runtime_error", check, error["message"])
-        if check["overflow"]:
-            add("P0" if check.get("over", 99) > 4 else "P1", "horizontal_overflow", check, f"The page is {check.get('over', 'some')}px wider than the screen because of {', '.join(check['overflow'][:3])}")
+        if check["over"]:
+            add("P0", "horizontal_overflow", check, f"The page can be dragged {check['over']}px sideways because of {', '.join(check['overflow'][:3])}")
         if check["brokenImages"]:
             add("P0", "broken_image", check, f"Images that do not load: {', '.join(check['brokenImages'][:4])}")
         if check["missingViewport"]:

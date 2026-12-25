@@ -57,7 +57,8 @@ def cmd_run(a) -> int:
         single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": [shlex.split(v) for v in a.verify],
                   "role": a.role, "packs": a.pack, "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}
     since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
-    run_id = s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds)
+    run_id = s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds,
+                     size="small" if a.small else "full" if a.full else None)
     s.ensure_supervisor()
     if s.store.run(run_id)["status"] == "queued":
         print(f"En cola ({run_id}): empieza solo cuando se cierre el trabajo abierto. Míralo con: flk queue")
@@ -137,6 +138,13 @@ def cmd_merge(a) -> int:
     run = s.store.active_run()
     sha = s.merge()
     print(f"Fusionado en {run['base_branch']} ({sha[:8]}).")
+    return exit_codes.PASS
+
+
+def cmd_size(a) -> int:
+    s = _session()
+    print(s.set_size(a.size))
+    s.ensure_supervisor()
     return exit_codes.PASS
 
 
@@ -556,6 +564,8 @@ def parser() -> argparse.ArgumentParser:
     add("run", cmd_run, "planifica y construye un objetivo", arg("goal", nargs="?", help="qué quieres, o - para leerlo de la entrada"),
         level, arg("--budget", type=float, help="límite en USD para cuentas de API"),
         arg("--rounds", type=int, help="correcciones como máximo tras las revisiones, del 1 al 10"), arg("--plan", help="usa este plan JSON, sin gastar tokens en planificar"),
+        arg("--small", action="store_true", help="es un cambio pequeño: un agente y dos vueltas como máximo"),
+        arg("--full", action="store_true", help="el proceso completo, aunque parezca pequeño"),
         arg("--single", action="store_true", help="una sola tarea, sin planificar"), *extra, arg("--detach", action="store_true", help="no quedarse mirando"))
     add("spawn", cmd_spawn, "añade un agente a mano", arg("key", help="nombre corto"), arg("what", help="qué debe hacer"), level, *extra,
         arg("--scope", **many, help="ruta que puede tocar (repetible)"), arg("--after", **many, help="espera a esta tarea (repetible)"),
@@ -570,6 +580,7 @@ def parser() -> argparse.ArgumentParser:
     add("ok", cmd_answer, "aprueba lo que está pendiente", arg("words", nargs="*", metavar="[id]"), default="ok")
     add("ack", cmd_answer, "confirma una alerta", arg("words", nargs="*", metavar="[id]"), default="visto")
     add("level", cmd_level, "cambia la autonomía del trabajo abierto", arg("level", choices=cfg.LEVELS))
+    add("size", cmd_size, "corrige si el trabajo abierto es un cambio pequeño o no", arg("size", choices=("small", "full")))
     add("diff", cmd_diff, "cambios del trabajo o de un agente", arg("key", nargs="?"))
     add("logs", cmd_logs, "último registro de un agente", arg("key"), arg("--checks", action="store_true", help="el de las comprobaciones"))
     add("merge", cmd_merge, "fusiona el resultado en tu rama")

@@ -172,7 +172,7 @@ class Hub:
         if action == "start":
             if body.get("level") not in (None, *cfg.LEVELS):
                 raise ValueError("Nivel desconocido")
-            run_id = s.start(str(body["goal"]).strip(), level=body.get("level"))
+            run_id = s.start(str(body["goal"]).strip(), level=body.get("level"), size=body.get("size") or None)
             s.ensure_supervisor()
             return {"run": run_id, "queued": s.store.run(run_id)["status"] == "queued"}
         if action == "answer":
@@ -183,6 +183,8 @@ class Hub:
             if body["level"] not in cfg.LEVELS:
                 raise ValueError("Nivel desconocido")
             s.set_level(body["level"])
+        elif action == "size":
+            s.set_size(str(body["size"]))
         elif action == "change":
             s.change_task(str(body["key"]), kind=body.get("kind"), difficulty=body.get("difficulty"))
         elif action == "cancel":

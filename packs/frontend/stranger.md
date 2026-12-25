@@ -7,6 +7,6 @@ For each picture, in order:
 - which field or trade it makes you think of, and how sure you are, from 0 to 100;
 - the concrete thing in the picture that made you think so.
 
-Lines around hills are a map. Dots that float are dust or stars. Say so when that is all there is.
+If it is only a pattern or a texture, say what everyday thing it resembles. An abstract picture has no field: say "none".
 
 Answer with `verdict` `PASS` and `issues` `[]` always: you are not judging. Put everything in `summary`, one line per picture: `1: looks like …; field: … (NN%); because …`. If two of them would be taken for the same thing, say it at the end.
