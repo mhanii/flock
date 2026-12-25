@@ -179,12 +179,14 @@ def motion_failures(film: dict, dial: int, route: str) -> list[dict]:
 
 
 def evidence(checks: list[dict], strips: list[str], out: Path) -> list[str]:
-    """Up to eight images: first viewports, the animations moment by moment, full pages and states."""
-    shots = [(1, order, name) for order, name in enumerate(sorted(strips, key=lambda s: "_mobile_" in s)[:3])]
+    """Up to eight pictures of the pages (first viewports, full pages and states) and then every animation. Each has its own reviewer."""
+    shots = []
     for order, check in enumerate(checks):
-        shots += [(rank, order, name) for rank, name in ((0, check["screenshot"]), (2, check["fullPage"])) if name]
-        shots += [(3, order, name) for name in check["states"]]
-    return [str((out / name).resolve()) for _, _, name in sorted(shots) if (out / name).is_file()][:8]
+        shots += [(rank, order, name) for rank, name in ((0, check["screenshot"]), (1, check["fullPage"])) if name]
+        shots += [(2, order, name) for name in check["states"]]
+    pages = [name for _, _, name in sorted(shots) if (out / name).is_file()][:8]
+    films = [name for name in sorted(strips, key=lambda s: "_mobile_" in s) if (out / name).is_file()]
+    return [str((out / name).resolve()) for name in pages + films]
 
 
 def browse(workspace: Path, task: dict, out: Path, design: Path | None, **options) -> tuple[proc.Done, list[str]]:

@@ -105,7 +105,8 @@
       "id": "frontend:visual_review",
       "stage": "llm",
       "rubric": "visual_review.md",
-      "images_from": "frontend:visual_check"
+      "images_from": "frontend:visual_check",
+      "images": "[0-9]*"
     },
     {
       "id": "frontend:motion_review",

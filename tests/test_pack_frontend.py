@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatch
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import threading
@@ -432,6 +433,21 @@ class PackTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"FLOCK_HOME": str(self.root / "home")}):
             self.assertEqual(references.lend(["yours-mi-boceto", "nada"], self.root), [".flock/design/yours-mi-boceto.png"])
 
+    def test_each_reviewer_gets_its_own_pictures(self):
+        """Every animation reaches the motion reviewer, and none of them takes the place of a page."""
+        stills = [f"{n}_page_{d}{full}.png" for n in range(1, 4) for d in ("desktop", "mobile") for full in ("", "_full")]
+        strips = [f"motion_{d}_{beat}.jpg" for beat in ("load", "open", "pay", "leave", "sort") for d in ("desktop", "mobile")]
+        for name in stills + strips:
+            self.write(name, "x")
+        checks = [{"screenshot": f"{n}_page_{d}.png", "fullPage": f"{n}_page_{d}_full.png", "states": []}
+                  for n in range(1, 4) for d in ("desktop", "mobile")]
+        names = [Path(p).name for p in visual_check.evidence(checks, strips, self.root)]
+        gates = {g["id"]: g for g in json.loads((PACK / "pack.json").read_text(encoding="utf-8"))["gates"]}
+        seen = {gate: [n for n in names if fnmatch(n, gates[f"frontend:{gate}"].get("images", "*"))] for gate in ("visual_review", "motion_review")}
+        self.assertEqual(sorted(seen["motion_review"]), sorted(strips))
+        self.assertEqual(len(seen["visual_review"]), 8)
+        self.assertLessEqual(set(seen["visual_review"]), set(stills))
+
     @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
     def test_motion_is_seen(self):
         moving = CLEAN.replace("</main>", """<button data-testid="demo-start" onclick="document.querySelector('#c').style.transform='translateX(300px)'">Ver</button>
@@ -444,7 +460,7 @@ class PackTests(unittest.TestCase):
             code, result = check.result()
             seen = look.result()
         self.assertEqual((code, result["verdict"]), (0, "PASS"), result)
-        self.assertEqual([Path(p).name for p in result["evidence_paths"]][2], "motion_desktop_click.jpg")
+        self.assertEqual([Path(p).name for p in result["evidence_paths"]][-2:], ["motion_desktop_click.jpg", "motion_mobile_click.jpg"])
         self.assertEqual(seen.stdout.strip(), "Open: .flock/design/look.jpg, .flock/design/motion_desktop_click.jpg, .flock/design/motion_mobile_click.jpg", seen.stderr)
         page.write_text(CLEAN.replace("<main>", '<main><p style="color:#CCC">Casi invisible</p>'), encoding="utf-8")
         with ThreadPoolExecutor() as pool:
