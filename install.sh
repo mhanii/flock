@@ -20,6 +20,7 @@ mkdir -p "$app.new" "$bin"
 for item in flk.py flock packs roles schemas dashboard skills LICENSE NOTICE.md; do
   cp -R "$source_dir/$item" "$app.new/"
 done
+rm -f "$app.new/dashboard/dashboard.html"  # The board of teamwork, which Flock does not use.
 rm -rf "$app"
 mv "$app.new" "$app"
 printf '#!/bin/sh\nexec "%s" "%s/flk.py" "$@"\n' "$python" "$app" > "$bin/flk"

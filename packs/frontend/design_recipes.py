@@ -104,12 +104,6 @@ def load(recipe_id: str) -> str:
     return (RECIPES_DIR / f"{recipe_id}.md").read_text(encoding="utf-8")
 
 
-def essentials(recipe_id: str) -> str:
-    """The first section of a recipe: what every task of that kind must know."""
-    match = re.search(r"(?ms)^## Essentials\n(.*?)(?=^## |\Z)", load(recipe_id))
-    return match.group(1).strip() if match else ""
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", default="", help="Print one recipe; without it, list them")

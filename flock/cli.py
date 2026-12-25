@@ -151,6 +151,8 @@ def cmd_level(a) -> int:
 def cmd_clean(a) -> int:
     from flock.control.engine import clean_run
     from flock.control.store import ACTIVE_RUN
+    if a.all:
+        return _clean_all(a)
     s = _session()
     runs = [r for r in s.store.all("SELECT * FROM runs") if r["status"] not in (*ACTIVE_RUN, "queued")]
     for run in runs:
@@ -161,6 +163,29 @@ def cmd_clean(a) -> int:
         git.run(s.root, "branch", "-D", *left)
         left = []
     print("Limpio." if not left else f"Quedan {len(left)} ramas con trabajo sin fusionar: {', '.join(left[:6])}")
+    return exit_codes.PASS
+
+
+def _clean_all(a) -> int:
+    """The folders of closed jobs in every project. Unmerged branches stay: they are only looked at project by project."""
+    from flock.control import projects
+    from flock.control.engine import clean_run
+    from flock.control.session import Session
+    from flock.control.store import ACTIVE_RUN
+    kept = {paths.worktrees_dir(Path(p["path"])).name for p in projects.listing()}
+    for p in projects.listing():
+        if not p["here"]:
+            print(f"{p['name']}: no encuentro su carpeta, se queda como está")
+            continue
+        s = Session(Path(p["path"]))
+        closed = [r for r in s.store.all("SELECT * FROM runs") if r["status"] not in (*ACTIVE_RUN, "queued") and r["worktree"]]
+        for run in closed:
+            clean_run(s.store, s.root, run)
+        s.close()
+        print(f"{p['name']}: {len(closed)} trabajo(s) cerrados, carpetas borradas" if closed else f"{p['name']}: nada que limpiar")
+    base = paths.user_home() / "worktrees"
+    if others := sorted(d.name for d in base.iterdir() if d.is_dir() and d.name not in kept) if base.is_dir() else []:
+        print(f"Carpetas de proyectos que no conozco, en {base}. Míralas antes de borrarlas a mano: {', '.join(others)}")
     return exit_codes.PASS
 
 
@@ -502,7 +527,7 @@ def cmd_bus(a) -> int:
 
 def cmd_dashboard(a) -> int:
     from flock.control import web
-    return web.serve(_session(create=True), port=a.port, open_browser=not a.no_open)
+    return web.serve(_session() if _root() else None, port=a.port, open_browser=not a.no_open)
 
 
 # ------------------------------------------------------------------ parser
@@ -554,7 +579,8 @@ def parser() -> argparse.ArgumentParser:
     add("stop", cmd_stop, "cancela el trabajo; las ramas se conservan")
     add("queue", cmd_queue, "trabajos que esperan a que termine el abierto",
         arg("action", nargs="?", choices=("list", "first", "remove"), default="list"), arg("id", nargs="?"))
-    add("clean", cmd_clean, "borra carpetas y ramas de trabajos cerrados", arg("--yes", action="store_true"))
+    add("clean", cmd_clean, "borra carpetas y ramas de trabajos cerrados", arg("--yes", action="store_true"),
+        arg("--all", action="store_true", help="en todos los proyectos; las ramas sin fusionar se conservan"))
     add("timer", cmd_timer, "recordatorio que no gasta tokens", arg("when", help="30m, 1h... o list, cancel"), arg("text", nargs="?"),
         arg("--to", default="human"), arg("--urgent", action="store_true"))
     add("quota", cmd_quota, "cuota de cada cuenta", arg("action", nargs="?", choices=("show", "set"), default="show"), arg("account", nargs="?"),
@@ -583,7 +609,7 @@ def parser() -> argparse.ArgumentParser:
     add("setup", cmd_config, "igual que config", *auto, section=None)
     add("init", cmd_init, "prepara la carpeta actual", arg("--hook", action="store_true", help="instala también el hook pre-commit"))
     add("doctor", cmd_doctor, "comprueba que todo funciona")
-    add("dashboard", cmd_dashboard, "panel en el navegador", arg("--port", type=int, default=8765), arg("--no-open", action="store_true"))
+    add("dashboard", cmd_dashboard, "panel en el navegador, con todos tus proyectos", arg("--port", type=int, default=8765), arg("--no-open", action="store_true"))
     add("skill", cmd_skill, "enseña a otra aplicación a dirigir el equipo", arg("target", help="claude, codex o cursor"))
     add("bus", cmd_bus, "mensaje a otro equipo por GitHub", arg("to"), arg("text"), arg("--type", default="request"), arg("--task"),
         arg("--issue"), arg("--urgent", action="store_true"))

@@ -10,7 +10,7 @@ const DOING = {
 };
 const RUN = {
   planning: "Preparando el plan", awaiting_plan: "Plan pendiente de tu aprobación", running: "En marcha",
-  review: "Listo para fusionar", merged: "Fusionado", done: "Terminado", failed: "No terminó", cancelled: "Cancelado",
+  review: "Listo para fusionar", paused: "En pausa", merged: "Fusionado", done: "Terminado", failed: "No terminó", cancelled: "Cancelado",
 };
 const LEVELS = {
   L0: "Manual: apruebas el plan y cada entrega", L1: "Colaborativo: apruebas el plan y la fusión",
@@ -19,10 +19,11 @@ const LEVELS = {
 const KINDS = { general: "General", frontend: "Frontend", backend: "Backend", data: "Datos", tests: "Pruebas", docs: "Documentación" };
 const DIFFICULTY = { normal: "Normal", advanced: "Avanzado" };
 const TITLES = { plan: "Aprueba el plan", direction: "Elige la dirección visual", merge: "Listo para fusionar", budget: "Presupuesto agotado", worker: "Un agente te pregunta",
-  delivery: "Revisa esta entrega", stalled: "Un agente está atascado", alert: "Alerta de seguridad" };
+  delivery: "Revisa esta entrega", stalled: "Un agente está atascado", alert: "Alerta" };
 const OPEN = ["planning", "awaiting_plan", "running", "review"];
 
 let state = null;
+let flow = location.hash.replace("#/", "");
 let selected = null;
 const drafts = new Map();
 const drawn = new Map();
@@ -71,7 +72,7 @@ async function api(path, body) {
 
 async function act(body, done) {
   try {
-    await api("/api/action", body);
+    await api("/api/action", { id: flow, ...body, ...(body.action === "answer" ? { question: body.id, id: flow } : {}) });
     if (done) toast(done);
     await refresh();
     return true;
@@ -313,7 +314,10 @@ function render() {
 }
 
 async function refresh() {
-  state = await api("/api/state");
+  const all = await api("/api/overview");
+  if (!all.flows.some((f) => f.id === flow)) flow = (all.flows.find((f) => f.questions.length) || all.flows[0] || {}).id;
+  if (!flow) return;
+  state = { ...(await api(`/api/flow?id=${flow}`)), quota: all.quota };
   render();
 }
 

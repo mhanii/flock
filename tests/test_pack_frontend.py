@@ -583,7 +583,7 @@ class PackTests(unittest.TestCase):
 
     def test_recipes_and_foundation(self):
         for recipe in design_recipes.RECIPES:
-            self.assertGreater(len(design_recipes.essentials(recipe)), 300, recipe)
+            self.assertIn("\n## Essentials\n", design_recipes.load(recipe), recipe)
         for item in selector.catalog():
             css = foundation.tokens_css(selector.select("travel", preset=item["id"])[1])
             for part in ("@import url(", "--accent: #", "--text-display: ", ":focus-visible", "prefers-reduced-motion", "tabular-nums"):

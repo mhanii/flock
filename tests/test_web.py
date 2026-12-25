@@ -1,58 +1,164 @@
-"""The dashboard server: what it answers, and who it refuses."""
+"""The panel's server: what it answers, whom it refuses, and that it holds several projects at once."""
 from __future__ import annotations
 
 import http.client
 import json
 import os
+from pathlib import Path
+import shutil
 import socket
 import threading
 import unittest
+from urllib.parse import quote, urlsplit
 
-from flock.control import web
+from flock.common import git, paths
+from flock.control import mail, projects, web
+from flock.control.session import Session
 from tests.helpers import TeamTest, plan, reply, task
 
 
 class Web(TeamTest):
     def setUp(self):
         super().setUp()
-        self.panel = web.Panel(self.session)
-        self.addCleanup(self.panel.quota.close)
-        self.server = web.Server(("127.0.0.1", 0), web.handler(self.panel))
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
+        self.hub = web.Hub(self.session)
+        self.addCleanup(self.hub.close)
+        self.port, self.id = self.open(web.handler(self.hub)), projects.ident(self.repo)
+        self.hub.trial = self.open(web.trial_handler(self.hub))
 
-    def call(self, path, body=None, *, token=True, host=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=30)
-        headers = {**({"X-Flock-Token": self.panel.token} if token else {}), **({"Host": host} if host else {})}
+    def open(self, make) -> int:
+        server = web.Server(("127.0.0.1", 0), make)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_port
+
+    def call(self, path, body=None, *, token=True, host=None, port=None, raw=False):
+        conn = http.client.HTTPConnection("127.0.0.1", port or self.port, timeout=30)
+        headers = {**({"X-Flock-Token": self.hub.token} if token else {}), **({"Host": host} if host else {})}
         conn.request("POST" if body is not None else "GET", path, json.dumps(body) if body is not None else None, headers)
         response = conn.getresponse()
         data = response.read()
         conn.close()
-        return response.status, data
+        return response.status, data if raw or not data.startswith(b"{") else json.loads(data)
+
+    def act(self, action, *, id=None, **more):
+        return self.call("/api/action", {"action": action, "id": id or self.id, **more})
+
+    def second(self) -> Session:
+        root = self.tmp / "otro"
+        root.mkdir()
+        git.run(root, "init", "-q", "-b", "main")
+        git.run(root, "config", "user.email", "test@example.com")
+        git.run(root, "config", "user.name", "Test")
+        (root / "x.txt").write_text("x")
+        git.commit_all(root, "inicio")
+        other = Session(root)
+        self.addCleanup(other.close)
+        projects.register(root)
+        return other
 
     def test_refuses_other_sites(self):
-        self.assertEqual(self.call("/api/state", token=False)[0], 403)
-        self.assertEqual(self.call("/api/action", {"action": "stop"}, token=False)[0], 403)
+        self.assertEqual(self.call("/api/overview", token=False)[0], 403)
+        self.assertEqual(self.call("/api/action", {"action": "stop", "id": self.id}, token=False)[0], 403)
         self.assertEqual(self.call("/", host="evil.example:80")[0], 403)
         self.assertEqual(self.call("/../flock/cli.py")[0], 404)
+        self.assertEqual(self.call("/api/nada")[0], 404)
+
+    def test_every_request_gets_an_answer(self):
+        """A POST to a wrong address used to hang until the browser gave up."""
+        self.assertEqual(self.call("/otra", {"action": "stop"})[0], 404)
+        self.assertEqual(self.call("/api/action", {"action": "send", "id": self.id, "text": "x" * 300_000})[0], 413)
+        for body in ({"action": "vuela", "id": self.id}, {"action": "start", "id": self.id}, {"action": "stop", "id": "noexiste"}, {"action": "stop"}, []):
+            self.assertEqual(self.call("/api/action", body)[0], 400, body)
 
     def test_state_and_actions(self):
-        self.assertIn(self.panel.token.encode(), self.call("/")[1])
-        self.agents({"match": "Goal:", "reply": plan(task("a"))}, {"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
+        self.assertIn(self.hub.token.encode(), self.call("/", raw=True)[1])
+        self.agents({"match": "Goal:", "reply": plan(task("a", scope=["a.md"]))}, {"match": "Task: a", "write": {"a.md": "# Hola"}, "reply": reply()})
         self.start_engine()
-        self.assertEqual(self.call("/api/action", {"action": "start", "goal": "algo"})[0], 200)
-        # The engine of this test may have finished before the run existed; the panel starts another one.
+        self.assertEqual(self.act("start", goal="algo")[0], 200)
         question = self.question("plan")
-        self.assertEqual(self.call("/api/action", {"action": "change", "key": "a", "difficulty": "advanced"})[0], 200)
+        self.assertEqual(self.act("change", key="a", difficulty="advanced")[0], 200)
         self.assertIn("general avanzado", self.question("plan")["text"])
-        self.assertEqual(self.call("/api/action", {"action": "change", "key": "a", "kind": "otro"})[0], 400)
-        self.assertEqual(self.call("/api/action", {"action": "answer", "id": question["id"], "text": "aprobar"})[0], 200)
+        self.assertEqual(self.act("change", key="a", kind="otro")[0], 400)
+        self.assertEqual(self.act("answer", question=question["id"], text="aprobar")[0], 200)
         self.question("merge")
-        state = json.loads(self.call("/api/state")[1])
+        state = self.call(f"/api/flow?id={self.id}")[1]
         self.assertEqual({s["kind"] for s in state["tasks"][0]["lane"]}, {"turn", "check"})
-        self.assertEqual(self.call("/api/action", {"action": "level", "level": "L9"})[0], 400)
+        self.assertEqual(self.act("level", level="L9")[0], 400)
+        found = self.call(f"/api/results?id={self.id}")[1]
+        self.assertEqual((found["documents"], found["files"][0]["added"]), (["a.md"], 1))
+        self.assertEqual(self.call(f"/api/file?id={self.id}&name=a.md")[1]["text"], "# Hola")
+        self.assertIn("+# Hola", self.call(f"/api/diff?id={self.id}")[1]["text"])
+        self.assertIn("turn.completed", self.call(f"/api/log?id={self.id}&task=a")[1]["text"])
+        for bad in ("file?name=../../secreto", "file?name=README.md", "log?task=../plan", "picture?path=../../x.png"):
+            self.assertEqual(self.call(f"/api/{bad}&id={self.id}")[0], 400, bad)
+        self.assertEqual(self.act("start", goal="otra cosa")[1]["queued"], True)
+        self.assertEqual(self.call(f"/api/flow?id={self.id}")[1]["queue"][0]["title"], "otra cosa")
+        self.session.queued(self.store.queue()[0]["id"], "remove")
         self.session.stop()
+
+    def test_one_panel_for_every_project(self):
+        other = self.second()
+        run = other.start("Segundo", plan=plan(task("b")))
+        mail.ask_human(other.store, run_id=run, kind="worker", text="¿Azul?", options=["sí"])
+        gone = self.tmp / "borrado"
+        shutil.copytree(self.repo, gone)
+        projects.register(gone)
+        os.rename(gone, self.tmp / "movido")
+        broken = self.second_broken()
+        flows = {f["name"]: f for f in self.call("/api/overview")[1]["flows"]}
+        self.assertEqual(set(flows), {"repo", "otro", "borrado", "roto"})
+        self.assertEqual((flows["otro"]["run"]["title"], flows["otro"]["questions"][0]["text"], flows["otro"]["tasks"]), ("Segundo", "¿Azul?", {"pending": 1}))
+        self.assertIsNone(flows["repo"]["run"])
+        self.assertFalse(flows["borrado"]["here"])
+        self.assertTrue(flows["roto"]["error"], "it says what is wrong and the rest are still there")
+        self.assertEqual(self.act("pause", id=flows["otro"]["id"])[0], 200)
+        self.assertEqual(other.store.last_run()["status"], "paused")
+        self.assertIsNone(self.store.last_run(), "only the project that was named")
+        self.assertEqual(self.act("forget", id=flows["borrado"]["id"])[0], 200)
+        self.assertNotIn("borrado", [p["name"] for p in projects.listing()])
+        self.assertTrue(broken.is_dir())
+        other.stop()
+
+    def second_broken(self) -> Path:
+        root = self.tmp / "roto"
+        shutil.copytree(self.repo, root)
+        (root / "flock.toml").write_text("esto no [", encoding="utf-8")
+        projects.register(root)
+        return root
+
+    def test_a_folder_is_added_only_if_it_is_a_project(self):
+        (self.tmp / "vacía").mkdir()
+        for bad in ("relativa", str(self.tmp / "no-existe"), str(self.tmp / "vacía")):
+            self.assertEqual(self.call("/api/action", {"action": "add", "path": bad})[0], 400, bad)
+        self.assertEqual(self.call("/api/action", {"action": "add", "path": f'"{self.repo}"'})[1]["id"], self.id)
+
+    def test_prototypes_live_on_another_site(self):
+        """Their code is an agent's: it may not read the token, nor reach any other file."""
+        run = self.session.start("x", plan=plan(task("a")))
+        folder = paths.state_dir(self.repo) / "runs" / run / "packs" / "prototypes" / "1-sol"
+        folder.mkdir(parents=True)
+        (folder / "index.html").write_text("<h1>sol</h1>", encoding="utf-8")
+        (folder / "DESIGN.md").write_text("notas", encoding="utf-8")
+        self.store.meta(f"direction:{run}", json.dumps({"options": ["1. sol", "2. mar"], "prototypes": {"1": str(folder)}}))
+        [trial] = self.call(f"/api/flow?id={self.id}")[1]["trials"]
+        url = urlsplit(trial["url"])
+        self.assertEqual((trial["name"], url.port), ("sol", self.hub.trial))
+        self.assertNotEqual(url.port, self.port)
+        self.assertEqual(self.call(url.path, port=self.hub.trial, token=False, raw=True), (200, b"<h1>sol</h1>"))
+        base = url.path.rsplit("/", 1)[0]
+        for bad in (f"{base}/DESIGN.md", f"{base}/{quote('../../../../flock.db', safe='')}", url.path.replace(self.hub.secret, "x"), base.rsplit("/", 1)[0] + "/2/index.html", "/", "/api/overview"):
+            self.assertEqual(self.call(bad, port=self.hub.trial, token=False)[0], 404, bad)
+        self.assertEqual(self.call(url.path, port=self.hub.trial, host="evil.example")[0], 404)
+        self.session.stop()
+
+    def test_the_panel_that_is_open_is_found(self):
+        self.assertIsNone(web.running())
+        file = paths.user_home() / "panel.json"
+        file.write_text(json.dumps({"url": f"http://127.0.0.1:{self.port}", "pid": os.getpid()}))
+        self.assertEqual(web.running(), f"http://127.0.0.1:{self.port}")
+        file.write_text(json.dumps({"url": "http://127.0.0.1:9", "pid": os.getpid()}))
+        self.assertIsNone(web.running(), "a port that no longer answers")
 
     @unittest.skipUnless(os.name == "nt", "Windows shares ports by default")
     def test_a_busy_port_is_never_shared(self):
@@ -61,7 +167,7 @@ class Web(TeamTest):
             other.bind(("127.0.0.1", 0))
             other.listen()
             with self.assertRaises(OSError):
-                web.Server(other.getsockname(), web.handler(self.panel))
+                web.Server(other.getsockname(), web.handler(self.hub))
 
 
 if __name__ == "__main__":

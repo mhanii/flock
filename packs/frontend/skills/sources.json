@@ -11,7 +11,7 @@
   "commit": "dfc1d237aa85aace4f0a0b5d3dfd14a41626803a",
   "date": "2026-12-25",
   "license": "Apache-2.0",
-  "sha256": "12d875b8c2605bcdd121b0b7708653daadcea50b50e07b37126f39a0ab070200"
+  "sha256": "707a9143ee78f3500ada37148883cc0e6704acf89387216e660a89a69000767f"
  },
  "gsap": {
   "repository": "https://github.com/greensock/gsap-skills",

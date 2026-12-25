@@ -11,7 +11,7 @@ import time
 from flock.budget import routing
 from flock.budget.quota import Quota
 from flock.common import config as cfg, git, io, paths, proc
-from flock.control import engine, mail, plan as plans
+from flock.control import engine, mail, plan as plans, projects
 from flock.control.store import ACTIVE_RUN, Store
 from flock.guards import hooks
 from flock.verify import packs
@@ -37,6 +37,7 @@ class Session:
             identity = [] if git.ok(root, "config", "user.email") else ["-c", "user.name=Flock", "-c", "user.email=flock@localhost"]
             git.run(root, *identity, "commit", "--allow-empty", "--no-verify", "-q", "-m", "chore: inicio del proyecto")
         hooks.exclude_runtime_files(root)
+        projects.register(root)
         return cls(root)
 
     def close(self) -> None:
