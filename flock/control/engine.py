@@ -1227,10 +1227,12 @@ def merge_run(store: Store, root: Path, run: dict) -> str:
     touched = set(git.out(root, "diff", "--name-only", f"{run['base_sha']}...{run['branch']}").splitlines())
     if clash := sorted(dirty & touched):
         raise ValueError(f"Tienes cambios sin guardar en archivos que se van a fusionar: {', '.join(clash[:5])}")
+    tip = git.out(root, "rev-parse", run["branch"])
     files = worktrees.merge(root, run["branch"], f"{io.clip(run['title'] or 'Flock', 72)}\n\nFlock-Run: {run['id']}")
     if files:
         raise ValueError(f"Conflicto con cambios nuevos en {run['base_branch']}: {', '.join(files[:5])}. No se ha cambiado nada")
     sha = git.head(root)
+    store.meta(f"tip:{run['id']}", tip)  # Its branch goes away, but this commit stays in the history of the merge.
     close_run(store, run, "merged", run["summary"] or "")
     clean_run(store, root, run)
     return sha

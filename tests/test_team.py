@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from flock.common import gate, git, paths
-from flock.control import engine, mail
+from flock.control import engine, mail, results
 from tests.helpers import TeamTest, plan, reply, task
 
 READ = ["python", "-c"]
@@ -38,6 +38,23 @@ class HappyPath(TeamTest):
         with self.assertRaisesRegex(ValueError, "Escribe"):
             self.session.start(" \n ")
         self.assertIsNone(self.store.last_run())
+
+    def test_the_results_of_a_merged_job_are_only_its_own(self):
+        """With its branch gone, they were read from the person's branch, with all that came later."""
+        self.agents({"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("merge")
+        (self.repo / "antes.txt").write_text("de la persona, mientras tanto")
+        git.commit_all(self.repo, "suyo")
+        self.session.merge()
+        (self.repo / "a.txt").write_text("cambiado luego")
+        (self.repo / "luego.txt").write_text("otro trabajo")
+        git.commit_all(self.repo, "luego")
+        run = self.store.last_run()
+        self.assertEqual([f["name"] for f in results.of(self.session, run)["files"]], ["a.txt"])
+        self.assertEqual(results.text(self.session, run, "a.txt"), "1")
+        self.assertNotIn("luego", results.diff(self.session, run))
 
     def test_rejected_plan_is_revised_with_notes(self):
         self.agents(

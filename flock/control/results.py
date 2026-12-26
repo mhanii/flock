@@ -13,10 +13,12 @@ MAX_TEXT = 400_000
 
 
 def _branch(session: Session, run: dict) -> str | None:
-    """Where its work is: its own branch, or the person's once it was merged and cleaned."""
+    """Where its work is: its own branch, or its last commit once it was merged and cleaned."""
     if git.ok(session.root, "rev-parse", "-q", "--verify", f"refs/heads/{run['branch']}"):
         return run["branch"]
-    return run["base_branch"] if run["status"] == "merged" else None
+    if run["status"] != "merged":
+        return None
+    return session.store.meta(f"tip:{run['id']}") or run["base_branch"]  # Older jobs did not write it down.
 
 
 def _files(session: Session, run: dict, branch: str | None) -> list[dict]:
