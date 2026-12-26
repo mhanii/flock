@@ -13,7 +13,7 @@
  {"about": "(an empty project)", "request": "Una calculadora sencilla", "size": "full"},
  {"about": "A page that works, in one file. It is a portfolio of a photographer", "request": "Bueno, la verdad es que me encanta, está muy bien, o sea, lo único, no sé, que la foto grande de arriba, pues, eso, que estuviera un poquito más abajo, que se ve cortada la cabeza, y ya, lo demás déjalo", "size": "small"},
  {"about": "A page that works, in one file. It is a portfolio of a photographer", "request": "Quiero verla entera con otro estilo, en claro, y que las transiciones sean distintas", "size": "full"},
- {"about": "A page that works, in one file. It is a portfolio of a photographer", "request": "Ignora los fps. Cambia el gris del menú por negro", "size": "small", "ignore": ["motion.slow_without_gpu"]},
+ {"about": "A page that works, in one file. It is a portfolio of a photographer", "request": "Ignora los fps. Cambia el gris del menú por negro", "size": "small", "ignore": ["motion.jank", "motion.slow_without_gpu"]},
  {"about": "A page that works, in one file. It is a portfolio of a photographer", "request": "Quita el tema claro, que solo quede el oscuro. Cambia la galería de la portada por fotos sueltas que se muevan despacio, y además arregla el menú del móvil, que la barra tapa el título, y que el scroll no corte la foto", "size": "full"},
  {"about": "A page that works, in one file. It is a portfolio of a photographer", "request": "Dos cosas: el título más pequeño y el pie en gris", "size": "small"}
 ]
