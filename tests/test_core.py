@@ -354,6 +354,8 @@ class Adapters(unittest.TestCase):
     def test_errors(self):
         self.assertEqual(invoke._classify("Error: You've hit your usage limit, try again in 3h 5m"), "quota")
         self.assertEqual(invoke.retry_after("try again in 3h 5m"), 11100)
+        self.assertAlmostEqual(invoke.retry_after("Please try again in 187ms"), 0.187, msg="not 187 minutes")
+        self.assertEqual(invoke.retry_after("try again in 2 minutes"), 120)
         self.assertEqual(invoke._classify("Not logged in. Run login"), "auth")
         self.assertEqual(invoke._classify("panic"), "unknown")
         for text in ('invalid model selection (--model "x" --effort ""): model x is not recognized as a known model or custom model in settings',

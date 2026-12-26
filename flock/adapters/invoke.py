@@ -32,14 +32,14 @@ _MODEL = re.compile(
     r"selected\s+model\b.{0,90}may\s+not\s+exist", re.I)
 _RETRY = re.compile(
     r"(?:retry[-_\s]*after\s*[:=]?\s*|try\s+again\s+in\s+|resets?\s+in\s+)((?:\d+(?:\.\d+)?\s*[a-z]*\s*)+)", re.I)
-_PART = re.compile(r"(\d+(?:\.\d+)?)\s*(d|h|m|s)?", re.I)
+_PART = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|milli|d|h|m|s)?", re.I)
 
 
 def retry_after(text: str) -> float | None:
     match = _RETRY.search(text)
     if not match:
         return None
-    unit = {"d": 86400, "h": 3600, "m": 60, "s": 1, "": 1}
+    unit = {"ms": 0.001, "milli": 0.001, "d": 86400, "h": 3600, "m": 60, "s": 1, "": 1}
     return sum(float(n) * unit[u.lower()] for n, u in _PART.findall(match[1])) or None
 
 
