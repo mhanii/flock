@@ -453,6 +453,17 @@ class Limits(TeamTest):
         self.assertEqual([t["account"] for t in self.store.all("SELECT * FROM turns ORDER BY id")], ["uno", "dos"])
         self.assertEqual(self.on_branch("a.txt"), "1", "partial work survives the change of account")
 
+    def test_messages_reach_the_account_that_takes_over(self):
+        """The first agent had read them, and the second one starts a new conversation: they were lost."""
+        self.agents(
+            {"match": "Another agent started this task.*feedback from human: usa azul", "write": {"c.txt": "azul"}, "reply": reply()},
+            {"match": "Another agent started this task", "write": {"c.txt": "rojo"}, "reply": reply()},
+            {"match": "Task: a", "fail": "HTTP 429: rate limit, try again in 2h"})
+        self.session.start("x", plan=plan(task("a")))
+        self.session.send("a", "usa azul")
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(self.on_branch("c.txt"), "azul")
 
     NO_MODEL = 'invalid model selection (--model "mock" --effort ""): model mock is not recognized as a known model or custom model in settings'
 

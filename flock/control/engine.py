@@ -650,6 +650,11 @@ class Engine(Sizing, Directing):
         letters = mail.render(inbox)
         if resumed:
             return context.worker_next(task, failure=task["failure"], mail=letters, note=task["note"])
+        # A new conversation knows nothing of what the previous one was told.
+        new = {m["id"] for m in inbox}
+        if told := [m for m in mail.delivered(self.store, run["id"], task["key"]) if m["id"] not in new]:
+            letters = ("Already delivered to the agent that had this task before you, oldest first. They still count, but may be done:\n"
+                       + mail.render(told) + ("\n\nNew:\n" + letters if letters else ""))
         tree = Path(task["worktree"])
         used = [p for p in self.packs if self._uses(p, task)]
         logs = self._logs(run["id"], task["key"])

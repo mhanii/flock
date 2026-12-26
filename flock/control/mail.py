@@ -68,6 +68,10 @@ def pending(store: Store, run_id: str, key: str, *, waking_only: bool = False) -
     return [m for m in rows if m["type"] in WAKES] if waking_only else rows
 
 
+def delivered(store: Store, run_id: str, key: str) -> list[dict]:
+    return store.all("SELECT * FROM messages WHERE run_id=? AND recipient=? AND delivered_at IS NOT NULL ORDER BY created_at", run_id, key)
+
+
 def take(store: Store, run_id: str, key: str) -> list[dict]:
     """Empty a mailbox atomically."""
     with store.tx():
