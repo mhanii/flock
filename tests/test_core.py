@@ -80,6 +80,11 @@ class Plans(unittest.TestCase):
         self.assertEqual([(t["key"], t["depends_on"]) for t in fixed], [("main-task", []), ("all-task", ["main-task"])])
 
 
+    def test_a_blank_command_is_an_error_for_the_planner_and_not_a_crash(self):
+        for blank in ([" "], ["sh", "-c", " "], [""]):
+            self.assertIn("vacío", self.check(task("a", verify=[blank]))[1][0], blank)
+
+
 class Guards(unittest.TestCase):
     def test_secrets(self):
         fake = {"P0": ["sk-proj-" + "a" * 24, "ghp_" + "b" * 30, "AKIA" + "C" * 16, "-----BEGIN RSA " + "PRIVATE KEY-----"],

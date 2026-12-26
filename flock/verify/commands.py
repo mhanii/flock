@@ -28,11 +28,13 @@ def normalize(argv: list[str]) -> list[str]:
         raise ValueError("comando vacío")
     if len(argv) == 1 and " " in argv[0]:
         argv = _split(argv[0])
-    name = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    name = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower() if argv else ""
     if name in _SHELLS and len(argv) >= 3 and argv[1].lower() in ("-c", "-lc", "/c", "-command"):
         argv = _split(" ".join(argv[2:]))
     elif name in _SHELLS and len(argv) > 1 and argv[1].startswith(("-", "/")):
         raise ValueError(f"'{' '.join(argv)}' necesita un shell: usa un script del proyecto o varios comandos")
+    if not argv:  # It was only blanks.
+        raise ValueError("comando vacío")
     return argv
 
 
