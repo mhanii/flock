@@ -102,6 +102,14 @@ class Guards(unittest.TestCase):
         self.assertEqual(secrets.scan_diff(diff), [{"severity": "P0", "label": "token de GitHub", "file": "x.py", "line": 6}])
 
 
+    def test_a_secret_cannot_hide_behind_odd_characters(self):
+        key = "ghp_" + "b" * 30
+        for text in (f"x\x0ck = '{key}'", f"x\u2028{key}", f"++ {key}"):
+            self.assertEqual([h["line"] for h in secrets.scan_diff(f"--- a/x.py\n+++ b/x.py\n@@ -0,0 +1,2 @@\n+{text}\n+ok\n")], [1], repr(text))
+        two = f"--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- old\n+++ new\n--- a/y\n+++ b/y\n@@ -0,0 +7 @@\n+{key}\n"
+        self.assertEqual([(h["file"], h["line"]) for h in secrets.scan_diff(two)], [("y", 7)])
+
+
     def test_broken_accents(self):
         good = "+++ b/a.py\n@@ -0,0 +1,2 @@\n+número, ¿qué?, São Paulo, 25 °C\n+AÇÃO «sí» 10 €\n"
         self.assertEqual(secrets.broken_text(good), [])
