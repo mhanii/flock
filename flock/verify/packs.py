@@ -41,9 +41,10 @@ class Pack:
         return [(self.path / f).read_text(encoding="utf-8").strip() for f in self.manifest.get("code_review", [])]
 
     def applies(self, task: dict, changed: list[str] = ()) -> bool:
-        """The planner asked for it, or the change touches the kind of file the pack is about."""
+        """The planner asked for it, or the change touches the kind of file the pack is about. With no kind of file, only if asked."""
+        kinds = ["**/" + p for p in self.manifest["applies_to"]]
         return self.id in (task.get("packs") or []) or any(
-            scope.allowed(f, ["**/" + p for p in self.manifest["applies_to"]]) for f in changed
+            kinds and scope.allowed(f, kinds) for f in changed
             if not f.lower().endswith((".lock", "lock.json", "lock.yaml")))
 
     def run(self, argv: list[str], cwd: Path, values: dict, timeout: float = 120, env: dict | None = None) -> proc.Done:

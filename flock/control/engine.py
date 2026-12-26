@@ -637,7 +637,9 @@ class Engine(Sizing, Directing):
 
     def _uses(self, pack, task: dict) -> bool:
         """Before there are changes, judge by the files the task says it will write."""
-        return pack.applies(task, [s for s in task["scope"] if "." in s.rsplit("/", 1)[-1]])
+        files = [s for s in task["scope"] if "." in s.rsplit("/", 1)[-1]]
+        rivals = pack.manifest.get("not_with", [])
+        return pack.applies(task, files) and not any(p.id in rivals and p.applies(task, files) for p in self.packs)
 
     def _prepare(self, run: dict, task: dict) -> dict:
         """Give the worker an up-to-date folder. Returns the refreshed task."""

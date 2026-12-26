@@ -202,6 +202,15 @@ alrededor de un minuto. Se usan para aprender el principio, no para copiar logos
 
 La variante ligera también propone direcciones, pero sin ver capturas. Con `flk pack enable frontend --project` se activa solo en un proyecto.
 
+## Los packs de código
+
+Vienen apagados. El planificador los da solo a las tareas a las que ayudan, y nunca a la vez que el de interfaces, que ya trae sus guías.
+
+| Pack | Para qué | Activar |
+|---|---|---|
+| `lean` | El cambio más pequeño que lo resuelve todo, sin extras | `flk pack enable lean` |
+| `debug` | Fallos de causa desconocida: primero reproducirlos y después buscar la causa | `flk pack enable debug` |
+
 ## El archivo
 
 El menú escribe `~/.flock/config.toml`, que también puedes editar:

@@ -39,6 +39,17 @@
         "type": "string"
       }
     },
+    "suggested": {
+      "type": "boolean",
+      "description": "false: the first setup does not ask about it."
+    },
+    "not_with": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Packs that already bring enough guides to a task. This one stays out when one of them takes part."
+    },
     "rules": {
       "type": [
         "string",
