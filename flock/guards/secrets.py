@@ -4,7 +4,8 @@ from __future__ import annotations
 import re
 
 SECRETS = [
-    ("clave sk-", re.compile(r"(?<![\w-])sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}")),
+    # Without a known prefix, a long run without hyphens: `sk-` also starts the class names of loading placeholders.
+    ("clave sk-", re.compile(r"(?<![\w-])sk-(?:(?:proj|ant|live|test|svcacct|admin)-[A-Za-z0-9_-]{20,}|(?:[\w-]*-)?[A-Za-z0-9]{20,})")),
     ("token de GitHub", re.compile(r"(?<!\w)(?:gh[opusr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})")),
     ("clave de Google", re.compile(r"(?<!\w)AIza[0-9A-Za-z_-]{35}")),
     ("clave de xAI", re.compile(r"(?<![\w-])xai-[A-Za-z0-9_-]{20,}")),

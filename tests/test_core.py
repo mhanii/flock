@@ -109,6 +109,10 @@ class Guards(unittest.TestCase):
         two = f"--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- old\n+++ new\n--- a/y\n+++ b/y\n@@ -0,0 +7 @@\n+{key}\n"
         self.assertEqual([(h["file"], h["line"]) for h in secrets.scan_diff(two)], [("y", 7)])
 
+    def test_style_names_are_not_keys(self):
+        self.assertIsNone(secrets.scan_line('<div class="sk-' + 'skeleton-card-placeholder-image-2">'))
+        for key in ("sk-" + "a1B2" * 12, "sk-or-v1-" + "0f" * 32, "sk-ant-api03-" + "a_-" * 12):
+            self.assertEqual((secrets.scan_line(key) or [""])[0], "P0", key)
 
     def test_broken_accents(self):
         good = "+++ b/a.py\n@@ -0,0 +1,2 @@\n+número, ¿qué?, São Paulo, 25 °C\n+AÇÃO «sí» 10 €\n"
