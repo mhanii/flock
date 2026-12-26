@@ -540,7 +540,8 @@ class Engine(Sizing, Directing):
         run = self.store.run(run_id)
         stop = self.jobs[f"plan:{run_id}"].stop
         tree = self._integration(run)
-        roles = {k: v for k, v in context.list_roles(self.root).items() if k in self.config["roles"]}
+        roles = {k: v + (", read-only" if context.load_role(k, self.root)["read_only"] else "")
+                 for k, v in context.list_roles(self.root).items() if k in self.config["roles"]}
         notes = self.store.meta(f"notes:{run_id}") or ""
         extra = ""
         if not notes and self._measured_small(run, tree, stop):

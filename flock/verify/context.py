@@ -43,7 +43,7 @@ PLANNER = """You plan work for a small team of coding agents. Read what you need
 - verify: commands that prove it works, each one a list of arguments. There is no shell: no pipes, &&, redirections or variables. Use tools listed in Environment. They must exit by themselves and fail when the work is wrong.
 - acceptance: 2 to 5 checks a user would care about.
 - kind: what the task is mostly about: frontend, backend, data, tests, docs, or general when none fits. difficulty: "advanced" only when a cheaper model would probably get it wrong (subtle logic, concurrency, security, rich interaction, a visual design that matters). Most tasks are "normal". The human has chosen a model for each combination, so do not name models.
-- role: one of the available roles only if it helps, otherwise null. packs: the available packs that apply, otherwise [].
+- role: the available role that fits the task, or null if none does. The human sees it as the name of the agent. A read-only one changes no files: only for a question that must be answered before building. packs: the available packs that apply, otherwise [].
 - preview: for a UI, the server command with {port}, its url with {port} and the routes. Put it in the task after which it can be opened, usually the one that builds the server. null otherwise.
 - questions: at most 2, only if the answer would change the plan. Otherwise make a sensible choice and state it in summary.
 - summary: one sentence that names the result, like a commit title ("Booking API with tests"), plus any choice you made for the human.

@@ -25,7 +25,7 @@ DEFAULTS: dict = {
     "permissions": "auto",
     "accounts": {},
     "work": {},
-    "roles": [],
+    "roles": ["architect", "backend", "frontend", "qa", "research", "security"],
     "packs": {},
     "quota": {"reserve_pct": 10, "warn_pct": 90, "refresh_s": 300, "strategy": "priority"},
     "limits": {"max_parallel": 3, "max_attempts": 4, "max_identical_errors": 3, "task_timeout_m": 30,

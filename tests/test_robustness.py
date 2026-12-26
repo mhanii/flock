@@ -11,7 +11,7 @@ from unittest import mock
 
 from flock.adapters import invoke, streams
 from flock.budget.quota import Quota
-from flock.common import config, git
+from flock.common import config, paths
 from flock.control import mail
 from flock.control.store import Store
 from flock.verify import context
@@ -132,3 +132,20 @@ class FinalReview(TeamTest):
         text = self.job(self.says("falta y", times=1), self.says("falta z"))
         self.assertEqual(len(self.store.all("SELECT 1 FROM gates WHERE gate='critic'")), 2)
         self.assertIn("falta z", text)
+
+
+class Roles(unittest.TestCase):
+    def test_the_planner_can_use_the_roles_without_configuring_anything(self):
+        self.assertEqual(sorted(config.DEFAULTS["roles"]), sorted(context.list_roles()))
+
+    def test_a_role_that_changes_no_files_says_so(self):
+        """Work given to it would be thrown away."""
+        self.assertEqual([r for r in context.list_roles() if context.load_role(r, paths.DATA)["read_only"]], ["research"])
+
+
+class RolesInThePlan(TeamTest):
+    def test_the_planner_knows_which_role_cannot_build(self):
+        self.agents({"match": "Roles: architect \\(Arquitectura\\).*research \\(Investigación, read-only\\)", "reply": plan(task("a", role="qa"))})
+        self.session.start("algo")
+        self.start_engine()
+        self.assertIn("rol qa", self.question("plan")["text"])
