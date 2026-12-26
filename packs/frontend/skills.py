@@ -88,7 +88,8 @@ def choose(design: str, workspace: Path, *, composed: bool = False) -> tuple[lis
         later.append(SHADERS)
     later += [FLOOR, ("emil/emil-design-eng/SKILL.md", "press, hover, popovers and other details of a component"),
               ("emil/pick-ui-library/SKILL.md", "before you hand-make or install a toast, drawer, menu or combobox"),
-              ("impeccable/reference/adapt.md", "phones"), ("impeccable/reference/harden.md", "errors, long texts, edge cases")]
+              ("impeccable/reference/adapt.md", "phones"), ("impeccable/reference/harden.md", "errors, long texts, edge cases"),
+              ("vercel/command.md", "forms, focus, touch and browser details, before you deliver")]
     if TASTE not in lead:
         later += [("impeccable/reference/typeset.md", "type"), ("impeccable/reference/layout.md", "spacing and rhythm")]
     return lead, [e for e in dict(later).items() if e not in lead]

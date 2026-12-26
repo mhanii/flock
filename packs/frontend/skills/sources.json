@@ -26,5 +26,12 @@
   "date": "2026-12-23",
   "license": "MIT",
   "sha256": "648ae93cbb90910e0b5520d7494fc8fb5dc5954a1811fc6afe06f04bd483db66"
+ },
+ "vercel": {
+  "repository": "https://github.com/vercel-labs/web-interface-guidelines",
+  "commit": "434b7f91364665f2f733b310ec54809bf8f37937",
+  "date": "2026-10-05",
+  "license": "MIT",
+  "sha256": "c888037e5fe23a7cc90b7f0a8406fab4d7fd991e0612fcbe2095335a5ffd602f"
  }
 }

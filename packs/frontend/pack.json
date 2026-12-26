@@ -27,6 +27,7 @@
     "narrow_page": "cuánto llena la página una pantalla grande",
     "duplicate_link": "que un enlace esté dos veces en la página"
   },
+  "code_review": ["web_guidelines.md", "skills/vercel/command.md"],
   "default_variant": "full",
   "variants": {
     "light": {

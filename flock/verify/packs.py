@@ -35,6 +35,11 @@ class Pack:
         name = self.manifest.get("rules")
         return (self.path / name).read_text(encoding="utf-8").strip() if name else ""
 
+    @property
+    def code_guides(self) -> list[str]:
+        """What the final code review should also know about this kind of work."""
+        return [(self.path / f).read_text(encoding="utf-8").strip() for f in self.manifest.get("code_review", [])]
+
     def applies(self, task: dict, changed: list[str] = ()) -> bool:
         """The planner asked for it, or the change touches the kind of file the pack is about."""
         return self.id in (task.get("packs") or []) or any(

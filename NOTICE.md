@@ -74,6 +74,7 @@ SOFTWARE.
 | `emil` | https://github.com/emilkowalski/skills, de Emil Kowalski (7 de sus skills) | MIT |
 | `impeccable` | https://github.com/pbakaus/impeccable, de Paul Bakaus. Lleva también su `NOTICE.md`; faltan sus herramientas interactivas, que Flock no usa | Apache-2.0 |
 | `gsap` | https://github.com/greensock/gsap-skills, las oficiales de GSAP | MIT |
+| `vercel` | https://github.com/vercel-labs/web-interface-guidelines, de Vercel Labs | MIT |
 | `three` | https://github.com/CloudAI-X/threejs-skills (6 de sus skills) | MIT |
 
 ## Lo que se descarga y no se distribuye

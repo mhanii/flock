@@ -1069,7 +1069,9 @@ class Engine(Sizing, Directing):
             if sum(_changed_lines(tree, run["base_sha"])) >= SMALL_DIFF:
                 self.store.event("review", "Revisión final del conjunto", run_id)
                 prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]],
-                                                   notes=[t["summary"] for t in done])
+                                                   notes=[t["summary"] for t in done],
+                                                   guides=[g for p in self.packs if any(p.applies(t) for t in done) or p.applies({}, git.changed_files(tree, run["base_sha"]))
+                                                           for g in p.code_guides])
                 res = self._review(run, None, "critic", prompt, tree, names, [])
                 self.store.insert("gates", ts=time.time(), run_id=run_id, task_id=None, gate="critic", verdict=res["verdict"], result=res)
                 self.store.event("gate", f"revisión final: {res['verdict']} · {res['summary']}", run_id)

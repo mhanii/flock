@@ -46,7 +46,7 @@ import visual_check  # noqa: E402
 
 CLEAN = """<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pedidos de hoy</title><style>
+<title>Pedidos de hoy</title><meta name="theme-color" content="#FAFAFA"><style>
 /* No bg-blue-500, Lorem ipsum or transition: all here */
 body { margin: 0; padding: 24px; background: #FAFAFA; color: #0A0A0A; font: 16px/1.5 "Instrument Sans", sans-serif; }
 h1 { font-size: 32px; margin: 0 0 12px; }
@@ -166,6 +166,7 @@ class PackTests(unittest.TestCase):
         self.assertTrue((PACK / gates["frontend:visual_review"]["rubric"]).is_file())
         rules = (PACK / manifest["rules"]).read_text(encoding="utf-8")
         self.assertLessEqual(len(rules) + context.LIMIT, 9700, "what a UI task reads at most")
+        self.assertTrue(all((PACK / f).is_file() for f in manifest["code_review"]))
         for step in ("brief", "check", "apply", "prototype", "prototype_check"):
             self.assertTrue((PACK / manifest["direction"][step][1].replace("{pack}/", "")).is_file())
         self.assertLessEqual(set(manifest["direction"]["prototype_reviews"]), set(gates))
@@ -201,6 +202,17 @@ class PackTests(unittest.TestCase):
             self.write(name, text)
         code, result = self.gate("slop_lint.py", "--workspace", self.root)
         self.assertEqual((code, result["verdict"], result["issues"]), (0, "PASS", []))
+
+    def test_lint_sees_what_a_picture_does_not_show(self):
+        rules = {"missing-autocomplete", "zoom-blocked", "missing-theme-color"}
+        head = '<html><head><meta name="viewport" content="width=device-width{}">{}</head><body>{}</body></html>'
+        bad = head.format(", maximum-scale=1", "", '<input type="email" name="correo">')
+        good = head.format(", maximum-scale=5", '<meta name="theme-color" content="#fff">', '<input type="email" autocomplete="email"><input type="search">')
+        react = '<input type="tel" onChange={e => set(e.target.value)} autoComplete="tel" /><input type="email" onChange={e => go(e)} />'
+        for name, text, expected in (("a.html", bad, rules), ("a.html", good, set()), ("a.tsx", react, {"missing-autocomplete"})):
+            found = [i for i in slop_lint.scan(Path(name), name, text, set()) if i["rule"] in rules]
+            self.assertEqual({i["rule"] for i in found}, expected, text)
+            self.assertEqual({i["severity"] for i in found} - {"P1"}, set(), "advice, it never blocks")
 
     def test_lint_reads_only_changed_files(self):
         self.write("index.html", CLEAN)
