@@ -87,6 +87,7 @@
       "{python}", "{pack}/direction.py", "prototype_check",
       "--workspace", "{workspace}",
       "--ignore", "{ignore}",
+      "--views", "{views_file}",
       "--history-file", "{history_file}"
     ],
     "prototype_pictures": ".flock/check",
@@ -158,7 +159,8 @@
       "rubric": "fresh_review.md",
       "images_from": "frontend:visual_check",
       "images": "fresh_*",
-      "blind": true
+      "blind": true,
+      "taste": ["surprise", "template", "excess", "desire"]
     }
   ]
 }

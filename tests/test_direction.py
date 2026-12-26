@@ -26,9 +26,12 @@ elif step == "prototype":
     for n in ([int(choice)] if int(choice) else [1, 3]):
         folder = pathlib.Path(answer).parent / f"p{n}"
         folder.mkdir(exist_ok=True)
-        pieces.append({"choice": n, "folder": str(folder), "prompt": f"{'TINY' if sys.argv[7] == 'small' else 'SMALL'} {names[n - 1]} {note}", "open": "index.html"})
+        pieces.append({"choice": n, "folder": str(folder), "prompt": f"{'TINY' if sys.argv[7] == 'small' else 'SMALL'} {names[n - 1]} {note}", "open": "index.html", "aside": ["old"]})
     print(json.dumps({"pieces": pieces if names[0] == "sol" else []}))
 elif step == "prototype_check":
+    views = pathlib.Path(sys.argv[9])
+    pathlib.Path(workspace, "old").mkdir(exist_ok=True)
+    pathlib.Path(workspace, "old", "views.txt").write_text(views.read_text() if views.is_file() else "none")
     text = pathlib.Path(workspace, "index.html").read_text()
     if "rough" in text:
         sys.exit("- it is rough")
@@ -54,7 +57,7 @@ class Direction(TeamTest):
         folder.mkdir(parents=True, exist_ok=True)
 
         def argv(step):
-            return ["{python}", "{pack}/taste.py", step, "{workspace}", "{answer_file}", "{choice}", "{note}", "{prototype}", "{size}", "{ignore}"]
+            return ["{python}", "{pack}/taste.py", step, "{workspace}", "{answer_file}", "{choice}", "{note}", "{prototype}", "{size}", "{ignore}", "{views_file}"]
         (folder / "taste.py").write_text(SCRIPT, encoding="utf-8")
         (folder / "ask.md").write_text(self.ASK, encoding="utf-8")
         (folder / "names.json").write_text(json.dumps({"type": "object", "required": ["names"]}), encoding="utf-8")
@@ -254,10 +257,10 @@ class Direction(TeamTest):
     # ------------------------------------------------------------ small changes and several tries
     FINE = {"verdict": "PASS", "summary": "bien", "issues": []}
 
-    def refining(self, *rules, judged=False):
+    def refining(self, *rules, judged=False, taste=()):
         """A prototype that the person has already tried, ready to be asked for more."""
         if judged:
-            self.GATES = [{"id": "taste:fresh", "stage": "llm", "rubric": "judge.md", "images_from": "taste:shot", "images": "page*", "blind": True}]
+            self.GATES = [{"id": "taste:fresh", "stage": "llm", "rubric": "judge.md", "images_from": "taste:shot", "images": "page*", "blind": True, "taste": list(taste)}]
             self.JUDGED = {"prototype_pictures": "shots", "prototype_reviews": ["taste:fresh"]}
             self.session.config["critic"]["mode"] = "final"
         shot = {"shots/page_1.png": "x"}
@@ -347,3 +350,33 @@ class Direction(TeamTest):
         self.question("merge")
         self.assertEqual([r["kind"] for r in self.store.all("SELECT DISTINCT kind FROM turns ORDER BY kind")], ["size", "worker"])
         self.assertFalse(git.ok(self.repo, "cat-file", "-e", f"{self.store.last_run()['branch']}:CHOICE.md"))
+
+    def test_taste_is_an_idea_for_the_person_once_they_have_tried_it(self):
+        no = {"verdict": "REVISE", "summary": "no", "issues": [{"severity": "P0", "file": None, "line": None, "rule": "look", "message": "pondría otro título", "fix_hint": None}]}
+        first = self.refining(self.size("full"), {"match": "JUDGE.*already tried", "reply": no}, {"match": "SMALL sol más", "write": {"index.html": "v2"}, "reply": reply()}, judged=True, taste=["look"])
+        self.session.answer("1, más", first["id"])
+        text = self.next_question(first)["text"]
+        self.assertIn("pondría otro título", text)
+        self.assertIn("Ideas del revisor", text)
+        self.assertRegex(text, r"Ha tardado: \d+ min, 1 vuelta\n")
+
+    def test_a_page_of_several_files_goes_back_whole_and_its_versions_are_opened(self):
+        def no(n):
+            return {"verdict": "REVISE", "summary": "no", "issues": [
+                {"severity": "P0", "file": None, "line": None, "rule": "x", "message": f"fallo {i} de {n}", "fix_hint": None} for i in range(n)]}
+        seen = reply() | {"preview": {"command": [], "url": "index.html", "routes": ["/", "/?theme=dark"]}}
+        first = self.refining(self.size("full"), {"match": "JUDGE.*más", "times": 1, "reply": no(1)}, {"match": "JUDGE.*más", "times": 1, "reply": no(3)},
+                              {"match": "fallo 0 de 1", "write": {"js/scene.js": "worse", "extra.css": "worse"}, "reply": reply()},
+                              {"match": "SMALL sol más", "write": {"index.html": "v2", "js/scene.js": "better"}, "reply": seen}, judged=True)
+        self.session.answer("1, más", first["id"])
+        self.next_question(first)
+        folder = Path(json.loads(self.store.meta(f"direction:{self.store.last_run()['id']}"))["prototypes"]["1"])
+        self.assertEqual((folder / "js" / "scene.js").read_text(), "better")
+        self.assertFalse((folder / "extra.css").exists(), "what only the worse one had")
+        self.assertIn("theme=dark", (folder / "old" / "views.txt").read_text())
+
+    def test_who_looks_at_the_job_sees_how_it_goes(self):
+        first = self.refining(self.size("full"), {"match": "SMALL sol más", "sleep": 4, "write": {"index.html": "v2"}, "reply": reply()})
+        self.session.answer("1, más", first["id"])
+        self.wait(lambda: "vuelta 1, construyendo" in (self.store.find_task(self.store.last_run()["id"], "web")["reason"] or ""))
+        self.next_question(first)

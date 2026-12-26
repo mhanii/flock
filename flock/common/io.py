@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import secrets
 import tempfile
 import time
@@ -132,3 +133,20 @@ def human_duration(seconds: float) -> str:
     if days:
         return f"{days}d {hours}h"
     return f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+
+
+def tree(folder: Path, aside: tuple[str, ...] = ()) -> list[Path]:
+    """The files of a piece of work, relative to its folder: not those of Flock, which start with a dot, nor those left `aside`."""
+    return sorted(p.relative_to(folder) for p in folder.rglob("*") if p.is_file() and not p.relative_to(folder).parts[0].startswith(".")
+                  and p.relative_to(folder).parts[0] not in aside)
+
+
+def copy_tree(source: Path, target: Path, aside: tuple[str, ...] = (), clean: bool = False) -> None:
+    """`clean`: also remove from the target what the source does not have."""
+    names = tree(source, aside)
+    for extra in set(tree(target, aside)) - set(names) if clean and names else ():
+        (target / extra).unlink()
+    target.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / name, target / name)

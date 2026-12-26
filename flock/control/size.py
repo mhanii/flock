@@ -4,6 +4,7 @@ Flock decides and says so; the person can always decide otherwise. In doubt, or 
 """
 from __future__ import annotations
 
+from collections import Counter
 import json
 from pathlib import Path
 import threading
@@ -119,7 +120,10 @@ def score(issues: list[dict]) -> list[int]:
     return [sum(i["severity"] == s for i in issues) for s in ("P0", "P1")]
 
 
-def changed_lines(before: Path, after: Path) -> int:
-    import difflib
-    old, new = (p.read_text(encoding="utf-8", errors="replace").splitlines() for p in (before, after))
-    return sum(max(b - a, d - c) for op, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes() if op != "equal")
+def changed_lines(before: Path, after: Path, aside: tuple[str, ...] = ()) -> int:
+    """Lines that change between two versions of a folder. One that only moves to another file is not a change."""
+    def lines(folder: Path) -> Counter:
+        return Counter(line.strip() for name in io.tree(folder, aside) if (folder / name).stat().st_size < 3_000_000
+                       for line in (folder / name).read_text(encoding="utf-8", errors="replace").splitlines() if line.strip())
+    old, new = lines(before), lines(after)
+    return max(sum((new - old).values()), sum((old - new).values()))

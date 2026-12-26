@@ -25,6 +25,24 @@ function sections() {
     name: (s.id || s.querySelector("h1, h2")?.innerText || "").trim().slice(0, 30) }));
 }
 
+// Inside the page: how many letters of the screen can really be read now.
+function readable() {
+  let letters = 0;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const text = n.textContent.trim(), el = n.parentElement;
+    if (!text || el.closest("header, nav, script, style, noscript")) continue;
+    const range = document.createRange();
+    range.selectNodeContents(n);
+    const r = range.getBoundingClientRect();
+    if (!r.width || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
+    let seen = getComputedStyle(el).visibility === "visible" ? 1 : 0;
+    for (let e = el; e && seen > 0.3; e = e.parentElement) seen *= +getComputedStyle(e).opacity;
+    if (seen > 0.3) letters += text.length;
+  }
+  return letters;
+}
+
 // Leaves only what is behind the page. Words that belong to the drawing stay; the words of the page go.
 function onlyBackground() {
   const covers = e => { const r = e.getBoundingClientRect(); return r.width >= innerWidth * 0.95 && r.height >= innerHeight * 0.95; };
@@ -41,8 +59,26 @@ function onlyBackground() {
 
 async function main() {
   const { browser } = await launch();
-  const made = [];
+  const made = [], faults = [];
   try {
+    // Many people scroll as soon as a page opens, before they move the pointer. One notch of the wheel must not leave them with nothing to read,
+    // either because it was waiting for the pointer or because it goes out too soon.
+    const hasty = await browser.newPage({ viewport: SIZE });
+    await hasty.goto(url, { waitUntil: "load", timeout: 30000 });
+    await hasty.waitForTimeout(500);
+    await hasty.mouse.wheel(0, 120);
+    await hasty.waitForTimeout(1500);
+    const first = await hasty.evaluate(readable), picture = await hasty.screenshot({ type: "jpeg", quality: 76 });
+    await hasty.mouse.wheel(0, -400);
+    for (let i = 0; i < 24; i++) { await hasty.mouse.move(500 + 16 * i, 380 + 60 * Math.sin(i / 3)); await hasty.waitForTimeout(18); }
+    await hasty.waitForTimeout(2500);
+    const later = await hasty.evaluate(readable);
+    if (later > 40 && first < later * 0.4) {
+      faults.push({ rule: "empty_start", severity: "P0", message: `One notch of the wheel right after opening leaves the first screen empty: ${first} letters can be read, and there were ${later}` });
+      made.push(await strip(browser, [{ label: "one notch of the wheel at once, 1.5 s later", data: picture }, { label: "back at the top, after moving the pointer", data: await hasty.screenshot({ type: "jpeg", quality: 76 }) }], "walk_hasty.jpg", 2));
+    }
+    await hasty.close();
+
     const page = await browser.newPage({ viewport: SIZE });
     const shot = async label => ({ label, data: await page.screenshot({ type: "jpeg", quality: 76 }) });
     const go = y => page.evaluate(top => scrollTo({ top, behavior: "instant" }), y);
@@ -98,6 +134,22 @@ async function main() {
     }
     if (frames.length) made.push(await strip(browser, frames, "walk_open.jpg", 2));
 
+    // The same page in a hand.
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1.5 });
+    const small = await phone.newPage(), held = [];
+    await small.goto(url, { waitUntil: "load", timeout: 30000 });
+    await small.waitForTimeout(1200);
+    await small.touchscreen.tap(195, 8).catch(() => {});
+    await small.waitForTimeout(2400);
+    const end = await small.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+    for (let k = 0; k < 6; k++) {
+      await small.evaluate(y => scrollTo({ top: y, behavior: "instant" }), (end * k) / 5);
+      await small.waitForTimeout(700);
+      held.push({ label: `phone, ${k * 20}%`, data: await small.screenshot({ type: "jpeg", quality: 76 }) });
+    }
+    made.push(await strip(browser, held, "walk_phone.jpg", 6));
+    await phone.close();
+
     // The background of each section, with nothing that says what it is.
     if (bare && (await page.evaluate(onlyBackground))) {
       for (const [i, part] of parts.entries()) {
@@ -112,6 +164,7 @@ async function main() {
     }
   } finally { await browser.close(); }
   fs.writeFileSync(path.join(out, "walk.json"), JSON.stringify(made));
+  fs.writeFileSync(path.join(out, "walk_faults.json"), JSON.stringify(faults));
 }
 
 main().catch(e => { console.error(e.message); process.exitCode = 1; });
