@@ -146,12 +146,16 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
 
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
-        if caps["stdin_prompt"]:
+
+        def write() -> None:
             try:
                 child.popen.stdin.write(prompt.encode("utf-8"))
                 child.popen.stdin.close()
-            except OSError:
+            except (OSError, ValueError):
                 pass  # The CLI exited early; its own error explains why.
+
+        if caps["stdin_prompt"]:  # Apart: a long prompt does not fit in the pipe, and a CLI that hangs would never empty it.
+            threading.Thread(target=write, daemon=True).start()
         while child.popen.poll() is None:
             if stop is not None and stop.wait(0.1):
                 error_kind = "interrupted"

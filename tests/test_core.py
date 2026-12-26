@@ -5,6 +5,7 @@ import ast
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 import tomllib
@@ -364,6 +365,16 @@ class Adapters(unittest.TestCase):
             self.assertTrue(invoke._MODEL.search(text), text)
         for text in ("The model is overloaded, try again", "the model called read_file: path not found", "panic"):
             self.assertFalse(invoke._MODEL.search(text), text)
+
+
+    def test_an_agent_that_never_reads_can_still_be_stopped(self):
+        """The prompt did not fit in the pipe, so writing it waited for ever and neither the time limit nor `flk stop` applied."""
+        argv = [sys.executable, "-c", "import time; time.sleep(8)"]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(registry, "build_argv", return_value=argv):
+            start = time.monotonic()
+            result = invoke.invoke("mock", invoke.Turn("x" * 1_000_000, Path(tmp), timeout_s=0.5))
+        self.assertEqual(result.error_kind, "timeout")
+        self.assertLess(time.monotonic() - start, 6)
 
 
 class Contracts(unittest.TestCase):
