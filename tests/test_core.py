@@ -156,6 +156,7 @@ class Money(unittest.TestCase):
         self.assertAlmostEqual(self.quota.windows("m")[0]["used_pct"], 90)
         self.assertEqual(self.quota.windows("m", now=time.time() + 7200)[0]["used_pct"], 0)
 
+
     def who(self, *args, **kw):
         return str(self.router.pick(*args, **kw).route)
 

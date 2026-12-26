@@ -339,6 +339,7 @@ class Mail(TeamTest):
         self.start_engine()
         self.question("merge")
 
+
     def test_question_to_the_human(self):
         self.agents(
             {"match": "answer from human: azul", "write": {"c.txt": "azul"}, "reply": reply()},
@@ -452,6 +453,7 @@ class Limits(TeamTest):
         self.assertEqual([t["account"] for t in self.store.all("SELECT * FROM turns ORDER BY id")], ["uno", "dos"])
         self.assertEqual(self.on_branch("a.txt"), "1", "partial work survives the change of account")
 
+
     NO_MODEL = 'invalid model selection (--model "mock" --effort ""): model mock is not recognized as a known model or custom model in settings'
 
     def test_an_account_without_the_model_passes_the_task_on_at_once(self):
@@ -556,6 +558,26 @@ class Recovery(TeamTest):
         eng.end()
         self.session.resume()
         self.question("merge")
+
+    def test_a_merge_of_the_person_that_is_half_done_is_not_touched(self):
+        """`flk merge` ended with `git merge --abort`, which threw away the conflicts they had already solved."""
+        self.agents({"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("merge")
+        for branch, text in (("otra", "suyo\n"), ("main", "mio\n")):
+            git.run(self.repo, "checkout", "-q", *(["-b"] if branch == "otra" else []), branch)
+            (self.repo / "README.md").write_text(text)
+            git.commit_all(self.repo, branch)
+        git.run(self.repo, "merge", "otra", check=False)
+        (self.repo / "README.md").write_text("resuelto a mano\n")
+        git.run(self.repo, "add", "README.md")
+        with self.assertRaisesRegex(ValueError, "a medias"):
+            self.session.merge()
+        self.assertEqual((self.repo / "README.md").read_text(), "resuelto a mano\n")
+        git.commit_all(self.repo, "su fusión")
+        self.session.merge()
+        self.assertEqual((self.repo / "a.txt").read_text(), "1")
 
     def test_a_cancelled_job_can_be_reopened(self):
         """`flk stop` once threw away the way back to a job that was almost done."""

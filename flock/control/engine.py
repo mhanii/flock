@@ -1215,6 +1215,8 @@ def merge_run(store: Store, root: Path, run: dict) -> str:
     current = git.out(root, "rev-parse", "--abbrev-ref", "HEAD")
     if current != run["base_branch"]:
         raise ValueError(f"Estás en la rama {current}. Cambia a {run['base_branch']} y repite: flk merge")
+    if git.ok(root, "rev-parse", "-q", "--verify", "MERGE_HEAD"):  # Ours would fail, and undoing it would undo theirs.
+        raise ValueError("Tienes otra fusión a medias en esta carpeta. Termínala con git commit, o déjala con git merge --abort, y repite: flk merge")
     dirty = set(git.changed_files(root, "HEAD"))
     touched = set(git.out(root, "diff", "--name-only", f"{run['base_sha']}...{run['branch']}").splitlines())
     if clash := sorted(dirty & touched):
