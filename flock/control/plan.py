@@ -55,7 +55,8 @@ def check(plan: dict | None, *, roles: set[str], packs: set[str]) -> tuple[dict 
         for pattern in task["scope"]:
             if ".." in pattern.split("/") or ":" in pattern or pattern.startswith(("/", "\\")):
                 errors.append(f"{task['key']}: scope must be relative to the repo: {pattern}")
-        task["scope"] = [s for s in map(scope.normalize, task["scope"]) if s]
+        folders = [scope.normalize(s) for s in task["scope"] if s.strip()]
+        task["scope"] = folders if all(folders) else []  # "." is the whole repo, whatever else is on the list.
         fixed = []
         for argv in task["verify"]:
             try:

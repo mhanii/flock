@@ -79,6 +79,8 @@ class Plans(unittest.TestCase):
         fixed = self.check(task("main", scope=["a"]), task("all", scope=["b"], after=["main"]))[0]["tasks"]
         self.assertEqual([(t["key"], t["depends_on"]) for t in fixed], [("main-task", []), ("all-task", ["main-task"])])
 
+    def test_the_whole_repo_in_a_scope_is_not_narrowed_by_the_rest(self):
+        self.assertEqual(self.check(task("a", scope=[".", "src"]))[0]["tasks"][0]["scope"], [])
 
     def test_a_blank_command_is_an_error_for_the_planner_and_not_a_crash(self):
         for blank in ([" "], ["sh", "-c", " "], [""]):
