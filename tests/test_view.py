@@ -175,6 +175,9 @@ class Panes(TeamTest):
             opened.assert_not_called()
             self.assertEqual(cli.main(["run", "y", "--single", "--detach"]), 0)
             opened.assert_called_once()
+            with mock.patch.object(ui, "interactive", return_value=True), mock.patch.object(ui, "ask", return_value="una web"):
+                self.assertEqual(cli.main(["run", "--single", "--detach"]), 0)
+            self.assertEqual(self.store.one("SELECT goal FROM runs ORDER BY rowid DESC LIMIT 1")["goal"], "una web", "without a text, it asks")
         self.assertIn("abierta", out.getvalue())
 
     def test_a_supervisor_that_died_leaves_no_agent_working_for_ever(self):

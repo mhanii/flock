@@ -12,7 +12,7 @@ from unittest import mock
 from flock.adapters import invoke, streams
 from flock.budget.quota import Quota
 from flock.common import config, paths
-from flock.control import mail
+from flock.control import handoff, mail
 from flock.control.store import Store
 from flock.verify import context
 from tests.helpers import TeamTest, plan, reply, task
@@ -173,3 +173,15 @@ class Agreements(TeamTest):
         old = {"summary": "x", "tasks": [{"key": "a", "what": "algo"}]}
         self.session.start("x", plan=old)
         self.assertEqual(self.store.interfaces(self.store.last_run()["id"]), [])
+
+
+class Relief(TeamTest):
+    def test_another_account_knows_what_the_one_before_did(self):
+        self.agents({"match": "Another agent started this task(?s:.*)- write a.txt", "write": {"b.txt": "2"}, "reply": reply()},
+                    {"match": "Task: a", "times": 1, "write": {"a.txt": "1"}, "fail": "HTTP 429: rate limit, try again in 2h"},
+                    {"match": "Task: a", "reply": reply("blocked", "no sé qué se hizo")})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(self.on_branch("b.txt"), "2")
+        self.assertEqual(handoff.digest(None), "")

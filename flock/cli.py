@@ -48,6 +48,8 @@ def cmd_run(a) -> int:
         menu.first_time()
     s = _session(create=True)
     goal = _text(a.goal) if a.goal else ""
+    if not goal and a.plan is None and ui.interactive():
+        goal = ui.ask("¿Qué quieres construir?").strip()
     if not goal and a.plan is None:
         raise ValueError("Di qué quieres construir: flk run \"...\"")
     if dirty := s.uncommitted():
