@@ -35,15 +35,14 @@ Rama `adam/auditoria`, sobre `adam/base-auditoria`. Cada arreglo va en su commit
 | Roles, e interfaces en un documento propio | MetaGPT | Añadido |
 | Un recuadro por agente | Claude Code (`tmux` o iTerm2) | Añadido, también en Windows sin WSL |
 | No perder el hilo al cambiar de agente | Fallo típico según [MAST](https://arxiv.org/abs/2503.13657) | Añadido un resumen |
-| Cambiar el plan a mitad | Crítica reciente a MetaGPT | Falta. Propuesta 1 |
-| Recordar lecciones entre trabajos | Sistemas con memoria de experiencia | Falta. Propuesta 2 |
+| Cambiar el plan a mitad | Crítica reciente a MetaGPT | Falta. [#4](https://github.com/mhanii/flock/issues/4) |
+| Recordar lecciones entre trabajos | Sistemas con memoria de experiencia | Falta. [#3](https://github.com/mhanii/flock/issues/3) |
 
 ## Propuestas, para decidir entre personas
 
-1. **Rehacer el plan a mitad.** Si dos tareas chocan con el mismo acuerdo, volver a planificar solo lo que queda.
-2. **Lecciones por proyecto.** Guardar qué comprobación falló y cómo se arregló, y dar las cinco últimas al planificador. Solo si una comparación
-   demuestra que mejora.
-3. **Partir `engine.py`.** También lo propone `sugerencias.md`. Mejor después de fusionar las dos auditorías.
+Cada una tiene su issue, para que no se olvide: [aprender de lo que corrige la persona](https://github.com/mhanii/flock/issues/3),
+[rehacer el plan a mitad](https://github.com/mhanii/flock/issues/4), [partir `engine.py`](https://github.com/mhanii/flock/issues/5) y
+[decir cuánto suele tardar un trabajo](https://github.com/mhanii/flock/issues/6).
 
 ## Qué se ha probado
 
