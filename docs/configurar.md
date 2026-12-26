@@ -267,6 +267,10 @@ setup = [["npm", "ci"]]     # si no se pone, Flock instala las dependencias de N
 
 Ese archivo no puede añadir cuentas ni quitar los permisos: clonar un repositorio ajeno no le da acceso a nada.
 
+`fresh_above` viene apagado porque pocas veces ahorra. Con conversaciones de unos 270 000 tokens en Gemini y la misma corrección, dos veces con
+cada método, empezar otra costó un 49% más que seguir: lo que ya está en caché cuesta una vigésima parte, y el agente nuevo tiene que leer otra
+vez los archivos. Según nuestros cálculos, compensa con correcciones largas, de más de unas diez llamadas al modelo.
+
 ### Qué hace cada permiso
 
 | Permiso | Codex y Antigravity | Claude Code y Grok | Copilot | OpenCode |

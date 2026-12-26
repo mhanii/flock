@@ -204,6 +204,9 @@ La prueba de la biblioteca, con tres tareas, una revisión y varias interrupcion
 de tokens de entrada, el 90% en caché, y 121 000 de salida. Ese número crece con cada acción del agente, porque vuelve a leer su
 conversación, así que lo que importa es la parte que no está en caché.
 
+En un portfolio hecho con Gemini, 1291 llamadas al modelo, el gasto fue: 48% lo que escribe y piensa, 28% lo que lee sin caché y 24% lo que
+vuelve a leer. Las cuentas de Antigravity gastan cuota en esa misma proporción: se midió con tres mezclas distintas y siempre coincidió con el precio de la API.
+
 ## Qué no hace
 
 - **No aísla a los agentes del todo.** Trabajan en tu equipo con tu usuario, con los límites de su propia CLI. Docker, si lo
