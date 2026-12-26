@@ -77,6 +77,11 @@ SOFTWARE.
 | `vercel` | https://github.com/vercel-labs/web-interface-guidelines, de Vercel Labs | MIT |
 | `three` | https://github.com/CloudAI-X/threejs-skills (6 de sus skills) | MIT |
 
+## Packs de código
+
+`packs/lean/RULES.md` adapta [Ponytail](https://github.com/DietrichGebert/ponytail), de Dietrich Gebert, y `packs/debug/RULES.md` la skill `diagnosing-bugs`
+de [Matt Pocock](https://github.com/mattpocock/skills). Los dos son MIT y su licencia va en cada carpeta.
+
 ## Lo que se descarga y no se distribuye
 
 **Taste Skill**, de Leon Lin (https://github.com/Leonxlnx/taste-skill, MIT). `flk pack install frontend` descarga una versión fija, unos 100 MB, y comprueba cada

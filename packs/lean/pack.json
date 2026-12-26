@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "lean",
+  "version": "1.0.0",
+  "title": "Código mínimo",
+  "description": "Pide el cambio más pequeño que lo resuelve todo: primero lo que ya existe, sin extras. Adaptado de Ponytail.",
+  "planner_hint": "Add this pack to tasks that write ordinary code: backend, data, scripts, tools, refactors. Never to an interface meant to impress, to an open exploration, or together with the frontend pack.",
+  "applies_to": [],
+  "suggested": false,
+  "not_with": ["frontend", "debug"],
+  "rules": "RULES.md",
+  "code_review": ["review.md"],
+  "default_variant": "on",
+  "variants": {"on": {"title": "Activado", "description": "Solo en las tareas de código que elija el planificador.", "gates": []}},
+  "gates": []
+}

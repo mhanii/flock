@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "debug",
+  "version": "1.0.0",
+  "title": "Buscar fallos",
+  "description": "Para fallos de causa desconocida: primero reproducirlo con una orden, después buscar la causa. Adaptado de Matt Pocock.",
+  "planner_hint": "Add this pack to a task that fixes a fault or a slowness whose cause nobody knows. Not when the cause is already described, and not to build something new.",
+  "applies_to": [],
+  "suggested": false,
+  "not_with": ["frontend"],
+  "rules": "RULES.md",
+  "code_review": ["review.md"],
+  "default_variant": "on",
+  "variants": {"on": {"title": "Activado", "description": "Solo en las tareas que elija el planificador.", "gates": []}},
+  "gates": []
+}
