@@ -40,6 +40,35 @@ class Turns(unittest.TestCase):
         self.assertIn("KeyError", done.error)
 
 
+class OneSupervisor(TeamTest):
+    def test_one_that_was_asleep_is_not_replaced(self):
+        """After the computer sleeps every heartbeat is old, although its owner is about to give the next one."""
+        self.store.meta("supervisor", str(os.getppid()))
+        self.store.meta("beat", str(time.time() - 600))
+        other = Store(self.repo)
+        self.addCleanup(other.close)
+        waking = threading.Timer(0.5, lambda: self.store.meta("beat", str(time.time())))
+        waking.start()
+        self.addCleanup(waking.join)
+        self.assertFalse(other.claim_supervisor())
+
+    def test_one_that_hung_is_replaced(self):
+        self.store.meta("supervisor", str(os.getppid()))
+        self.store.meta("beat", str(time.time() - 600))
+        self.assertTrue(self.store.claim_supervisor())
+
+    def test_one_that_was_replaced_stops_and_touches_nothing(self):
+        self.agents({"match": "Task: a", "sleep": 60, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        eng = self.start_engine()
+        self.wait(lambda: self.status("a") == "running" and self.store.find_task(self.store.last_run()["id"], "a")["session_id"])
+        self.store.meta("supervisor", str(os.getppid()))
+        self.wait(lambda: not any(j.thread.is_alive() for j in eng.jobs.values()), timeout=20, what="its agents to end")
+        time.sleep(0.5)
+        self.assertEqual(self.status("a"), "running", "the task belongs to the other one now")
+        self.assertEqual(self.store.meta("supervisor"), str(os.getppid()))
+
+
 class Starting(TeamTest):
     def test_a_job_appears_whole_or_not_at_all(self):
         """A supervisor that is still alive looks every quarter of a second. One without tasks looked finished to it."""

@@ -53,7 +53,7 @@ class Engine(Sizing, Directing):
         self.refused: set[tuple[str, str]] = set()  # (account, model) that its CLI says it does not have.
         self.pick_lock, self.merge_lock = threading.Lock(), threading.Lock()
         self.env = ""
-        self.stopping = threading.Event()
+        self.stopping, self.lost = threading.Event(), False
         self._refreshed = 0.0
         self.watch = cfg.Watch(config, self.root)
         self.stamp, self.outdated = paths.code_stamp(), False  # Flock was updated while this was running.
@@ -67,7 +67,9 @@ class Engine(Sizing, Directing):
             while not self.stopping.is_set():
                 if time.time() - beat > 3:
                     beat = time.time()
-                    self.store.meta("beat", str(beat))
+                    if not self.store.keep_supervisor():
+                        self.lost = True  # Two at once would put two agents in the same folder.
+                        break
                     self.quota.renew(dict(self.slots), self.root.name)
                     self._reload()
                     self._refresh_quota()
@@ -594,7 +596,9 @@ class Engine(Sizing, Directing):
 
     # ================================================================ one worker turn
     def _set(self, task: dict, **values) -> bool:
-        """Update a task unless a person cancelled it meanwhile."""
+        """Update a task unless a person cancelled it meanwhile, or it already belongs to another supervisor."""
+        if self.lost:
+            return False
         with self.store.tx():
             now = self.store.task(task["id"])
             if not now or now["status"] == "cancelled":

@@ -48,6 +48,7 @@ _JSON = {"acceptance", "scope", "depends_on", "verify", "packs", "preview", "opt
 ACTIVE_RUN = ("planning", "awaiting_plan", "running", "review", "paused")
 # A task in one of these states is finished, for better or worse.
 CLOSED = ("done", "failed", "cancelled")
+WAKING_S = 1.5
 
 
 def _decode(row: sqlite3.Row) -> dict:
@@ -173,11 +174,23 @@ class Store:
     # -------------------------------------------------------------- supervisor
     def claim_supervisor(self) -> bool:
         """Only one supervisor per project. A dead one is replaced."""
+        pid = int(self.meta("supervisor") or 0)
+        patience = time.time() + WAKING_S
+        while pid and pid != os.getpid() and proc.alive(pid) and not self.supervisor_alive() and time.time() < patience:
+            time.sleep(0.1)  # It is not dead: perhaps the computer has just woken up, and it is about to say so.
         with self.tx():
             pid = int(self.meta("supervisor") or 0)
             if pid and pid != os.getpid() and proc.alive(pid) and time.time() - float(self.meta("beat") or 0) < 30:
                 return False
             self.meta("supervisor", str(os.getpid()))
+            self.meta("beat", str(time.time()))
+            return True
+
+    def keep_supervisor(self) -> bool:
+        """Say that this one is still at work. False if another one took its place."""
+        with self.tx():
+            if self.meta("supervisor") != str(os.getpid()):
+                return False
             self.meta("beat", str(time.time()))
             return True
 
