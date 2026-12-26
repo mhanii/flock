@@ -74,6 +74,12 @@ class Plans(unittest.TestCase):
         self.assertEqual((fixed["key"], fixed["verify"], fixed["role"], fixed["packs"]), ("mi-tarea", [["npm", "test"]], None, []))
 
 
+    def test_a_key_that_is_also_the_name_of_a_mailbox_is_changed(self):
+        """A task called `main` never got its mail: `main` is one of the names of the person."""
+        fixed = self.check(task("main", scope=["a"]), task("all", scope=["b"], after=["main"]))[0]["tasks"]
+        self.assertEqual([(t["key"], t["depends_on"]) for t in fixed], [("main-task", []), ("all-task", ["main-task"])])
+
+
 class Guards(unittest.TestCase):
     def test_secrets(self):
         fake = {"P0": ["sk-proj-" + "a" * 24, "ghp_" + "b" * 30, "AKIA" + "C" * 16, "-----BEGIN RSA " + "PRIVATE KEY-----"],

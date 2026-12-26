@@ -126,7 +126,7 @@ class Session:
 
     def spawn(self, spec: dict, *, level: str | None = None) -> str:
         """Add one worker by hand, to the open run or to a new one."""
-        spec = {**spec, "key": io.slugify(spec["key"]), "title": spec.get("title") or io.clip(spec["what"], 70)}
+        spec = {**spec, "key": plans.safe_key(spec["key"]), "title": spec.get("title") or io.clip(spec["what"], 70)}
         run = self.store.active_run()
         if run is None:
             return self.start(spec["what"], level=level, single=spec)

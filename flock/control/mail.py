@@ -14,6 +14,8 @@ from flock.control.store import CLOSED, Store
 MAX_TEXT = 30_000  # Far beyond any useful message: only a runaway agent gets there.
 WAKES = ("request", "answer", "decision", "feedback")
 HUMAN = "human"
+_ALL, _HUMAN = ("all", "todos"), ("human", "parent", "main", "orchestrator", "humano")
+RESERVED = {*_ALL, *_HUMAN}  # No task can have one of these names: its mail would go to somebody else.
 
 
 def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, text: str, urgent: bool = False,
@@ -28,9 +30,9 @@ def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, t
     known = {t["key"] for t in store.tasks(run_id)} if run_id else set()
     names = []
     for name in (n.strip().lstrip("@").lower() for n in to.split(",")):
-        if name in ("all", "todos"):
+        if name in _ALL:
             names += [k for k in known if k != sender]
-        elif name in ("human", "parent", "main", "orchestrator", "humano", ""):
+        elif name in _HUMAN or not name:
             names.append(HUMAN)
         elif name in known:
             names.append(name)

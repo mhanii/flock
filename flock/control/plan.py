@@ -2,9 +2,15 @@
 from __future__ import annotations
 
 from flock.common import config as cfg, io, schema
+from flock.control import mail
 from flock.verify import commands, scope
 
 MAX_TASKS = 8
+
+
+def safe_key(text: str) -> str:
+    key = io.slugify(text)
+    return f"{key}-task" if key in mail.RESERVED else key
 
 
 def _cycle(tasks: list[dict]) -> bool:
@@ -38,7 +44,7 @@ def check(plan: dict | None, *, roles: set[str], packs: set[str]) -> tuple[dict 
     errors, notes, tasks = [], [], []
     if len(plan["tasks"]) > MAX_TASKS:
         errors.append(f"Too many tasks: at most {MAX_TASKS}.")
-    renamed = {t["key"]: io.slugify(t["key"]) for t in plan["tasks"]}
+    renamed = {t["key"]: safe_key(t["key"]) for t in plan["tasks"]}
     if len(set(renamed.values())) < len(plan["tasks"]):
         errors.append("Task keys must be unique.")
     for raw in plan["tasks"]:
