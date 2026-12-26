@@ -59,7 +59,8 @@ def parse(text: str, config: dict) -> Route:
 def _stronger(route: Route, known_models: list[str]) -> Route:
     """The same account with more reasoning effort."""
     if registry.get(route.tool).get("efforts"):
-        return Route(route.account, route.tool, route.model, "high")
+        enough = route.effort in _EFFORTS[_EFFORTS.index("high"):]
+        return route if enough else Route(route.account, route.tool, route.model, "high")
     higher = re.sub(r"-(low|medium)$", "-high", route.model)
     return Route(route.account, route.tool, higher, route.effort) if higher in known_models else route
 

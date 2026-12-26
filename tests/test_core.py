@@ -190,6 +190,10 @@ class Money(unittest.TestCase):
         self.config["accounts"]["m"]["windows"] = [{"name": "5h", "hours": 5, "used_pct": 80, "set_at": io.iso(now)}]
         self.assertEqual([self.quota.windows("m", now=now + h * 3600)[0]["used_pct"] for h in (1, 6)], [80, 0])
 
+    def test_more_effort_is_never_less_than_what_the_person_chose(self):
+        for chosen, stronger in (("max", "max"), ("xhigh", "xhigh"), ("low", "high"), ("high", "high")):
+            self.config["work"]["general"]["normal"] = [f"a/luna@{chosen}"]
+            self.assertEqual(self.who("backend", "advanced"), f"a/luna@{stronger}")
 
     def who(self, *args, **kw):
         return str(self.router.pick(*args, **kw).route)
