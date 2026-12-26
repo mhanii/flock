@@ -326,6 +326,33 @@ async function photograph(browser, url, prefix, device, width, height, whole) {
   } finally { await context.close(); }
 }
 
+// What moves by itself while the page arrives as on a phone with bad coverage: nobody sees it on the author's computer.
+async function shifts(browser, url, device, width, height) {
+  const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "no-preference", hasTouch: device === "mobile" });
+  try {
+    await context.addInitScript(pageHelpers);
+    await context.addInitScript(() => {
+      window.__shifts = [];
+      new PerformanceObserver(list => {
+        for (const e of list.getEntries()) if (!e.hadRecentInput) {
+          const moved = e.sources.map(s => (s.node?.nodeType === 3 ? s.node.parentElement : s.node)).filter(n => n?.tagName);
+          window.__shifts.push({ value: e.value, moved: moved.map(window.__flock.name) });
+        }
+      }).observe({ type: "layout-shift", buffered: true });
+    });
+    const page = await context.newPage();
+    const network = await context.newCDPSession(page);
+    await network.send("Network.enable");
+    await network.send("Network.setCacheDisabled", { cacheDisabled: true });
+    await network.send("Network.emulateNetworkConditions", { offline: false, latency: 150, downloadThroughput: 200000, uploadThroughput: 90000 });
+    await page.goto(url, { waitUntil: "load", timeout: 12000 }).catch(() => {});  // What has arrived by then is judged.
+    await page.waitForTimeout(800);
+    const seen = await page.evaluate(() => window.__shifts);
+    const worst = seen.sort((a, b) => b.value - a.value);
+    return { score: seen.reduce((sum, s) => sum + s.value, 0), moved: [...new Set(worst.flatMap(s => s.moved))].slice(0, 3) };
+  } catch { return null; } finally { await context.close(); }
+}
+
 async function checkPage(browser, route, prefix, [device, width, height], fonts, Axe) {
   const url = new URL(route, base);
   if (url.origin !== new URL(base).origin) throw new Error(`Route outside the site: ${route}`);
@@ -352,8 +379,9 @@ async function checkPage(browser, route, prefix, [device, width, height], fonts,
     await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
     await page.evaluate(pageHelpers);
     check.missingFonts = await missingFonts(page, fonts);
-    const [shots] = await Promise.all([photograph(browser, url.href, prefix, device, width, height, true), arrive(page, width, height)]);
-    Object.assign(check, shots);
+    const [shots, shift] = await Promise.all([photograph(browser, url.href, prefix, device, width, height, true),
+      shifts(browser, url.href, device, width, height), arrive(page, width, height)]);
+    Object.assign(check, shots, { shift });
     await scrollThrough(page);
     const layout = await page.evaluate(auditLayout);
     Object.assign(check, layout, device === "desktop" ? { touchTargets: [], missingViewport: false } : {});

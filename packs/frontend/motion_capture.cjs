@@ -422,6 +422,10 @@ function judge(beat, device, main, extra) {
   if (beat.id && extra.twice && extra.start && main.elements.length && !sameRest(extra.twice, main) && !sameRest(extra.twice, extra.start)) {
     add("motion.interrupt", "P0", "Triggering it twice quickly leaves it in a state that is neither the start nor the end");
   }
+  // It ends well, but on the way it leaps: a keyframe that starts from its first frame and not from where the element is. Playing it again is not that.
+  const toggles = extra.twice && extra.start && !sameRest(extra.start, main) && sameRest(extra.twice, extra.start);
+  const leap = toggles && !main.elements.some(e => e.jump) && extra.twice.elements.find(e => e.jump && !e.loop && Math.abs(e.jump.t - extra.again) <= 4 * STEP);
+  if (beat.id && leap) add("motion.interrupt", "P1", `Triggered again halfway, ${leap.name} jumps ${leap.jump.px}px instead of turning around from where it is`);
   if (extra.reduced) {
     const far = r => Math.max(0, ...r.elements.filter(e => e.glide >= 4).map(e => e.travel));
     if (far(main) > 60 && far(extra.reduced) > 0.5 * far(main)) add("motion.reduced", "P1", `With reduced motion it still travels ${far(extra.reduced)}px`);
@@ -483,7 +487,8 @@ async function capture(browser, url, beat, device, viewport, out) {
       jobs.push(answers(browser, once, beat).then(r => { extra.pointer = r; }));
     }
     if (beat.trigger === "click") {
-      jobs.push(once({}, run => play(run, beat, { again: Math.max(80, Math.round(end * 0.4)) })).then(r => { extra.twice = r; }));
+      extra.again = Math.max(80, Math.round(end * 0.4));
+      jobs.push(once({}, run => play(run, beat, { again: extra.again })).then(r => { extra.twice = r; }));
       jobs.push(once({}, async run => { await ready(run, beat); return run.page.evaluate(id => window.__cap.report(id), beat.id || null); }).then(r => { extra.start = r; }));
     }
   }
