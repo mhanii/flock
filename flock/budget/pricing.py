@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from flock.adapters.streams import Usage
 
-# USD per million tokens: input, cached input, output. Override them in [pricing."model"]. Checked on 2026-12-26 for Gemini and Claude.
+# USD per million tokens: input, cached input, output. Override them in [pricing."model"]. Checked on 2026-12-26.
+# OpenAI charges more for a request of over 272,000 tokens. Not counted: a turn only says the sum of its requests.
 RATES = {
-    "gpt-6-luna": (0.5, 0.05, 2.0), "gpt-5.6-luna": (0.5, 0.05, 2.0), "gpt-6.1-sol": (2.5, 0.25, 10.0), "gpt-6.3-astra": (5.0, 0.5, 25.0),
+    "gpt-6.3-astra": (8.0, 0.4, 40.0), "gpt-6.2-astra": (8.0, 0.4, 40.0), "gpt-6-astra": (10.0, 1.0, 50.0),
+    "gpt-6.2-sol": (2.0, 0.1, 10.0), "gpt-6.1-sol": (2.0, 0.1, 10.0), "gpt-6-sol": (2.0, 0.2, 10.0), "gpt-5.6-sol": (5.0, 0.5, 30.0),
+    "gpt-6.1-terra": (1.0, 0.05, 5.0), "gpt-5.6-terra": (2.0, 0.2, 12.0), "gpt-6-luna": (0.1, 0.01, 0.5), "gpt-5.6-luna": (0.2, 0.02, 1.2),
     "gemini-4-neon": (3.0, 0.15, 15.0), "gemini-4-carbon": (4.0, 0.2, 20.0), "gemini-4-hydrogen": (1.5, 0.075, 7.5), "gemini-helium": (1.5, 0.075, 7.5),
     "claude-fable": (8.0, 0.2, 40.0), "claude-opus": (4.0, 0.2, 20.0), "claude-sonnet": (2.0, 0.1, 10.0),
     "claude-haiku": (0.5, 0.05, 2.5),  # What it costs with more than 100,000 tokens of conversation. Below that, a fifth.

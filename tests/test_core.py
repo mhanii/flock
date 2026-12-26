@@ -246,7 +246,8 @@ class Money(unittest.TestCase):
 
     def test_prices(self):
         usage = streams.Usage(1_000_000, 500_000, 100_000)
-        self.assertAlmostEqual(pricing.estimate("gpt-6-luna", usage), 0.25 + 0.025 + 0.2)
+        self.assertAlmostEqual(pricing.estimate("gpt-6-luna", usage), 0.05 + 0.005 + 0.05)
+        self.assertAlmostEqual(pricing.estimate("gpt-6.3-astra", usage), 4 + 0.2 + 4)
         self.assertEqual(pricing.estimate("x", streams.Usage(cost_usd=1.5)), 1.5)
         self.assertAlmostEqual(pricing.estimate("gemini-4-neon-high", usage), 1.5 + 0.075 + 1.5, msg="Google charges a twentieth for what is read again")
         self.assertEqual(pricing.estimate("opus", usage), pricing.estimate("claude-opus-5-5", usage))
