@@ -524,6 +524,22 @@ class Limits(TeamTest):
         self.session.answer("ampliar")
         self.wait(lambda: self.status("b") == "done")
 
+    def test_more_time_does_not_bring_a_money_limit_that_nobody_set(self):
+        for account in self.session.config["accounts"].values():
+            account["billing"] = "api"
+        self.session.config["pricing"]["mock"] = {"input_per_1m": 1e4, "cached_per_1m": 1e4, "output_per_1m": 1e4}
+        self.session.config["limits"].update(max_run_m=60, max_budget_usd=0)
+        self.agents({"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()}, {"match": "Task: b", "write": {"b.txt": "1"}, "reply": reply()})
+        run_id = self.session.start("x", plan=plan(task("a", scope=["a.txt"]), task("b", scope=["b.txt"], after=["a"])))
+        self.start_engine()
+        self.wait(lambda: self.store.spent(run_id)["usd"] > 0)
+        self.store.meta(f"deadline:{run_id}", "1")
+        question = self.question("budget")
+        self.assertIn("tiempo", question["text"])
+        self.session.answer("ampliar")
+        self.question("merge")
+        self.assertFalse(self.store.run(run_id)["budget_usd"])
+
     def test_l3_never_waits_for_a_person_until_the_merge(self):
         self.agents(
             {"match": "No human is available", "write": {"a.txt": "1"}, "reply": reply()},

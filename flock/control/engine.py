@@ -282,8 +282,9 @@ class Engine(Sizing, Directing):
         # As much again as the person allowed for this job, or the general limit.
         first = float(self.store.meta(f"budget:{run['id']}") or 0)
         extra = first or float(self.config["limits"]["max_budget_usd"] or 0) or float(run["budget_usd"] or 0)
-        self.store.update("runs", run["id"], warned=0,
-                          budget_usd=max(run["budget_usd"] or 0, self.store.spent(run["id"])["usd"]) + extra)  # A turn may have gone past it.
+        if run["budget_usd"]:  # Without a limit of money it was the time that ran out, and there is nothing to extend here.
+            self.store.update("runs", run["id"], warned=0,
+                              budget_usd=max(run["budget_usd"], self.store.spent(run["id"])["usd"]) + extra)  # A turn may have gone past it.
         self.store.meta(f"deadline:{run['id']}", str(self._deadline_from_now()))
 
     def _answer_task(self, run: dict, task: dict, kind: str, answer: str) -> None:
