@@ -460,6 +460,8 @@ class Engine(Sizing, Directing):
         finally:
             self.store.close_chat(chat, outcome)
         usage, billing = result.usage, account.get("billing", "subscription")
+        if usage.whole and result.session_id:
+            self._only_this_turn(f"spent:{route.account}:{result.session_id}", usage)
         usd = pricing.estimate(route.model, usage, self.config["pricing"])
         self.store.insert("turns", ts=time.time(), run_id=run_id, task_id=task_id, kind=kind, account=route.account,
                           tool=route.tool, model=route.model, effort=route.effort, billing=billing, input=usage.input_tokens,
@@ -482,6 +484,14 @@ class Engine(Sizing, Directing):
         elif result.ok:
             self.quota.reset_breaker(route.account, route.pool)
         return result
+
+    def _only_this_turn(self, key: str, usage) -> None:
+        """Take away what the earlier turns of the same conversation already counted."""
+        total = [usage.input_tokens, usage.cached_tokens, usage.output_tokens]
+        before = json.loads(self.store.meta(key) or "[0, 0, 0]")
+        self.store.meta(key, json.dumps(total))
+        if all(now >= then for now, then in zip(total, before)):  # Otherwise the CLI began to count again.
+            usage.input_tokens, usage.cached_tokens, usage.output_tokens = (now - then for now, then in zip(total, before))
 
     def _ask_model(self, run_id: str, task_id: str | None, kind: str, make_turn, *, avoid_tool: str | None = None,
                    work: tuple[str, str] | None = None, insist: str = "", stay: str | None = None,

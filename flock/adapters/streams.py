@@ -21,6 +21,7 @@ class Usage:
     output_tokens: int = 0
     cost_usd: float | None = None
     context_tokens: int = 0  # What the last call had to read: how long the conversation is. 0 if the CLI does not say.
+    whole: bool = False  # The CLI gave the total since the conversation began, earlier turns included.
 
     def add(self, input_tokens=0, cached_tokens=0, output_tokens=0) -> None:
         self.input_tokens += int(input_tokens or 0)
@@ -94,6 +95,7 @@ class Codex(Stream):
         elif kind == "turn.completed":
             u = e.get("usage") or {}
             self.out.usage.add(u.get("input_tokens"), u.get("cached_input_tokens"), u.get("output_tokens"))
+            self.out.usage.whole = True
             self.out.error = ""  # A retried request may have reported an error earlier in the turn.
         elif kind == "item.completed" and item.get("type") == "agent_message":
             self.out.text = item.get("text", "")

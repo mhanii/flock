@@ -215,6 +215,18 @@ class LongConversations(TeamTest):
         self.assertEqual(self.events("fresh"), [])
 
 
+class Spending(TeamTest):
+    def test_codex_counts_only_this_turn_of_a_resumed_conversation(self):
+        """Measured with codex-cli 0.178: turn.completed has the total since the conversation began."""
+        self.agents({"match": r"\(continued\)(?s:.*)boom", "write": {"a.py": "ok = True\n"}, "reply": reply(), "usage": [3000, 1600, 30]},
+                    {"match": "Task: a", "write": {"a.py": "raise SystemExit('boom')\n"}, "reply": reply(), "usage": [1000, 100, 10]})
+        self.session.start("x", plan=plan(task("a", verify=[["python", "-B", "-c", "import a"]])))
+        self.start_engine()
+        self.question("merge")
+        turns = self.store.all("SELECT input, cached, output FROM turns WHERE kind='worker' ORDER BY id")
+        self.assertEqual([tuple(t.values()) for t in turns], [(1000, 100, 10), (2000, 1500, 20)])
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 
