@@ -103,10 +103,10 @@ class Engine(Sizing, Directing):
             self._stop_jobs(lambda key: key != "quota", "cancel")
             if any(key != "quota" for key in self.jobs):
                 return True
-            return start_next(self.store, self.root) or bool(self.jobs)
+            return start_next(self.store, self.root) or bool(self.jobs) or self.store.has_timers()
         if run["status"] == "paused":
             self._stop_jobs(lambda key: not key.startswith(("quota", "final:")), "pause")
-            return bool(self.jobs)
+            return bool(self.jobs) or self.store.has_timers()
         if run["status"] == "planning" and any(k.startswith("task:") for k in self.jobs):  # It was a small change and it no longer is.
             self._stop_jobs(lambda key: key.startswith("task:"), "cancel")
         elif run["status"] == "planning" and f"plan:{run['id']}" not in self.jobs:
@@ -115,7 +115,7 @@ class Engine(Sizing, Directing):
             self._schedule(run)
             run = self.store.run(run["id"])
         # In review nothing happens until a person answers, and their command starts a supervisor again.
-        return run["status"] != "review" or bool(self.jobs) or bool(self.store.one("SELECT 1 x FROM timers"))
+        return run["status"] != "review" or bool(self.jobs) or self.store.has_timers()
 
     def _reload(self) -> None:
         """Take in what the person changed with `flk config` while this was running."""

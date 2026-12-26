@@ -197,6 +197,8 @@ class Session:
 
     def _work_left(self) -> bool:
         run = self.store.active_run()
+        if self.store.has_timers():
+            return True
         if not run:
             return bool(self.store.queue())
         if run["status"] == "paused":

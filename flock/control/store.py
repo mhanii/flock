@@ -171,6 +171,9 @@ class Store:
             "COALESCE(SUM(output),0) output, COALESCE(SUM(CASE WHEN billing='api' THEN usd END),0) usd, "
             "COALESCE(SUM(usd),0) equivalent_usd FROM turns WHERE run_id=?", run_id)
 
+    def has_timers(self) -> bool:
+        return self.one("SELECT 1 x FROM timers LIMIT 1") is not None
+
     # -------------------------------------------------------------- supervisor
     def claim_supervisor(self) -> bool:
         """Only one supervisor per project. A dead one is replaced."""

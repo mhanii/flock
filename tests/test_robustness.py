@@ -83,6 +83,11 @@ class Starting(TeamTest):
         self.assertEqual(seen, [None, None])
         self.assertIsNotNone(other.active_run())
 
+    def test_a_reminder_without_an_open_job_arrives(self):
+        mail.add_timer(self.store, run_id=None, to="human", text="mira el horno", delay_s=1)
+        self.start_engine()
+        self.wait(lambda: self.store.one("SELECT 1 x FROM messages WHERE text LIKE '%horno%'"), timeout=10, what="the reminder")
+
 
 class Service(TeamTest):
 
