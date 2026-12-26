@@ -28,7 +28,7 @@ def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, t
     if len(text) > MAX_TEXT:
         text = text[:MAX_TEXT] + f"\n(cortado: faltan {len(text) - MAX_TEXT} caracteres)"
     known = {t["key"] for t in store.tasks(run_id)} if run_id else set()
-    names = []
+    names, wrong = [], []
     for name in (n.strip().lstrip("@").lower() for n in to.split(",")):
         if name in _ALL:
             names += [k for k in known if k != sender]
@@ -37,16 +37,17 @@ def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, t
         elif name in known:
             names.append(name)
         else:
-            text = f"(para '{name}', que no existe en este trabajo) {text}"
+            wrong.append(name)
             names.append(HUMAN)
     ids = []
+    lost = f"(para '{', '.join(wrong)}', que no existe en este trabajo) " if wrong else ""
     for name in dict.fromkeys(names):
-        message_id = io.new_id("m-")
+        message_id, body = io.new_id("m-"), lost + text if name == HUMAN else text
         store.insert("messages", id=message_id, run_id=run_id, task_id=task_id, type=type, kind=kind, sender=sender,
-                     recipient=name, text=text, artifact=artifact, urgent=int(urgent), options=list(options),
+                     recipient=name, text=body, artifact=artifact, urgent=int(urgent), options=list(options),
                      reply_to=reply_to, created_at=time.time())
         if not quiet:
-            shown = text.split("\n", 1)[0] if type == "question" else text
+            shown = body.split("\n", 1)[0] if type == "question" else body
             store.event(type, f"{sender} → {name}: {shown}", run_id, task_id)
         ids.append(message_id)
     return ids

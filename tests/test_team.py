@@ -339,6 +339,12 @@ class Mail(TeamTest):
         self.start_engine()
         self.question("merge")
 
+    def test_only_the_human_reads_that_a_name_does_not_exist(self):
+        run_id = self.session.start("x", plan=plan(task("a")))
+        mail.send(self.store, run_id=run_id, sender="b", to="a,nadie", type="fyi", text="hola")
+        got = {m["recipient"]: m["text"] for m in self.store.all("SELECT * FROM messages")}
+        self.assertEqual(got["a"], "hola")
+        self.assertIn("'nadie'", got["human"])
 
     def test_question_to_the_human(self):
         self.agents(
