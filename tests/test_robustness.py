@@ -217,3 +217,13 @@ class BigProjects(unittest.TestCase):
             text = repo_map.build(Path("."), scope=["src/m19999"], max_chars=2000)
         self.assertLess(time.perf_counter() - began, 3)
         self.assertTrue(text.startswith("- src/m19999/"), "what the task may touch goes first")
+
+
+class Identity(unittest.TestCase):
+    def test_git_without_a_name_can_still_commit(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}):
+            git.run(Path(tmp), "init", "-q")
+            git.run(Path(tmp), "config", "user.email", "ana@example.com")
+            (Path(tmp) / "a").write_text("1", encoding="utf-8")
+            self.assertTrue(git.commit_all(Path(tmp), "a"))
+            self.assertEqual(git.out(Path(tmp), "log", "-1", "--format=%an %ae"), "Flock ana@example.com")

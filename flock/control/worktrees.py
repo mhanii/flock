@@ -44,7 +44,7 @@ def sync(worktree: Path, target: str) -> list[str]:
     """Merge `target` into a worker's branch. Returns the files in conflict, left for the worker to resolve."""
     if git.ok(worktree, "merge-base", "--is-ancestor", target, "HEAD"):
         return []
-    merged = git.run(worktree, *_identity(worktree), "merge", "--no-edit", "-q", target, check=False)
+    merged = git.run(worktree, *git.identity(worktree), "merge", "--no-edit", "-q", target, check=False)
     if merged.returncode == 0:
         return []
     files = git.conflicts(worktree)
@@ -55,7 +55,7 @@ def sync(worktree: Path, target: str) -> list[str]:
 
 def merge(into: Path, branch: str, message: str) -> list[str]:
     """Merge a finished branch. On conflict nothing changes, and the conflicting files are returned."""
-    merged = git.run(into, *_identity(into), "merge", "--no-ff", "-q", "-m", message, branch, check=False)
+    merged = git.run(into, *git.identity(into), "merge", "--no-ff", "-q", "-m", message, branch, check=False)
     if merged.returncode == 0:
         return []
     files = git.conflicts(into)
@@ -63,10 +63,6 @@ def merge(into: Path, branch: str, message: str) -> list[str]:
     if not files:
         raise git.GitError((merged.stderr or merged.stdout).strip()[:400])
     return files
-
-
-def _identity(cwd: Path) -> list[str]:
-    return [] if git.ok(cwd, "config", "user.email") else ["-c", "user.name=Flock", "-c", "user.email=flock@localhost"]
 
 
 def unresolved(worktree: Path) -> list[str]:

@@ -660,7 +660,7 @@ class Several(TeamTest):
             root = self.tmp / name
             root.mkdir()
             git.run(root, "init", "-q", "-b", "main")
-            git.run(root, "commit", "--allow-empty", "-q", "-m", "x")
+            git.run(root, *git.identity(root), "commit", "--allow-empty", "-q", "-m", "x")
             s = Session(root)
             s.start("x", plan=plan(task("a")))
             s.ensure_supervisor()  # A real one, in its own process.
@@ -760,8 +760,8 @@ class Size(TeamTest):
 class Update(TeamTest):
     def test_after_an_update_what_is_running_ends_and_nothing_starts_with_the_old_code(self):
         from unittest import mock
-        self.agents({"match": "Task: a", "sleep": 5, "write": {"a.txt": "1"}, "reply": reply()}, {"match": "Task: b", "write": {"b.txt": "1"}, "reply": reply()})
-        self.session.start("x", plan=plan(task("a"), task("b", after=["a"])))
+        self.agents({"match": "Task: a", "sleep": 9, "write": {"a.txt": "1"}, "reply": reply()}, {"match": "Task: b", "write": {"b.txt": "1"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a"), task("b", after=["a"])))  # It takes up to six seconds to see that there is an update.
         eng = self.start_engine()
         self.wait(lambda: self.status("a") == "running")
         with mock.patch("flock.common.paths.code_stamp", return_value="another"):

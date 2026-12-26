@@ -34,8 +34,7 @@ class Session:
             root = Path.cwd()
         if create and git.head(root) is None:
             # Worktrees need a commit to start from. Existing files stay untouched and uncommitted.
-            identity = [] if git.ok(root, "config", "user.email") else ["-c", "user.name=Flock", "-c", "user.email=flock@localhost"]
-            git.run(root, *identity, "commit", "--allow-empty", "--no-verify", "-q", "-m", "chore: inicio del proyecto")
+            git.run(root, *git.identity(root), "commit", "--allow-empty", "--no-verify", "-q", "-m", "chore: inicio del proyecto")
         hooks.exclude_runtime_files(root)
         projects.register(root)
         return cls(root)

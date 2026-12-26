@@ -61,14 +61,18 @@ def conflicts(cwd: Path) -> list[str]:
     return [p for p in run(cwd, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if p]
 
 
+def identity(cwd: Path) -> list[str]:
+    """What Git needs to sign a commit when the person has not said who they are. Half an answer is not enough for it."""
+    missing = [(key, value) for key, value in (("user.name", "Flock"), ("user.email", "flock@localhost")) if not run(cwd, "config", key, check=False).stdout.strip()]
+    return [word for key, value in missing for word in ("-c", f"{key}={value}")]
+
+
 def commit_all(cwd: Path, message: str) -> str | None:
     """Commit everything in the worktree. Returns the new sha, or None if there was nothing to commit."""
     run(cwd, "add", "--all")
     merging = ok(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")
     if not merging and ok(cwd, "diff", "--cached", "--quiet"):
         return None
-    identity = [] if ok(cwd, "config", "user.email") else [
-        "-c", "user.name=Flock", "-c", "user.email=flock@localhost"]
     # Flock has already run the guards; user hooks may need tools the worktree does not have.
-    run(cwd, *identity, "commit", "--no-verify", "-q", "-F", "-", input=message)
+    run(cwd, *identity(cwd), "commit", "--no-verify", "-q", "-F", "-", input=message)
     return head(cwd)
