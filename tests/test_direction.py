@@ -395,3 +395,13 @@ class Direction(TeamTest):
         self.session.set_size("full")
         self.assertIn("Entero", self.next_question(first)["text"])
         self.assertEqual(self.events("Lo trato como cambio pequeño%"), 0)
+
+    def test_an_internal_error_does_not_lose_the_prototype_nor_what_they_said(self):
+        from unittest import mock
+        first = self.refining(self.size("full"), {"match": "SMALL sol más", "write": {"index.html": "v2"}, "reply": reply(summary="Ahora sí")})
+        with mock.patch("flock.common.io.copy_tree", side_effect=PermissionError("en uso")):
+            self.session.answer("1, más", first["id"])
+            second = self.next_question(first)
+        self.assertIn("en uso", second["text"])
+        self.session.answer("otra vez", second["id"])
+        self.assertIn("Ahora sí", self.next_question(second)["text"])

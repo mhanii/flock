@@ -211,7 +211,9 @@ class Directing:
         views = folder / ".flock" / "views.json"
         values = {**values, "artifacts": folder, "views_file": views, "ignore": ",".join(sorted(sizes.ignored(self.store, run_id)))}
         shutil.rmtree(tries, ignore_errors=True)
-        tries.mkdir(parents=True)
+        tries.mkdir(parents=True, exist_ok=True)
+        if not request:
+            views.unlink(missing_ok=True)  # Whoever builds it again says which versions it has.
         if request:
             self._step(run_id, "mirando cómo está ahora")
             before = self._before(pack, values, folder, file, tries, aside)
@@ -361,17 +363,32 @@ class Directing:
             head = f"«{name}» está mejorada. Pruébala otra vez:\n{self._line(options, built)}"
             if built["small"] and built["left"]:
                 head += "\n  Lo he tratado como un cambio pequeño y no ha quedado del todo. Para que pase por el proceso completo: flk size full"
+        elif stop.is_set():
+            return
         else:
-            head = f"No he podido mejorar «{name}», así que sigue como estaba.{why} Puedes pedirme que lo intente otra vez, construir con ella o decirme otra cosa."
+            self._stay(run_id, why)
+            return
         with self.store.tx():
             now = self._direction(run_id)
             if stop.is_set() or len(now["notes"]) > len(notes):
                 return  # Still to be refined: the next pass takes everything they have said.
-            self._direction(run_id, {**now, "status": "asking", "shown": len(notes) if built else now.get("shown", len(notes) - 1)})
+            self._direction(run_id, {**now, "status": "asking", "shown": len(notes)})
             size = sizes.read(self.store, run_id)
             sizes.write(self.store, run_id, by="flock", size=size.get("size", "full"))  # The next request is measured again.
-            mail.ask_human(self.store, run_id=run_id, kind="direction", options=["construir así"] if built else [AGAIN, "construir así"], text=(
+            mail.ask_human(self.store, run_id=run_id, kind="direction", options=["construir así"], text=(
                 head + "\n\nEscribe qué más cambiarías, las veces que quieras. También puedes elegir otra: " + ", ".join(o for n, o in enumerate(options, 1) if n != choice)))
+
+
+    def _stay(self, run_id: str, why: str = "") -> None:
+        """It could not be improved: it stays as it was, with everything they have said, and they decide."""
+        with self.store.tx():
+            state = self._direction(run_id)
+            if state.get("status") != "refine" or self._unheard(state):
+                return
+            name = state["options"][state["choice"] - 1].partition(". ")[2] or state["options"][state["choice"] - 1]
+            self._direction(run_id, {**state, "status": "asking"})
+            mail.ask_human(self.store, run_id=run_id, kind="direction", options=[AGAIN, "construir así"], text=(
+                f"No he podido mejorar «{name}», así que sigue como estaba.{why} Puedes pedirme que lo intente otra vez, construir con ella o decirme otra cosa."))
 
 
 def _pictures(folder: Path) -> list[Path]:
