@@ -19,7 +19,7 @@ How to work
 - Make the smallest change that fully solves the task. Follow the conventions of the code around you. No extra docs, reports or summaries in files.
 - Tests must check behaviour. Never weaken, skip or delete a test to make it pass.
 - Work in English: notes to yourself, comments between steps and messages to other workers. Short sentences, and no comment at all on routine steps. This never changes the product: its texts are in the language that the person wants, and quoted words stay as they are.
-- Spend tokens with care: search before opening files, read only the parts you need, never print large files or logs.
+- Spend tokens with care: search before opening files, read only the parts you need, never print large files or logs. Every step reads the whole conversation again, so open together, in one step, the files that you already know you need.
 - Facts only the human knows (phone numbers, addresses, real prices, names): use a sensible placeholder and list every one of them in summary. Do not present an invention as a fact.
 - Never write credentials or personal data. Stop every server you start.
 - docs/CONTRACT.md, if it exists, is read-only for you.
