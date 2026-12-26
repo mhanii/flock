@@ -46,7 +46,7 @@ import visual_check  # noqa: E402
 
 CLEAN = """<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pedidos de hoy</title><style>
+<title>Pedidos de hoy</title><meta name="theme-color" content="#FAFAFA"><style>
 /* No bg-blue-500, Lorem ipsum or transition: all here */
 body { margin: 0; padding: 24px; background: #FAFAFA; color: #0A0A0A; font: 16px/1.5 "Instrument Sans", sans-serif; }
 h1 { font-size: 32px; margin: 0 0 12px; }
@@ -166,6 +166,7 @@ class PackTests(unittest.TestCase):
         self.assertTrue((PACK / gates["frontend:visual_review"]["rubric"]).is_file())
         rules = (PACK / manifest["rules"]).read_text(encoding="utf-8")
         self.assertLessEqual(len(rules) + context.LIMIT, 9700, "what a UI task reads at most")
+        self.assertTrue(all((PACK / f).is_file() for f in manifest["code_review"]))
         for step in ("brief", "check", "apply", "prototype", "prototype_check"):
             self.assertTrue((PACK / manifest["direction"][step][1].replace("{pack}/", "")).is_file())
         self.assertLessEqual(set(manifest["direction"]["prototype_reviews"]), set(gates))
@@ -201,6 +202,17 @@ class PackTests(unittest.TestCase):
             self.write(name, text)
         code, result = self.gate("slop_lint.py", "--workspace", self.root)
         self.assertEqual((code, result["verdict"], result["issues"]), (0, "PASS", []))
+
+    def test_lint_sees_what_a_picture_does_not_show(self):
+        rules = {"missing-autocomplete", "zoom-blocked", "missing-theme-color"}
+        head = '<html><head><meta name="viewport" content="width=device-width{}">{}</head><body>{}</body></html>'
+        bad = head.format(", maximum-scale=1", "", '<input type="email" name="correo">')
+        good = head.format(", maximum-scale=5", '<meta name="theme-color" content="#fff">', '<input type="email" autocomplete="email"><input type="search">')
+        react = '<input type="tel" onChange={e => set(e.target.value)} autoComplete="tel" /><input type="email" onChange={e => go(e)} />'
+        for name, text, expected in (("a.html", bad, rules), ("a.html", good, set()), ("a.tsx", react, {"missing-autocomplete"})):
+            found = [i for i in slop_lint.scan(Path(name), name, text, set()) if i["rule"] in rules]
+            self.assertEqual({i["rule"] for i in found}, expected, text)
+            self.assertEqual({i["severity"] for i in found} - {"P1"}, set(), "advice, it never blocks")
 
     def test_lint_reads_only_changed_files(self):
         self.write("index.html", CLEAN)
@@ -439,7 +451,7 @@ class PackTests(unittest.TestCase):
         self.assertEqual(again["folder"], pieces[0]["folder"], "the same one, not a new start")
         self.assertIn(words, again["prompt"])
         self.assertIn("sentence by sentence", again["prompt"])
-        self.assertEqual((Path(again["folder"]) / "versions" / "1.html").read_text(encoding="utf-8"), "elegido", "the earlier one is kept")
+        self.assertEqual((Path(again["folder"]) / "versions" / "1" / "index.html").read_text(encoding="utf-8"), "elegido", "the earlier one is kept")
         self.assertIn(words.strip(), (Path(again["folder"]) / "DESIGN.md").read_text(encoding="utf-8"))
         self.assertIn("Brand name: `Veredia` (provisional", (Path(again["folder"]) / "DESIGN.md").read_text(encoding="utf-8"), "a long text is not a name")
         site = self.root / "site"
@@ -475,8 +487,36 @@ class PackTests(unittest.TestCase):
         done = subprocess.run(["node", str(PACK / "walk.cjs"), str(config)], capture_output=True, text=True, env=install.node_env(install.node_home() / "node_modules"), timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr)
         made = json.loads((self.root / "walk.json").read_text(encoding="utf-8"))
-        self.assertEqual(made, ["walk_1_scroll.jpg", "walk_2_scroll.jpg", "walk_menu.jpg", "walk_open.jpg", "bare_1.jpg", "bare_2.jpg", "bare_3.jpg"])
+        self.assertEqual(made, ["walk_1_scroll.jpg", "walk_2_scroll.jpg", "walk_menu.jpg", "walk_open.jpg", "walk_phone.jpg", "bare_1.jpg", "bare_2.jpg", "bare_3.jpg"])
         self.assertTrue(all((self.root / name).stat().st_size > 1000 for name in made))
+        self.assertEqual(json.loads((self.root / "walk_faults.json").read_text(encoding="utf-8")), [])
+
+    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    def test_a_jump_from_the_menu_ends_with_the_title_of_the_section(self):
+        page = """<!doctype html><html lang="es"><meta name="viewport" content="width=device-width"><title>x</title><style>body{margin:0}section{height:100vh}header{position:fixed;z-index:2}</style>
+            <header><a href="#a">Uno</a> <a href="#b">Dos</a> <a href="#c">Tres</a></header><main><section id="a"><h1>Uno</h1><p>Una portada con texto de sobra para leer</p></section>
+            <section id="b"><h2>Dos</h2></section><section id="c"><h2>Tres</h2></section></main><script>%s</script></html>"""
+        hides = 'document.querySelectorAll("header a").forEach(a=>a.onclick=()=>{const t=document.querySelector(a.hash+" h2");if(t){t.style.opacity=0;setTimeout(()=>{if(%s)t.style.opacity=1},400)}})'
+        for name, script, lost in (("back", hides % "true", ""), ("gone", hides % 't.innerText!=="Dos"', "Dos")):
+            folder = self.write(f"{name}/index.html", page % script).parent
+            config = self.write(f"{name}/c.json", json.dumps({"url": (folder / "index.html").as_uri(), "out": str(folder), "bare": False}))
+            subprocess.run(["node", str(PACK / "walk.cjs"), str(config)], check=True, env=install.node_env(install.node_home() / "node_modules"), timeout=120)
+            faults = json.loads((folder / "walk_faults.json").read_text(encoding="utf-8"))
+            self.assertEqual([f["message"].rpartition(": ")[2] for f in faults if f["rule"] == "lost_title"], [lost] if lost else [], name)
+
+    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    def test_one_notch_of_the_wheel_does_not_empty_the_first_screen(self):
+        """It happened twice in one page: first because it waited for the pointer, and then because it faded in 120 px."""
+        page = """<!doctype html><html lang="es"><meta name="viewport" content="width=device-width"><title>x</title><style>body{margin:0}section{height:100vh}h1{margin:0;padding-top:45vh}</style>
+            <main><section id="a"><h1>Una portada con un titular que se lee entero</h1></section><section id="b"><h2>Dos</h2></section></main><script>%s</script></html>"""
+        fades = 'const a=document.getElementById("a");addEventListener("scroll",()=>{a.style.opacity=Math.max(0,1-scrollY/%d)})'
+        waits = 'const a=document.getElementById("a");a.style.opacity=0;addEventListener("pointermove",()=>{a.style.opacity=1})'
+        for name, script, bad in (("soon", fades % 100, True), ("late", fades % 600, False), ("waits", waits, True)):
+            folder = self.write(f"{name}/index.html", page % script).parent
+            config = self.write(f"{name}/c.json", json.dumps({"url": (folder / "index.html").as_uri(), "out": str(folder), "bare": False}))
+            subprocess.run(["node", str(PACK / "walk.cjs"), str(config)], check=True, env=install.node_env(install.node_home() / "node_modules"), timeout=120)
+            faults = json.loads((folder / "walk_faults.json").read_text(encoding="utf-8"))
+            self.assertEqual([f["rule"] for f in faults], ["empty_start"] if bad else [], name)
 
     def test_the_motion_catalogue_is_searched_by_what_is_wanted(self):
         import moves

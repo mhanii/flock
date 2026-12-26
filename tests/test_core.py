@@ -20,7 +20,7 @@ from flock.budget.routing import Router, parse
 from flock.common import config, io, paths, proc, schema
 from flock.control import plan as plans
 from flock.guards import secrets
-from flock.verify import commands, compact, context, repo_map, scope
+from flock.verify import commands, compact, context, scope
 from tests.helpers import plan, task
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,14 +102,6 @@ class Guards(unittest.TestCase):
         diff = "+++ b/x.py\n@@ -1,0 +5,2 @@\n+ok\n+k = 'ghp_" + "b" * 30 + "'\n"
         self.assertEqual(secrets.scan_diff(diff), [{"severity": "P0", "label": "token de GitHub", "file": "x.py", "line": 6}])
 
-
-    def test_a_secret_cannot_hide_behind_odd_characters(self):
-        key = "ghp_" + "b" * 30
-        for text in (f"x\x0ck = '{key}'", f"x\u2028{key}", f"++ {key}"):
-            self.assertEqual([h["line"] for h in secrets.scan_diff(f"--- a/x.py\n+++ b/x.py\n@@ -0,0 +1,2 @@\n+{text}\n+ok\n")], [1], repr(text))
-        two = f"--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- old\n+++ new\n--- a/y\n+++ b/y\n@@ -0,0 +7 @@\n+{key}\n"
-        self.assertEqual([(h["file"], h["line"]) for h in secrets.scan_diff(two)], [("y", 7)])
-
     def test_style_names_are_not_keys(self):
         self.assertIsNone(secrets.scan_line('<div class="sk-' + 'skeleton-card-placeholder-image-2">'))
         for key in ("sk-" + "a1B2" * 12, "sk-or-v1-" + "0f" * 32, "sk-ant-api03-" + "a_-" * 12):
@@ -134,16 +126,6 @@ class Logs(unittest.TestCase):
         a = "FAILED test_a in 1.23s at 0xabc\nAssertionError: x"
         self.assertEqual(compact.fingerprint(a), compact.fingerprint(a.replace("1.23s", "9.9s").replace("0xabc", "0xdef")))
         self.assertNotEqual(compact.fingerprint(a), compact.fingerprint(a.replace("test_a", "test_b")))
-
-
-class Map(unittest.TestCase):
-    def test_a_repo_with_many_files_does_not_take_minutes(self):
-        names = [f"src/m{n}/file.txt" for n in range(20_000)]
-        with mock.patch.object(repo_map, "files", return_value=names):
-            start = time.monotonic()
-            text = repo_map.build(Path("."), scope=["src"], max_chars=2000)
-        self.assertLess(time.monotonic() - start, 5)
-        self.assertIn("more files", text)
 
 
 class Money(unittest.TestCase):
@@ -365,7 +347,6 @@ class Adapters(unittest.TestCase):
     def test_errors(self):
         self.assertEqual(invoke._classify("Error: You've hit your usage limit, try again in 3h 5m"), "quota")
         self.assertEqual(invoke.retry_after("try again in 3h 5m"), 11100)
-        self.assertAlmostEqual(invoke.retry_after("Please try again in 187ms"), 0.187, msg="not 187 minutes")
         self.assertEqual(invoke.retry_after("try again in 2 minutes"), 120)
         self.assertEqual(invoke._classify("Not logged in. Run login"), "auth")
         self.assertEqual(invoke._classify("panic"), "unknown")

@@ -6,8 +6,11 @@ import os
 import re
 import shutil
 import sys
+import time
 
-_CODES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "blue": "34", "cyan": "36"}
+_CODES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "blue": "34", "cyan": "36", "reverse": "7"}
+_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[PX^_][^\x1b]*(?:\x1b\\)?|[@-Z\\-_])?")
+_COLORS = re.compile(r"\x1b\[[\d;]*m")
 
 
 def setup() -> None:
@@ -24,6 +27,33 @@ def _color() -> bool:
 
 def paint(text: str, *styles: str) -> str:
     return f"\x1b[{';'.join(_CODES[s] for s in styles)}m{text}\x1b[0m" if _color() and styles else text
+
+
+def plain(text: str, *, keep_color: bool = False) -> str:
+    """Text of an agent, safe to print: a terminal obeys the control characters that it receives, wherever they come from."""
+    text = _ESCAPES.sub(lambda m: m[0] if keep_color and _COLORS.fullmatch(m[0]) else "", str(text or "").replace("\r\n", "\n").replace("\r", "\n"))
+    return "".join(c for c in text.expandtabs(4) if c in "\n\x1b" or c.isprintable())
+
+
+def wrap(line: str, width: int) -> list[str]:
+    """Break a line that may have colours at the spaces. They go on in the next one."""
+    out = []
+    for part in line.split("\n"):
+        row, size, color = "", 0, ""
+        for word in re.findall(r"\x1b\[[\d;]*m|\s+|[^\s\x1b]+", part):
+            if _COLORS.fullmatch(word):
+                color, row = "" if word == "\x1b[0m" else color + word, row + word
+                continue
+            while size + len(word) > width:
+                if size and not word.isspace() and len(word) <= width:
+                    head, word = "", word
+                else:
+                    head, word = word[:width - size], "" if word.isspace() else word[width - size:]
+                out.append(row + head + ("\x1b[0m" if color else ""))
+                row, size = color, 0
+            row, size = row + word, size + len(word)
+        out.append(row)
+    return out
 
 
 def interactive() -> bool:
@@ -83,6 +113,64 @@ def _key() -> str:
     if ch == "\x03":
         raise KeyboardInterrupt
     return {"\r": "enter", "\n": "enter", " ": "space", "\x1b": "back", "k": "up", "j": "down", "q": "back"}.get(ch, ch)
+
+
+keys = _keys
+
+
+class Prompt:
+    """A line that the person writes while the screen goes on changing. Use it inside `keys()`."""
+
+    def __init__(self):
+        self.text = ""
+
+    def read(self, wait: float) -> str | None:
+        """Take what is typed during `wait` seconds. Returns the line when they press enter."""
+        deadline = time.monotonic() + wait
+        while True:
+            got = self._typed(max(0.0, deadline - time.monotonic()))
+            # A paste arrives all at once, and its line breaks are part of the message.
+            enter = got.endswith(("\r", "\n"))
+            for ch in plain_keys(got[:-1] if enter else got):
+                self.text = self.text[:-1] if ch in "\x08\x7f" else self.text + ch
+            if enter:
+                line, self.text = self.text, ""
+                return line
+            if time.monotonic() >= deadline:
+                return None
+
+    @staticmethod
+    def _typed(wait: float) -> str:
+        if os.name == "nt":
+            import msvcrt
+            end, out = time.monotonic() + wait, ""
+            while not msvcrt.kbhit():
+                if time.monotonic() >= end:
+                    return ""
+                time.sleep(0.02)
+            while msvcrt.kbhit():
+                ch = msvcrt.getwch()
+                if ch in ("\x00", "\xe0") and msvcrt.kbhit():
+                    msvcrt.getwch()  # An arrow or a function key.
+                    continue
+                if ch == "\x03":
+                    raise KeyboardInterrupt
+                out += ch
+            return out
+        import select
+        fd = sys.stdin.fileno()
+        if not select.select([fd], [], [], wait)[0]:
+            return ""
+        data = os.read(fd, 65536)
+        if not data:
+            raise KeyboardInterrupt  # The terminal has been closed.
+        while data[-1] >= 0x80 and select.select([fd], [], [], 0.02)[0]:  # Half a character.
+            data += os.read(fd, 4)
+        return data.decode("utf-8", errors="replace")
+
+
+def plain_keys(text: str) -> str:
+    return "".join(c for c in _ESCAPES.sub("", text).replace("\r", "\n") if c in "\n\x08\x7f" or c.isprintable())
 
 
 def _menu(title: str, options: list[tuple[str, str]], **how) -> list[int] | None:

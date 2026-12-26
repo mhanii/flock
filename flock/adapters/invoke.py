@@ -39,7 +39,7 @@ def retry_after(text: str) -> float | None:
     match = _RETRY.search(text)
     if not match:
         return None
-    unit = {"ms": 0.001, "milli": 0.001, "d": 86400, "h": 3600, "m": 60, "s": 1, "": 1}
+    unit = {"d": 86400, "h": 3600, "m": 60, "s": 1, "": 1, "ms": 0.001, "milli": 0.001}
     return sum(float(n) * unit[u.lower()] for n, u in _PART.findall(match[1])) or None
 
 
@@ -131,18 +131,23 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
             return TurnResult(False, exit_code=126, error_kind="cli_missing", error=str(exc))
         on_start(child.pid)
 
+        unread: list[str] = []
+
         def read() -> None:
             seen = None
-            for raw in child.popen.stdout:
-                if log:
-                    log.write(raw)
-                    log.flush()
-                step = parser.feed(raw.decode("utf-8", errors="replace"))
-                if parser.out.session_id and parser.out.session_id != seen:
-                    seen = parser.out.session_id
-                    on_session(seen)
-                if step:
-                    on_step(step)
+            for raw in child.popen.stdout:  # Whatever happens, keep emptying the pipe: an agent that cannot write waits for ever.
+                try:
+                    if log:
+                        log.write(raw)
+                        log.flush()
+                    step = parser.feed(raw.decode("utf-8", errors="replace"))
+                    if parser.out.session_id and parser.out.session_id != seen:
+                        seen = parser.out.session_id
+                        on_session(seen)
+                    if step:
+                        on_step(step)
+                except Exception as exc:
+                    unread.append(f"{type(exc).__name__}: {exc}")
 
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
@@ -187,6 +192,8 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
 
     parsed = parser.finish()
     error = parsed.error
+    if unread and not error and not parsed.text and not parsed.structured:
+        error = f"No se pudo leer lo que respondió: {unread[0]}"
     if error_kind == "none" and (code or error):
         # Never look for quota errors in the model's own words: it may be writing about them.
         error = error or stderr.strip()[-1500:] or f"exit code {code}"

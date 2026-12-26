@@ -17,6 +17,7 @@ EPILOG = """\
 Lo habitual:
   flk config                     cuentas, quién hace qué, autonomía y packs
   flk run "una API de notas"     planifica, te pide permiso y construye
+  flk view                       la ventana con cada agente trabajando
   flk status · flk dashboard     cómo va
   flk send api "usa SQLite"      habla con un agente (--urgent para interrumpirlo)
   flk merge                      lleva el resultado a tu rama
@@ -47,6 +48,8 @@ def cmd_run(a) -> int:
         menu.first_time()
     s = _session(create=True)
     goal = _text(a.goal) if a.goal else ""
+    if not goal and a.plan is None and ui.interactive():
+        goal = ui.ask("¿Qué quieres construir?").strip()
     if not goal and a.plan is None:
         raise ValueError("Di qué quieres construir: flk run \"...\"")
     if dirty := s.uncommitted():
@@ -57,12 +60,18 @@ def cmd_run(a) -> int:
         single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": [shlex.split(v) for v in a.verify],
                   "role": a.role, "packs": a.pack, "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}
     since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
+    if sum(map(bool, (a.small, a.full))) + sum(map(bool, (a.plan, a.single))) > 1:
+        raise ValueError("Elige solo una: --small, --full, --plan o --single")
     run_id = s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds,
                      size="small" if a.small else "full" if a.full else None)
     s.ensure_supervisor()
     if s.store.run(run_id)["status"] == "queued":
         print(f"En cola ({run_id}): empieza solo cuando se cierre el trabajo abierto. Míralo con: flk queue")
         return exit_codes.PASS
+    if not a.no_gui:
+        from flock.control import view
+        if said := view.open_window(s, run_id):
+            print(ui.paint(said, "dim"))
     if a.detach:
         print("En marcha. Síguelo con: flk watch")
         return exit_codes.PASS
@@ -82,6 +91,21 @@ def cmd_spawn(a) -> int:
 def cmd_watch(a) -> int:
     from flock.control import console
     return console.follow(_session())
+
+
+def cmd_view(a) -> int:
+    if a.home:  # The terminal that opens the panes may have another environment.
+        os.environ["FLOCK_HOME"] = a.home
+    from flock.control import view
+    s = _session()
+    run = s.store.run(a.run) if a.run else s.store.last_run()
+    if not run:
+        raise ValueError("Todavía no hay ningún trabajo. Empieza con: flk run \"...\"")
+    if a.key:
+        return view.follow(s, run["id"], a.key)
+    s.config["view"]["window"] = True  # They are asking for it.
+    print(view.open_window(s, run["id"]) or "La ventana está apagada en esta terminal (FLOCK_NO_GUI)")
+    return exit_codes.PASS
 
 
 def cmd_wait(a) -> int:
@@ -244,8 +268,12 @@ def cmd_diff(a) -> int:
     run = s.store.last_run()
     if not run:
         raise ValueError("No hay ningún trabajo")
+    def between(branch: str) -> int:
+        if not git.ok(s.root, "rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}"):
+            raise ValueError("Las ramas de ese trabajo ya se borraron. Si lo fusionaste, sus cambios están en tu historial: git log")
+        return subprocess.run(["git", "diff", f"{run['base_sha']}...{branch}"], cwd=s.root).returncode
     if not a.key:
-        return subprocess.run(["git", "diff", f"{run['base_sha']}...{run['branch']}"], cwd=s.root).returncode
+        return between(run["branch"])
     t = s.store.find_task(run["id"], a.key)
     if not t or not t["branch"]:
         raise ValueError(f"'{a.key}' no tiene cambios")
@@ -253,7 +281,7 @@ def cmd_diff(a) -> int:
         git.run(Path(t["worktree"]), "add", "--intent-to-add", "--all", check=False)
         base = t["base_sha"] if s.store.meta(f"merged:{t['id']}") != "1" else git.out(s.root, "merge-base", run["base_sha"], t["branch"])
         return subprocess.run(["git", "diff", base], cwd=t["worktree"]).returncode
-    return subprocess.run(["git", "diff", f"{run['base_sha']}...{t['branch']}"], cwd=s.root).returncode
+    return between(t["branch"])
 
 
 def cmd_logs(a) -> int:
@@ -566,12 +594,15 @@ def parser() -> argparse.ArgumentParser:
         arg("--rounds", type=int, help="correcciones como máximo tras las revisiones, del 1 al 10"), arg("--plan", help="usa este plan JSON, sin gastar tokens en planificar"),
         arg("--small", action="store_true", help="es un cambio pequeño: un agente y dos vueltas como máximo"),
         arg("--full", action="store_true", help="el proceso completo, aunque parezca pequeño"),
-        arg("--single", action="store_true", help="una sola tarea, sin planificar"), *extra, arg("--detach", action="store_true", help="no quedarse mirando"))
+        arg("--single", action="store_true", help="una sola tarea, sin planificar"), *extra, arg("--detach", action="store_true", help="no quedarse mirando"),
+        arg("--no-gui", action="store_true", help="sin abrir la ventana de los agentes"))
     add("spawn", cmd_spawn, "añade un agente a mano", arg("key", help="nombre corto"), arg("what", help="qué debe hacer"), level, *extra,
         arg("--scope", **many, help="ruta que puede tocar (repetible)"), arg("--after", **many, help="espera a esta tarea (repetible)"),
         arg("--route", help="cuenta/modelo@esfuerzo"))
     add("status", cmd_status, "estado del trabajo", arg("--json", action="store_true"))
     add("watch", cmd_watch, "sigue el trabajo en directo y responde preguntas")
+    add("view", cmd_view, "abre la ventana con un recuadro por agente, o sigue a uno aquí", arg("key", nargs="?", help="un agente, para verlo en esta terminal"),
+        arg("--run", help="un trabajo anterior"), arg("--home", help=argparse.SUPPRESS))
     add("wait", cmd_wait, "espera a que haga falta alguien (para orquestadores)", arg("--timeout", default="30m"))
     add("send", cmd_send, "escribe a un agente", arg("to", help="agente, varios con comas, o all"), arg("text"),
         arg("--urgent", action="store_true", help="interrumpe su turno sin perder lo hecho"),

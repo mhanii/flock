@@ -35,8 +35,10 @@ def worktrees_dir(root: Path) -> Path:
 
 
 def schema_path(name: str) -> Path:
-    """A bundled schema by name, or the file of a pack by its path."""
-    return Path(name) if name.endswith(".json") else DATA / "schemas" / f"{name}.v1.json"
+    """The newest version of a bundled schema by its name, or the file of a pack by its path."""
+    if name.endswith(".json"):
+        return Path(name)
+    return max((DATA / "schemas").glob(f"{name}.v*.json"), key=lambda f: int(f.name.split(".v")[1].split(".")[0]))
 
 
 def roles_dirs(root: Path | None = None) -> list[Path]:

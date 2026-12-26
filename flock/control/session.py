@@ -34,8 +34,7 @@ class Session:
             root = Path.cwd()
         if create and git.head(root) is None:
             # Worktrees need a commit to start from. Existing files stay untouched and uncommitted.
-            identity = [] if git.ok(root, "config", "user.email") else ["-c", "user.name=Flock", "-c", "user.email=flock@localhost"]
-            git.run(root, *identity, "commit", "--allow-empty", "--no-verify", "-q", "-m", "chore: inicio del proyecto")
+            git.run(root, *git.identity(root), "commit", "--allow-empty", "--no-verify", "-q", "-m", "chore: inicio del proyecto")
         hooks.exclude_runtime_files(root)
         projects.register(root)
         return cls(root)
@@ -86,18 +85,20 @@ class Session:
             plan, errors, notes = plans.check(plans.complete(plan), roles=set(context.list_roles(self.root)), packs=known)
             if errors:
                 raise ValueError("El plan no es válido:\n- " + "\n- ".join(errors))
-        run_id = self._new_run("planned" if single is None else "manual", goal, "planning" if plan is None and single is None else "running",
-                               level, budget)
-        if rounds is not None:
-            self.store.meta(f"rounds:{run_id}", str(rounds))
-        if size is not None:
-            sizes.write(self.store, run_id, size=size, by="human")
-        if plan is not None:
-            for spec in plan["tasks"]:
-                self.store.add_task(run_id, spec)
-            self.store.meta(f"plan:{run_id}", plans.render(plan, notes))
-        elif single is not None:
-            self.store.add_task(run_id, single)
+        with self.store.tx():  # A supervisor that is still alive must see the job whole, or it looks finished.
+            run_id = self._new_run("planned" if single is None else "manual", goal, "planning" if plan is None and single is None else "running",
+                                   level, budget)
+            if rounds is not None:
+                self.store.meta(f"rounds:{run_id}", str(rounds))
+            if size is not None:
+                sizes.write(self.store, run_id, size=size, by="human")
+            if plan is not None:
+                for spec in plan["tasks"]:
+                    self.store.add_task(run_id, spec)
+                self.store.meta(f"plan:{run_id}", plans.render(plan, notes))
+                self.store.interfaces(run_id, plan["interfaces"])
+            elif single is not None:
+                self.store.add_task(run_id, single)
         return run_id
 
     def change_task(self, key: str, **changes) -> dict:
@@ -119,7 +120,7 @@ class Session:
             if question:
                 quota = Quota(self.config)
                 try:
-                    plan = {"summary": question["text"].split("\n", 1)[0], "tasks": self.store.tasks(run["id"]), "questions": []}
+                    plan = {"summary": question["text"].split("\n", 1)[0], "tasks": self.store.tasks(run["id"]), "questions": [], "interfaces": self.store.interfaces(run["id"])}
                     text = plans.render(plan, [], routing.Router(self.config, quota).preview)
                 finally:
                     quota.close()
@@ -198,6 +199,8 @@ class Session:
 
     def _work_left(self) -> bool:
         run = self.store.active_run()
+        if self.store.has_timers():
+            return True
         if not run:
             return bool(self.store.queue())
         if run["status"] == "paused":

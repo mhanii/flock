@@ -90,7 +90,7 @@ OPTIONAL = {"kind": "general", "difficulty": "normal", "acceptance": [], "scope"
 
 def complete(plan: dict) -> dict:
     tasks = [{**OPTIONAL, "title": t.get("what", "")[:70], **t} for t in plan.get("tasks", []) if isinstance(t, dict)]
-    return {"summary": "", "questions": [], **plan, "tasks": tasks}
+    return {"summary": "", "interfaces": [], "questions": [], **plan, "tasks": tasks}
 
 
 def render(plan: dict, notes: list[str], who=lambda task: "") -> str:
@@ -106,6 +106,8 @@ def render(plan: dict, notes: list[str], who=lambda task: "") -> str:
             lines.append(f"   archivos: {', '.join(t['scope'])}")
         for argv in t["verify"]:
             lines.append(f"   verifica: {' '.join(argv)}")
+    if plan["interfaces"]:
+        lines += ["", "Lo que acuerdan los agentes:", *(f"- {i}" for i in plan["interfaces"])]
     if notes:
         lines += ["", *(f"Nota: {n}" for n in notes)]
     if plan["questions"]:

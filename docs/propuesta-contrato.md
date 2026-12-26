@@ -32,4 +32,14 @@
 
 **Sección 1, tabla.** `flock/control`: "Supervisor, buzón, ramas, dirección, proyectos, panel, bus".
 
+**Sección 3, al final.**
+> Cada turno se anota al empezar (`chats`), con su registro. La ventana de los agentes solo lee: cerrarla no cambia nada. Lo que escribe la persona en
+> ella pasa por los mismos mensajes que `flk send` y `flk answer`.
+
+**Sección 6.**
+> Lo que varias tareas deben acordar va en `interfaces`, en el plan (`plan.v2`). Lo leen todos los agentes y la revisión final.
+
+**Sección 5.**
+> Lo que se corrige tras la revisión final se vuelve a revisar, hasta el límite de vueltas.
+
 **Panel.** Uno para todos los proyectos. Escucha solo en este equipo. Los prototipos se sirven en otro puerto, porque su código es de un agente.

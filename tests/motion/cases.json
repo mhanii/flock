@@ -242,5 +242,13 @@
   "expect": [
    "motion.unsure"
   ]
+ },
+ "clean_waits": {
+  "beat": {
+   "id": "go",
+   "trigger": "load",
+   "duration_ms": 600
+  },
+  "expect": []
  }
 }

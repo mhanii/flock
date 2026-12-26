@@ -161,8 +161,16 @@ errores, credenciales ni archivos protegidos.
 ## Roles
 
 Un rol da instrucciones extra a un agente, por ejemplo "intenta romperlo como lo haría un usuario". No elige el modelo: de eso
-se encarga "Quién hace qué". Están apagados y se activan en `flk config avanzado`. Para crear uno, guarda un Markdown corto en
-`~/.flock/roles`.
+se encarga "Quién hace qué". El planificador da uno a cada tarea si le encaja, y ese es el nombre que ves en su recuadro; si no, ves el tipo
+de trabajo. Elige cuáles puede usar en `flk config avanzado`. Para crear uno, guarda un Markdown corto en `~/.flock/roles` y añádelo a la lista.
+
+## La ventana de los agentes
+
+Se abre con cada `flk run`: Windows Terminal en Windows y `tmux` en Linux. Para apagarla: `--no-gui` en un trabajo, `flk config avanzado` para
+siempre, o la variable `FLOCK_NO_GUI=1` en una terminal. No se abre por SSH ni en integración continua, salvo dentro de `tmux`.
+
+Enseña lo que cada CLI cuenta mientras trabaja. Antigravity solo dice qué herramientas usa y su respuesta final; Codex y Claude Code también sus
+mensajes intermedios.
 
 ## El pack de interfaces
 
@@ -200,7 +208,10 @@ El menú escribe `~/.flock/config.toml`, que también puedes editar:
 
 ```toml
 permissions = "auto"        # auto, sandbox o bypass
-roles = ["qa"]
+roles = ["qa", "backend"]   # los que puede usar el planificador. Sin esta línea, todos
+
+[view]
+window = true               # la ventana con un recuadro por agente
 
 [accounts.codex-1]
 tool = "codex"

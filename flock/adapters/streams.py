@@ -42,8 +42,14 @@ def _detail(args) -> str:
     if isinstance(args, dict):
         for key in _DETAIL_KEYS:
             if isinstance(args.get(key), str) and args[key].strip():
-                return io.clip(args[key], 90)
+                return io.clip(_place(args[key]) if "path" in key.lower() or key == "TargetFile" else args[key], 90)
     return ""
+
+
+def _place(path: str) -> str:
+    """The end of a long path: agents write whole ones, and the beginning is the same in all of them."""
+    parts = path.replace("\\", "/").split("/")
+    return path if len(path) <= 50 or len(parts) < 4 else "…/" + "/".join(parts[-3:])
 
 
 class Stream:

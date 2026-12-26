@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS turns (
   billing TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, duration_s REAL, outcome TEXT, escalated INTEGER);
 CREATE TABLE IF NOT EXISTS gates (
   id INTEGER PRIMARY KEY, ts REAL, run_id TEXT, task_id TEXT, gate TEXT, verdict TEXT, result TEXT);
+CREATE TABLE IF NOT EXISTS chats (
+  id INTEGER PRIMARY KEY, run_id TEXT, task_id TEXT, kind TEXT, account TEXT, tool TEXT, model TEXT, log TEXT, log_from INTEGER,
+  log_to INTEGER, started_at REAL, ended_at REAL, outcome TEXT);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, run_id TEXT, task_id TEXT, kind TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
@@ -48,6 +51,7 @@ _JSON = {"acceptance", "scope", "depends_on", "verify", "packs", "preview", "opt
 ACTIVE_RUN = ("planning", "awaiting_plan", "running", "review", "paused")
 # A task in one of these states is finished, for better or worse.
 CLOSED = ("done", "failed", "cancelled")
+WAKING_S = 1.5
 
 
 def _decode(row: sqlite3.Row) -> dict:
@@ -160,8 +164,23 @@ class Store:
                     **fields, **lists, **extra)
         return task_id
 
+    def interfaces(self, run_id: str, value: list[str] | None = None) -> list[str]:
+        """What the plan says that several tasks must agree on."""
+        return json.loads(self.meta(f"interfaces:{run_id}", None if value is None else json.dumps(value, ensure_ascii=False)) or "[]")
+
     def event(self, kind: str, text: str, run_id: str | None = None, task_id: str | None = None) -> None:
         self.insert("events", ts=time.time(), run_id=run_id, task_id=task_id, kind=kind, text=io.clip(text, 600))
+
+    # A turn while it happens. `turns` has it when it ends, with what it cost.
+    def open_chat(self, log: Path | None, **values) -> int:
+        return self.one("INSERT INTO chats (run_id, task_id, kind, account, tool, model, log, log_from, started_at) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id",
+                        *(values[k] for k in ("run_id", "task_id", "kind", "account", "tool", "model")), str(log) if log else None,
+                        log.stat().st_size if log and log.is_file() else 0, time.time())["id"]
+
+    def close_chat(self, chat: int, outcome: str) -> None:
+        log = self.one("SELECT log FROM chats WHERE id=?", chat)["log"]
+        size = os.path.getsize(log) if log and os.path.isfile(log) else 0
+        self.execute("UPDATE chats SET ended_at=?, outcome=?, log_to=? WHERE id=?", time.time(), outcome, size, chat)
 
     def spent(self, run_id: str) -> dict:
         """usd counts only API accounts: a subscription turn does not cost money."""
@@ -170,14 +189,29 @@ class Store:
             "COALESCE(SUM(output),0) output, COALESCE(SUM(CASE WHEN billing='api' THEN usd END),0) usd, "
             "COALESCE(SUM(usd),0) equivalent_usd FROM turns WHERE run_id=?", run_id)
 
+    def has_timers(self) -> bool:
+        return self.one("SELECT 1 x FROM timers LIMIT 1") is not None
+
     # -------------------------------------------------------------- supervisor
     def claim_supervisor(self) -> bool:
         """Only one supervisor per project. A dead one is replaced."""
+        pid = int(self.meta("supervisor") or 0)
+        patience = time.time() + WAKING_S
+        while pid and pid != os.getpid() and proc.alive(pid) and not self.supervisor_alive() and time.time() < patience:
+            time.sleep(0.1)  # It is not dead: perhaps the computer has just woken up, and it is about to say so.
         with self.tx():
             pid = int(self.meta("supervisor") or 0)
             if pid and pid != os.getpid() and proc.alive(pid) and time.time() - float(self.meta("beat") or 0) < 30:
                 return False
             self.meta("supervisor", str(os.getpid()))
+            self.meta("beat", str(time.time()))
+            return True
+
+    def keep_supervisor(self) -> bool:
+        """Say that this one is still at work. False if another one took its place."""
+        with self.tx():
+            if self.meta("supervisor") != str(os.getpid()):
+                return False
             self.meta("beat", str(time.time()))
             return True
 

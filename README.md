@@ -11,6 +11,7 @@ distintos proveedores, los coordina y comprueba el resultado con código antes d
   llegado al tope que pongas.
 - **Trabajo en paralelo que encaja.** Cada agente tiene su carpeta y su rama. Lo que pasa las comprobaciones se integra y se
   prueba junto. Solo tú fusionas.
+- **Ves a cada agente trabajar.** Una ventana con un recuadro por agente, con su rol, donde también puedes escribirle.
 - **Coordinación sin gastar.** Un programa lleva el orden, los reintentos y las esperas, no otro agente.
 - **Interfaces con identidad.** Un pack opcional da una dirección visual propia a cada proyecto y rechaza el aspecto de plantilla.
 

@@ -16,6 +16,7 @@ from flock.adapters import registry
 from flock.common import io, paths, proc
 
 SLOT_S = 90  # A slot that nobody renews for this long belongs to a supervisor that hung.
+MIN_WAIT_S = 5  # Some providers ask for milliseconds. Starting an agent takes longer than that.
 FRESH_S = 30 * 60  # An older automatic reading only counts until its window resets.
 
 _SCHEMA = """
@@ -80,7 +81,7 @@ class Quota:
         """Open the breaker. Without a hint from the provider, wait 1, 2, 4... minutes, up to 6 hours."""
         row = self._all("SELECT failures FROM breaker WHERE account=? AND pool=?", account, pool)
         failures = (row[0]["failures"] if row else 0) + 1
-        until = time.time() + min(21600, retry_after_s or 60 * 2 ** (failures - 1))
+        until = time.time() + min(21600, max(MIN_WAIT_S, retry_after_s or 60 * 2 ** (failures - 1)))
         with self._lock:
             self._db.execute("INSERT OR REPLACE INTO breaker VALUES (?,?,?,?,?)",
                              (account, pool, failures, until, io.clip(error, 240)))

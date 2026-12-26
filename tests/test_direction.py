@@ -11,6 +11,7 @@ from tests.helpers import TeamTest, plan, reply, task
 # A pack that knows nothing about design: the core must not either.
 SCRIPT = """import json, pathlib, sys
 step, workspace, answer, choice, note = sys.argv[1:6]
+note = pathlib.Path(note).read_text(encoding="utf-8") if pathlib.Path(note).is_file() else ""
 if step == "brief":
     print("" if pathlib.Path(workspace, "CHOICE.md").exists() else json.dumps({"text": "SHELF", "images": []}))
 elif step == "check":
@@ -26,9 +27,12 @@ elif step == "prototype":
     for n in ([int(choice)] if int(choice) else [1, 3]):
         folder = pathlib.Path(answer).parent / f"p{n}"
         folder.mkdir(exist_ok=True)
-        pieces.append({"choice": n, "folder": str(folder), "prompt": f"{'TINY' if sys.argv[7] == 'small' else 'SMALL'} {names[n - 1]} {note}", "open": "index.html"})
+        pieces.append({"choice": n, "folder": str(folder), "prompt": f"{'TINY' if sys.argv[7] == 'small' else 'SMALL'} {names[n - 1]} {note}", "open": "index.html", "aside": ["old"]})
     print(json.dumps({"pieces": pieces if names[0] == "sol" else []}))
 elif step == "prototype_check":
+    views = pathlib.Path(sys.argv[9])
+    pathlib.Path(workspace, "old").mkdir(exist_ok=True)
+    pathlib.Path(workspace, "old", "views.txt").write_text(views.read_text() if views.is_file() else "none")
     text = pathlib.Path(workspace, "index.html").read_text()
     if "rough" in text:
         sys.exit("- it is rough")
@@ -54,7 +58,7 @@ class Direction(TeamTest):
         folder.mkdir(parents=True, exist_ok=True)
 
         def argv(step):
-            return ["{python}", "{pack}/taste.py", step, "{workspace}", "{answer_file}", "{choice}", "{note}", "{prototype}", "{size}", "{ignore}"]
+            return ["{python}", "{pack}/taste.py", step, "{workspace}", "{answer_file}", "{choice}", "{note_file}", "{prototype}", "{size}", "{ignore}", "{views_file}"]
         (folder / "taste.py").write_text(SCRIPT, encoding="utf-8")
         (folder / "ask.md").write_text(self.ASK, encoding="utf-8")
         (folder / "names.json").write_text(json.dumps({"type": "object", "required": ["names"]}), encoding="utf-8")
@@ -129,7 +133,7 @@ class Direction(TeamTest):
 
     def test_the_chosen_prototype_improves_until_the_person_is_happy(self):
         """Their words arrive whole, and they see it again each time. Another option can still be chosen."""
-        long = "me gustan los colores del segundo pero " + "que se mueva como el primero, " * 200
+        long = "me gustan los colores del segundo pero " + "que se mueva como el primero, " * 1500
         self.agents({"match": self.ASK, "reply": {"names": ["sol", "mar", "luz"]}},
                     {"match": "SMALL luz.*más brillo.*y más grande", "write": {"index.html": " v3"}, "reply": reply(summary="Tercera")},
                     {"match": "SMALL luz " + long.strip() + ".*más brillo", "write": {"index.html": " v2"}, "reply": reply(summary="Segunda")},
@@ -254,10 +258,10 @@ class Direction(TeamTest):
     # ------------------------------------------------------------ small changes and several tries
     FINE = {"verdict": "PASS", "summary": "bien", "issues": []}
 
-    def refining(self, *rules, judged=False):
+    def refining(self, *rules, judged=False, taste=()):
         """A prototype that the person has already tried, ready to be asked for more."""
         if judged:
-            self.GATES = [{"id": "taste:fresh", "stage": "llm", "rubric": "judge.md", "images_from": "taste:shot", "images": "page*", "blind": True}]
+            self.GATES = [{"id": "taste:fresh", "stage": "llm", "rubric": "judge.md", "images_from": "taste:shot", "images": "page*", "blind": True, "taste": list(taste)}]
             self.JUDGED = {"prototype_pictures": "shots", "prototype_reviews": ["taste:fresh"]}
             self.session.config["critic"]["mode"] = "final"
         shot = {"shots/page_1.png": "x"}
@@ -338,7 +342,11 @@ class Direction(TeamTest):
         first = self.refining(self.size("full"))
         (paths.user_home() / "packs" / "taste" / "broken").write_text("x")
         self.session.answer("1, más", first["id"])
-        self.assertIn("the shelf is locked", self.next_question(first)["text"])
+        second = self.next_question(first)
+        self.assertIn("the shelf is locked", second["text"])
+        (paths.user_home() / "packs" / "taste" / "broken").unlink()
+        self.session.answer("1", second["id"])  # "otra vez", the first option
+        self.assertIn("está mejorada", self.next_question(second)["text"])
 
     def test_a_small_job_gets_no_director_and_no_new_design(self):
         self.agents(self.size("small", touches=["a.html"]), {"match": "Task: cambio", "write": {"a.html": "x"}, "reply": reply()})
@@ -347,3 +355,53 @@ class Direction(TeamTest):
         self.question("merge")
         self.assertEqual([r["kind"] for r in self.store.all("SELECT DISTINCT kind FROM turns ORDER BY kind")], ["size", "worker"])
         self.assertFalse(git.ok(self.repo, "cat-file", "-e", f"{self.store.last_run()['branch']}:CHOICE.md"))
+
+    def test_taste_is_an_idea_for_the_person_once_they_have_tried_it(self):
+        no = {"verdict": "REVISE", "summary": "no", "issues": [{"severity": "P0", "file": None, "line": None, "rule": "look", "message": "pondría otro título", "fix_hint": None}]}
+        first = self.refining(self.size("full"), {"match": "JUDGE.*already tried", "reply": no}, {"match": "SMALL sol más", "write": {"index.html": "v2"}, "reply": reply()}, judged=True, taste=["look"])
+        self.session.answer("1, más", first["id"])
+        text = self.next_question(first)["text"]
+        self.assertIn("pondría otro título", text)
+        self.assertIn("Ideas del revisor", text)
+        self.assertRegex(text, r"Ha tardado: \d+ min, 1 vuelta\n")
+
+    def test_a_page_of_several_files_goes_back_whole_and_its_versions_are_opened(self):
+        def no(n):
+            return {"verdict": "REVISE", "summary": "no", "issues": [
+                {"severity": "P0", "file": None, "line": None, "rule": "x", "message": f"fallo {i} de {n}", "fix_hint": None} for i in range(n)]}
+        seen = reply() | {"preview": {"command": [], "url": "index.html", "routes": ["/", "/?theme=dark"]}}
+        first = self.refining(self.size("full"), {"match": "JUDGE.*más", "times": 1, "reply": no(1)}, {"match": "JUDGE.*más", "times": 1, "reply": no(3)},
+                              {"match": "fallo 0 de 1", "write": {"js/scene.js": "worse", "extra.css": "worse"}, "reply": reply()},
+                              {"match": "SMALL sol más", "write": {"index.html": "v2", "js/scene.js": "better"}, "reply": seen}, judged=True)
+        self.session.answer("1, más", first["id"])
+        self.next_question(first)
+        folder = Path(json.loads(self.store.meta(f"direction:{self.store.last_run()['id']}"))["prototypes"]["1"])
+        self.assertEqual((folder / "js" / "scene.js").read_text(), "better")
+        self.assertFalse((folder / "extra.css").exists(), "what only the worse one had")
+        self.assertIn("theme=dark", (folder / "old" / "views.txt").read_text())
+
+    def test_who_looks_at_the_job_sees_how_it_goes(self):
+        first = self.refining(self.size("full"), {"match": "SMALL sol más", "sleep": 4, "write": {"index.html": "v2"}, "reply": reply()})
+        self.session.answer("1, más", first["id"])
+        self.wait(lambda: "vuelta 1, construyendo" in (self.store.find_task(self.store.last_run()["id"], "web")["reason"] or ""))
+        self.next_question(first)
+
+    def test_what_the_person_decides_meanwhile_is_not_overwritten(self):
+        """Flock was still measuring when they said "full", and its own answer arrived later."""
+        first = self.refining({**self.size("small"), "sleep": 4}, {"match": "SMALL sol más", "write": {"index.html": "v2"}, "reply": reply(summary="Entero")})
+        self.session.answer("1, más", first["id"])
+        self.wait(lambda: self.store.one("SELECT 1 x FROM events WHERE text LIKE 'Mejorando%'"))
+        time.sleep(1)
+        self.session.set_size("full")
+        self.assertIn("Entero", self.next_question(first)["text"])
+        self.assertEqual(self.events("Lo trato como cambio pequeño%"), 0)
+
+    def test_an_internal_error_does_not_lose_the_prototype_nor_what_they_said(self):
+        from unittest import mock
+        first = self.refining(self.size("full"), {"match": "SMALL sol más", "write": {"index.html": "v2"}, "reply": reply(summary="Ahora sí")})
+        with mock.patch("flock.common.io.copy_tree", side_effect=PermissionError("en uso")):
+            self.session.answer("1, más", first["id"])
+            second = self.next_question(first)
+        self.assertIn("en uso", second["text"])
+        self.session.answer("otra vez", second["id"])
+        self.assertIn("Ahora sí", self.next_question(second)["text"])

@@ -10,6 +10,7 @@ from flock.adapters import registry
 from flock.budget import probes
 from flock.budget.quota import Quota
 from flock.common import config as cfg, git, paths, ui
+from flock.control import windows
 from flock.setup import pack_admin
 from flock.setup.menu import describe_windows
 
@@ -32,6 +33,8 @@ def run(root: Path | None) -> int:
     except ValueError as exc:
         line(False, "Configuración", str(exc))
         return 1
+    reason = windows.why_not(config)
+    line(True if not reason else None, "Ventana de los agentes", reason, "Sin ella: flk watch, o flk view NOMBRE para seguir a uno")
     active = {n: a for n, a in config["accounts"].items() if a.get("enabled", True)}
     line(bool(active), "Cuentas", f"{len(active)} activas", "flk config")
     quota = Quota(config)

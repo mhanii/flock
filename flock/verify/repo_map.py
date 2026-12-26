@@ -74,11 +74,11 @@ def build(root: Path, *, scope: list[str] | None = None, max_chars: int = 6000) 
     if not names:
         return "(empty repo)"
     near = [n for n in names if not scope or scopes.allowed(n, scope)]
-    inside = set(near)
-    far = [n for n in names if n not in inside]
+    first = set(near)
+    far = [n for n in names if n not in first]
     lines, size, shown = [], 0, 0
     for name in [*near, *far]:
-        found = _symbols(Path(root) / name) if name in inside or len(names) <= 40 else []
+        found = _symbols(Path(root) / name) if name in first or len(names) <= 40 else []
         line = f"- {name}" + (f": {'; '.join(found)}" if found else "")
         if size + len(line) + 1 > max_chars:
             break

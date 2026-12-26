@@ -1,16 +1,23 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "PlanV1",
+  "title": "PlanV2",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "summary",
+    "interfaces",
     "tasks",
     "questions"
   ],
   "properties": {
     "summary": {
       "type": "string"
+    },
+    "interfaces": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     },
     "tasks": {
       "type": "array",

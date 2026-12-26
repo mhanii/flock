@@ -1,6 +1,7 @@
 """Terminal views of a run: a live feed that can answer questions, and a status table."""
 from __future__ import annotations
 
+import re
 import time
 
 from flock.common import exit_codes, io, ui
@@ -61,7 +62,7 @@ def status(session: Session) -> str:
 
 def render_question(q: dict) -> str:
     head = ui.paint("ALERTA" if q["type"] == "blocker" else "Pregunta", "bold", "red" if q["type"] == "blocker" else "yellow")
-    options = "".join(f"\n  {o}" if o.startswith(tuple("123456789")) else f"\n  {n}. {o}" for n, o in enumerate(q["options"], 1))
+    options = "".join(f"\n  {o}" if re.match(r"\d+\. ", o) else f"\n  {n}. {o}" for n, o in enumerate(q["options"], 1))
     return f"{head} {ui.paint(q['id'], 'dim')}\n{q['text']}{options}"
 
 
@@ -79,7 +80,7 @@ def follow(session: Session, *, since: int | None = None) -> int:
                 if e["kind"] in ("question", "blocker", "answer"):
                     continue
                 stamp = ui.paint(time.strftime("%H:%M:%S", time.localtime(e["ts"])), "dim")
-                print(f"{stamp}  {ui.paint(e['text'], *([_STYLE[e['kind']]] if e['kind'] in _STYLE else []))}", flush=True)
+                print(f"{stamp}  {ui.paint(ui.plain(e['text']), *([_STYLE[e['kind']]] if e['kind'] in _STYLE else []))}", flush=True)
             for q in mail.open_questions(store, run["id"]):
                 if q["id"] in seen:
                     continue
@@ -93,7 +94,10 @@ def follow(session: Session, *, since: int | None = None) -> int:
                 if q["type"] == "blocker":
                     reply = reply or "visto"
                 if reply:
-                    session.answer(reply, q["id"])
+                    try:
+                        session.answer(reply, q["id"])
+                    except ValueError as exc:  # Somebody answered it in another window while this one was waiting.
+                        print(f"{exc}. Se sigue con esa.")
                     session.ensure_supervisor()
                 elif q["kind"] == "merge":
                     print("El trabajo queda listo. Fusiona cuando quieras con: flk merge")

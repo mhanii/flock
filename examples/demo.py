@@ -1,4 +1,4 @@
-"""Prueba Flock sin gastar tokens: crea un proyecto temporal con agentes simulados y abre el panel.
+"""Prueba Flock sin gastar tokens: crea un proyecto temporal con agentes simulados, y abre su ventana y el panel.
 
     python examples/demo.py [--port 8765] [--no-open]
     python examples/demo.py --several      # además, otros ocho proyectos en situaciones distintas
@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["FLOCK_HOME"] = str(Path(tempfile.mkdtemp(prefix="flock-demo-")) / "home")
 
 from flock.common import config, git, io, paths  # noqa: E402
-from flock.control import mail, projects, web  # noqa: E402
+from flock.control import mail, projects, view, web  # noqa: E402
 from flock.control.session import Session  # noqa: E402
 
 
@@ -30,7 +30,7 @@ def task(key, title, what, scope, after=()):
             "verify": [["python", "-c", f"import {key}"]], "kind": "general", "difficulty": "normal", "role": None, "packs": [], "preview": None}
 
 
-PLAN = {"summary": "Reservas de pistas de pádel para el club", "questions": [], "tasks": [
+PLAN = {"summary": "Reservas de pistas de pádel para el club", "questions": [], "interfaces": ["reservas.huecos(fecha: date) -> dict[int, list[int]], horas libres por pista. La hace reservas"], "tasks": [
     task("reservas", "Reglas de reserva", "Calcula los huecos libres de cada pista y evita dos reservas a la misma hora.", ["reservas.py"]),
     task("avisos", "Avisos por correo", "Prepara el aviso de confirmación y el recordatorio del día anterior.", ["avisos.py"]),
     task("tarifas", "Tarifas y descuentos", "Precio por franja horaria, con descuento para socios.", ["tarifas.py"]),
@@ -147,6 +147,8 @@ def main() -> int:
     session = Session.here(create=True)
     session.start("Reservas de pistas de pádel para el club", level="L2" if a.approve else "L1")
     session.ensure_supervisor()
+    if not a.no_open and (said := view.open_window(session, session.store.last_run()["id"])):
+        print(said)
     if a.several:
         several(root.parent)
     return web.serve(session, port=a.port, open_browser=not a.no_open)

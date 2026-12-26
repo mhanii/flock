@@ -25,7 +25,7 @@ DEFAULTS: dict = {
     "permissions": "auto",
     "accounts": {},
     "work": {},
-    "roles": [],
+    "roles": ["architect", "backend", "frontend", "qa", "research", "security"],
     "packs": {},
     "quota": {"reserve_pct": 10, "warn_pct": 90, "refresh_s": 300, "strategy": "priority"},
     "limits": {"max_parallel": 3, "max_attempts": 4, "max_identical_errors": 3, "task_timeout_m": 30,
@@ -33,6 +33,7 @@ DEFAULTS: dict = {
     "critic": {"mode": "final", "rounds": 2},
     "verify": {"runner": "host", "image": "", "timeout_s": 300, "commands": [], "setup": []},
     "context": {"repo_map_chars": 6000, "log_lines": 60, "log_chars": 4000},
+    "view": {"window": True},  # One window per job, with a pane for each agent.
     "github": {"enabled": False, "poll_s": 45, "device": ""},
     "pricing": {},
 }
@@ -113,6 +114,8 @@ def validate(config: dict) -> list[str]:
         out.append("critic.mode debe ser off, final o task")
     if not is_rounds(config["critic"].get("rounds")):
         out.append("critic.rounds debe ser un número entero del 1 al 10")
+    if not isinstance(config["view"].get("window"), bool):
+        out.append("view.window debe ser true o false")
     if config["quota"].get("strategy") not in ("priority", "balance"):
         out.append("quota.strategy debe ser priority o balance")
     if config["verify"].get("runner") not in ("host", "docker"):

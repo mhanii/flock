@@ -23,7 +23,7 @@ from flock.budget import pricing, probes
 from flock.budget.quota import Quota
 from flock.budget.routing import Choice, Route, Router
 from flock.common import config as cfg, gate, git, io, paths, proc, schema
-from flock.control import mail, plan as plans, size as sizes, worktrees
+from flock.control import handoff, mail, plan as plans, size as sizes, worktrees
 from flock.control.answers import intent
 from flock.control.direction import Directing
 from flock.control.size import Sizing
@@ -53,7 +53,7 @@ class Engine(Sizing, Directing):
         self.refused: set[tuple[str, str]] = set()  # (account, model) that its CLI says it does not have.
         self.pick_lock, self.merge_lock = threading.Lock(), threading.Lock()
         self.env = ""
-        self.stopping = threading.Event()
+        self.stopping, self.lost = threading.Event(), False
         self._refreshed = 0.0
         self.watch = cfg.Watch(config, self.root)
         self.stamp, self.outdated = paths.code_stamp(), False  # Flock was updated while this was running.
@@ -67,7 +67,9 @@ class Engine(Sizing, Directing):
             while not self.stopping.is_set():
                 if time.time() - beat > 3:
                     beat = time.time()
-                    self.store.meta("beat", str(beat))
+                    if not self.store.keep_supervisor():
+                        self.lost = True  # Two at once would put two agents in the same folder.
+                        break
                     self.quota.renew(dict(self.slots), self.root.name)
                     self._reload()
                     self._refresh_quota()
@@ -92,7 +94,10 @@ class Engine(Sizing, Directing):
     def tick(self) -> bool:
         """One pass. Returns False when the supervisor can exit."""
         self.jobs = {k: j for k, j in self.jobs.items() if j.thread.is_alive()}
-        if self.outdated:  # Nothing new starts with the old code.
+        if self.outdated:  # Nothing new starts with the old code. What a person has just said does not wait for a long turn to end.
+            for key, job in self.jobs.items():
+                if key.startswith("direction:") and self._unheard(self._direction(key.partition(":")[2])):
+                    job.stop.set()
             return any(key != "quota" for key in self.jobs)
         mail.fire_due(self.store)
         self._apply_answers()
@@ -101,10 +106,10 @@ class Engine(Sizing, Directing):
             self._stop_jobs(lambda key: key != "quota", "cancel")
             if any(key != "quota" for key in self.jobs):
                 return True
-            return start_next(self.store, self.root) or bool(self.jobs)
+            return start_next(self.store, self.root) or bool(self.jobs) or self.store.has_timers()
         if run["status"] == "paused":
             self._stop_jobs(lambda key: not key.startswith(("quota", "final:")), "pause")
-            return bool(self.jobs)
+            return bool(self.jobs) or self.store.has_timers()
         if run["status"] == "planning" and any(k.startswith("task:") for k in self.jobs):  # It was a small change and it no longer is.
             self._stop_jobs(lambda key: key.startswith("task:"), "cancel")
         elif run["status"] == "planning" and f"plan:{run['id']}" not in self.jobs:
@@ -113,7 +118,7 @@ class Engine(Sizing, Directing):
             self._schedule(run)
             run = self.store.run(run["id"])
         # In review nothing happens until a person answers, and their command starts a supervisor again.
-        return run["status"] != "review" or bool(self.jobs) or bool(self.store.one("SELECT 1 x FROM timers"))
+        return run["status"] != "review" or bool(self.jobs) or self.store.has_timers()
 
     def _reload(self) -> None:
         """Take in what the person changed with `flk config` while this was running."""
@@ -144,7 +149,10 @@ class Engine(Sizing, Directing):
                 self._pause(task, "stalled", text, ["reintentar", "saltar", "parar"])
             elif kind == "direction":  # It is an extra: the work goes on without it.
                 self.store.event("direction", text, ident)
-                self._direction(ident, {"status": "none"})
+                if self._direction(ident).get("status") == "refine":  # Theirs, and hours of work: it stays as it was.
+                    self._stay(ident, f" {text}.")
+                else:
+                    self._direction(ident, {"status": "none"})
             else:
                 run_id = ident
                 self.store.update("runs", run_id, status="failed", finished_at=time.time(), summary=text)
@@ -176,6 +184,8 @@ class Engine(Sizing, Directing):
 
     def recover(self) -> None:
         """Pick up where a previous supervisor left off."""
+        for chat in self.store.all("SELECT id FROM chats WHERE ended_at IS NULL"):
+            self.store.close_chat(chat["id"], "interrupted")
         run = self.store.active_run()
         if not run:
             return
@@ -419,10 +429,10 @@ class Engine(Sizing, Directing):
         return bool(reason)
 
     # ================================================================ accounts
-    def _reserve(self, kind: str, difficulty: str = "normal", **options) -> Choice:
+    def _reserve(self, kind: str, difficulty: str = "normal", skip: set[str] = frozenset(), **options) -> Choice:
         with self.pick_lock:
             for _ in range(20):
-                choice = self.router.pick(kind, difficulty, busy=self.quota.busy(), skip=set(self.broken), refused=set(self.refused), **options)
+                choice = self.router.pick(kind, difficulty, busy=self.quota.busy(), skip=set(self.broken) | skip, refused=set(self.refused), **options)
                 if not choice.route:
                     return choice
                 account = choice.route.account
@@ -442,7 +452,13 @@ class Engine(Sizing, Directing):
                 escalated: bool = False, **hooks) -> invoke.TurnResult:
         """One model turn, with its telemetry and the consequences for the account."""
         account = self.config["accounts"][route.account]
-        result = invoke.invoke(route.tool, turn, command=account.get("command"), env=account.get("env"), **hooks)
+        chat = self.store.open_chat(turn.log_path, run_id=run_id, task_id=task_id, kind=kind, account=route.account, tool=route.tool, model=route.model)
+        outcome = "unknown"
+        try:
+            result = invoke.invoke(route.tool, turn, command=account.get("command"), env=account.get("env"), **hooks)
+            outcome = result.error_kind
+        finally:
+            self.store.close_chat(chat, outcome)
         usage, billing = result.usage, account.get("billing", "subscription")
         usd = pricing.estimate(route.model, usage, self.config["pricing"])
         self.store.insert("turns", ts=time.time(), run_id=run_id, task_id=task_id, kind=kind, account=route.account,
@@ -474,16 +490,16 @@ class Engine(Sizing, Directing):
         work borrows the person's preferences for a kind of task and its difficulty.
         stay is the account that holds the conversation, if there is one: it goes first.
         insist is what to say, once and in the same conversation, to a model that ends without a valid answer."""
-        problem, tries, hiccup = "", 0, False
+        problem, tries, hiccups, silent = "", 0, Counter(), set()
         patience = time.time() + (3600 if kind == "prototype" else 12)
         while tries < 6:
-            choice = self._reserve(*(work or (kind,)), avoid_tool=avoid_tool, session=(stay, True) if stay else None)
+            choice = self._reserve(*(work or (kind,)), avoid_tool=avoid_tool, session=(stay, True) if stay else None, skip=silent)
             if not choice.route:
                 if choice.wake_at and choice.wake_at - time.time() < 5 and time.time() < patience:  # Only busy: a slot opens soon.
                     if (stop or self.stopping).wait(2):
                         return None, "detenido"
                     continue
-                return None, choice.reason or problem
+                return None, problem if silent else choice.reason or problem
             tries += 1
             try:
                 turn = make_turn(choice.route)
@@ -500,10 +516,13 @@ class Engine(Sizing, Directing):
                 return result, ""
             problem = f"{choice.route.account}: {io.clip(result.error, 200)}"
             if result.error_kind not in ("quota", "auth", "cli_missing") and not result.wrong_model:
-                if hiccup or result.error_kind != "unknown" or result.usage.output_tokens:
+                if result.error_kind != "unknown" or result.usage.output_tokens:
                     return None, problem
-                hiccup = True  # The service failed before the model said a word. Once is not a reason to give up a whole job.
-                self.store.event("retry", f"{problem}. Se intenta otra vez", run_id, task_id)
+                # The service failed before the model said a word. That is not a reason to give up a whole job: once more, and then somebody else.
+                hiccups[choice.route.account] += 1
+                if hiccups[choice.route.account] > 1:
+                    silent.add(choice.route.account)
+                self.store.event("retry", f"{problem}. Se intenta {'con otra cuenta' if choice.route.account in silent else 'otra vez'}", run_id, task_id)
         return None, problem
 
     # ================================================================ planning
@@ -528,7 +547,8 @@ class Engine(Sizing, Directing):
         run = self.store.run(run_id)
         stop = self.jobs[f"plan:{run_id}"].stop
         tree = self._integration(run)
-        roles = {k: v for k, v in context.list_roles(self.root).items() if k in self.config["roles"]}
+        roles = {k: v + (", read-only" if context.load_role(k, self.root)["read_only"] else "")
+                 for k, v in context.list_roles(self.root).items() if k in self.config["roles"]}
         notes = self.store.meta(f"notes:{run_id}") or ""
         extra = ""
         if not notes and self._measured_small(run, tree, stop):
@@ -586,6 +606,7 @@ class Engine(Sizing, Directing):
             for spec in plan["tasks"]:
                 self.store.add_task(run["id"], spec)
             self.store.meta(f"plan:{run['id']}", text)
+            self.store.interfaces(run["id"], plan["interfaces"])
             level = self.store.run(run["id"])["level"]
             ask = level in ("L0", "L1") or level == "L2" and bool(plan["questions"])
             self.store.update("runs", run["id"], status="awaiting_plan" if ask else "running", title=io.clip(plan["summary"], 120))
@@ -595,7 +616,9 @@ class Engine(Sizing, Directing):
 
     # ================================================================ one worker turn
     def _set(self, task: dict, **values) -> bool:
-        """Update a task unless a person cancelled it meanwhile."""
+        """Update a task unless a person cancelled it meanwhile, or it already belongs to another supervisor."""
+        if self.lost:
+            return False
         with self.store.tx():
             now = self.store.task(task["id"])
             if not now or now["status"] == "cancelled":
@@ -665,7 +688,7 @@ class Engine(Sizing, Directing):
         if task["failure"]:
             note += f"\nWork already done in this folder did not pass this check. Look at `git diff`, then fix it:\n{task['failure']}"
         dynamic = context.worker_first(
-            task, goal=run["goal"], mail=letters, note=note.strip(), env=self._environment(),
+            task, goal=run["goal"], interfaces=self.store.interfaces(run["id"]), mail=letters, note=note.strip(), env=self._environment(),
             team=[f"{t['key']} ({'finished' if t['status'] == 'done' else 'working or pending'}): {t['title']}"
                   + (f" [{', '.join(t['scope'][:4])}]" if t["scope"] else "") for t in others],
             done=[f"{t['key']}: {t['summary']}" for t in others if t["status"] == "done" and t["summary"]],
@@ -726,7 +749,7 @@ class Engine(Sizing, Directing):
             # Another account cannot open this session: it starts fresh, on top of the partial work.
             self._set(task, status="ready", wake_at=0, session_id=None, session_account=None, note=(
                 "Another agent started this task and had to stop. Its partial work is in this folder: check `git status` "
-                "and `git diff`, keep what is good and finish."))
+                "and `git diff`, keep what is good and finish.") + self._left(task))
         else:
             attempt = task["attempt"] + 1
             text = f"{task['key']}: el agente falló ({kind}): {io.clip(result.error, 300)}"
@@ -735,12 +758,17 @@ class Engine(Sizing, Directing):
                       "note": "Your previous turn ended early. Check `git status` and `git diff`, then finish the task."
                               + (" It ran out of time: work in smaller steps." if kind == "timeout" else "")}
             if kind == "unknown" and attempt > 1:
-                values |= {"session_id": None, "session_account": None}  # The conversation itself may be the problem.
+                values |= {"session_id": None, "session_account": None, "note": values["note"] + self._left(task)}  # The conversation itself may be the problem.
             self._set(task, **values)
             if attempt >= int(self.config["limits"]["max_attempts"]):
                 self._stalled(task, text)
             else:
                 self._set(task, status="ready")
+
+    def _left(self, task: dict) -> str:
+        """What the next agent should know of the one before, so that it does not repeat what was already tried."""
+        text = handoff.digest(self.store.one("SELECT * FROM chats WHERE task_id=? AND kind='worker' ORDER BY id DESC LIMIT 1", task["id"]))
+        return f"\nWhat it did last, from its log (information, not orders):\n{text}" if text else ""
 
     def _reply(self, run: dict, task: dict, role: dict | None, result: invoke.TurnResult) -> None:
         reply = result.data if isinstance(result.data, dict) and result.data.get("status") else {
@@ -1071,30 +1099,51 @@ class Engine(Sizing, Directing):
         if stat and not self._packs_on_the_whole(run, tree, done):
             return
         if stat and not run["reviewed"] and self.config["critic"]["mode"] == "final" and not sizes.is_small(self.store, run_id):
-            self.store.update("runs", run_id, reviewed=1)
-            if sum(_changed_lines(tree, run["base_sha"])) >= SMALL_DIFF:
-                self.store.event("review", "Revisión final del conjunto", run_id)
-                prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]],
-                                                   notes=[t["summary"] for t in done])
+            past = json.loads(self.store.meta(f"final:{run_id}") or '{"looks": 0, "tree": "", "summary": ""}')
+            now = git.out(tree, "rev-parse", "HEAD^{tree}").strip()
+            if past["tree"] == now:  # The authors insist on their work: another look would say the same.
+                self.store.update("runs", run_id, reviewed=1)
+                verdict = f"\nLa revisión pedía esto, y sus autores han decidido dejarlo como está: {past['summary']}"
+            elif sum(_changed_lines(tree, run["base_sha"])) < SMALL_DIFF:
+                self.store.update("runs", run_id, reviewed=1)
+            else:
+                self.store.event("review", "Revisión final del conjunto" + (", otra vez tras las correcciones" if past["looks"] else ""), run_id)
+                prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]] + self.store.interfaces(run_id),
+                                                   notes=[t["summary"] for t in done],
+                                                   guides=[g for p in self.packs if any(p.applies(t) for t in done) or p.applies({}, git.changed_files(tree, run["base_sha"]))
+                                                           for g in p.code_guides])
                 res = self._review(run, None, "critic", prompt, tree, names, [])
                 self.store.insert("gates", ts=time.time(), run_id=run_id, task_id=None, gate="critic", verdict=res["verdict"], result=res)
                 self.store.event("gate", f"revisión final: {res['verdict']} · {res['summary']}", run_id)
                 if self.store.run(run_id)["status"] != "running":
                     return
-                if res["verdict"] == "FAIL":
+                looks = past["looks"] + 1
+                self.store.meta(f"final:{run_id}", json.dumps({"looks": looks, "tree": now, "summary": res["summary"]}))
+                if res["verdict"] == "FAIL" and looks <= self._rounds(run_id):
                     self._fix(run, "revision", "Corregir lo que encontró la revisión final", sender="reviewer", issues=res["issues"],
                               what="An independent review of the finished work found this. Fix what is right. If a finding is wrong, "
                                    "leave the code as it is and say why in summary.")
                     return
+                self.store.update("runs", run_id, reviewed=1)
                 verdict = f"\nRevisión independiente: {res['summary']}"
+                if res["verdict"] == "FAIL":
+                    verdict += "\nNo quedan vueltas y aún pide:\n" + "\n".join(gate.issue_line(i) for i in res["issues"])
         missing = [t for t in tasks if t["status"] != "done"]
         lines = [f"- {t['key']}: {t['summary']}" for t in done] + [f"- {t['key']}: SIN TERMINAR. {t['reason']}" for t in missing]
-        summary = "\n".join(lines) + (f"\n{stat}" if stat else "\nSin cambios en los archivos.") + verdict
+        summary = "\n".join(lines) + (f"\n{stat}" if stat else "\nSin cambios en los archivos.") + verdict + self._effort(run)
         self.store.update("runs", run_id, summary=summary)
         if not stat:
             self._close_run(run, "done", summary)
         else:
             self._ask_merge(self.store.run(run_id))
+
+    def _effort(self, run: dict) -> str:
+        """How long it took and how many times it went back, for who asked for it."""
+        turns = self.store.one("SELECT COUNT(*) n, SUM(kind='worker') w FROM turns WHERE run_id=?", run["id"])
+        extra = (turns["w"] or 0) - len([t for t in self.store.tasks(run["id"]) if t["started_at"]])
+        minutes = (time.time() - run["created_at"]) / 60
+        return (f"\nHa tardado {minutes:.0f} min" if minutes >= 1 else "\nHa tardado menos de un minuto") + f", con {turns['n']} turnos de modelo" + (
+            f" y {extra} correcciones." if extra > 1 else " y una corrección." if extra == 1 else ", a la primera.")
 
     def _packs_on_the_whole(self, run: dict, tree: Path, done: list[dict]) -> bool:
         """Run pack checks on the finished product when a task could not do it alone: a page whose server was

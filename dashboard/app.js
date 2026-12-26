@@ -137,13 +137,16 @@ function newWork(title) {
     event.preventDefault();
     const goal = (drafts.get("goal") || "").trim();
     if (!goal) { $("goal").focus(); return; }
-    if (await act({ action: "start", goal }, "En marcha")) drafts.delete("goal");
+    if (await act({ action: "start", goal, size: drafts.get("size") || null }, "En marcha")) { drafts.delete("goal"); drafts.delete("size"); }
   };
   return h("form", { class: "new", onsubmit: start },
     h("label", { for: "goal" }, title),
     field("goal", title, "Una API de reservas con pruebas, un bot que resuma correos, una web para mi estudio…", 4),
-    h("div", { class: "row" }, h("button", { class: "ink" }, "Planificar"),
-      h("span", { class: "muted" }, "Verás el plan antes de que nadie toque el código.")));
+    h("div", { class: "row" }, h("button", { class: "ink" }, "Empezar"),
+      h("label", { class: "size" }, "Tamaño ", h("select", { onchange: (e) => drafts.set("size", e.target.value) },
+        [["", "que lo decida Flock"], ["small", "cambio pequeño"], ["full", "proceso completo"]].map(([value, text]) =>
+          h("option", { value, selected: value === (drafts.get("size") || "") || null }, text)))),
+      h("span", { class: "muted" }, "Un cambio pequeño va directo a un agente. En lo demás verás el plan antes de que nadie toque el código.")));
 }
 
 function need(q) {

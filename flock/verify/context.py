@@ -37,13 +37,14 @@ PLANNER = """You plan work for a small team of coding agents. Read what you need
 
 - Use the fewest tasks that make sense. A small goal is one task. Split only when parts can really be built at the same time or need different skills. Never more than 8.
 - Each task is a complete piece that one agent can finish and prove, including its tests. No tasks for "setup", "documentation" or "final testing" on their own unless the goal asks for it.
-- key: short kebab-case. what: precise instructions, with the interfaces other tasks depend on (names, signatures, routes, data shapes), so parallel workers agree without talking.
+- key: short kebab-case. what: precise instructions.
+- interfaces: whatever two or more tasks must agree on, so that parallel workers fit together without talking: exact names, signatures, routes, data shapes, errors and units, and which task builds each one. One per line. Every worker reads them. [] with a single task.
 - scope: folders or files the task may touch. Tasks that run in parallel must not overlap. If two tasks need the same file, make one depend on the other.
 - depends_on: keys whose finished code is needed. Leave it empty whenever a clear interface is enough.
 - verify: commands that prove it works, each one a list of arguments. There is no shell: no pipes, &&, redirections or variables. Use tools listed in Environment. They must exit by themselves and fail when the work is wrong.
 - acceptance: 2 to 5 checks a user would care about.
 - kind: what the task is mostly about: frontend, backend, data, tests, docs, or general when none fits. difficulty: "advanced" only when a cheaper model would probably get it wrong (subtle logic, concurrency, security, rich interaction, a visual design that matters). Most tasks are "normal". The human has chosen a model for each combination, so do not name models.
-- role: one of the available roles only if it helps, otherwise null. packs: the available packs that apply, otherwise [].
+- role: the available role that fits the task, or null if none does. The human sees it as the name of the agent. A read-only one changes no files: only for a question that must be answered before building. packs: the available packs that apply, otherwise [].
 - preview: for a UI, the server command with {port}, its url with {port} and the routes. Put it in the task after which it can be opened, usually the one that builds the server. null otherwise.
 - questions: at most 2, only if the answer would change the plan. Otherwise make a sensible choice and state it in summary.
 - summary: one sentence that names the result, like a commit title ("Booking API with tests"), plus any choice you made for the human.
@@ -101,13 +102,15 @@ def worker_static(role: dict | None, packs: list) -> str:
 
 
 def worker_first(task: dict, *, goal: str, team: list[str], done: list[str], repo_map: str, env: str,
-                 extra: list[str], mail: str = "", note: str = "") -> str:
+                 extra: list[str], mail: str = "", note: str = "", interfaces: list[str] = ()) -> str:
     lines = [f"Task: {task['key']}", f"Title: {task['title']}"]
     if goal and goal != task["what"]:
         lines.append(f"Overall goal, for context only: {goal}")
     lines += ["", "What to do:", task["what"]]
     if task.get("acceptance"):
         lines += ["", "Acceptance:", _bullets(task["acceptance"])]
+    if interfaces:
+        lines += ["", "Agreed by the whole team. Build exactly this. If something here cannot work, send a decision to the workers it affects:", _bullets(interfaces)]
     lines += ["", "Scope: " + (", ".join(task.get("scope") or []) or "whole repo")]
     if task.get("verify"):
         lines += ["Verify:", _bullets([" ".join(c) for c in task["verify"]])]

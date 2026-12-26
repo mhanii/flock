@@ -35,6 +35,11 @@ class Pack:
         name = self.manifest.get("rules")
         return (self.path / name).read_text(encoding="utf-8").strip() if name else ""
 
+    @property
+    def code_guides(self) -> list[str]:
+        """What the final code review should also know about this kind of work."""
+        return [(self.path / f).read_text(encoding="utf-8").strip() for f in self.manifest.get("code_review", [])]
+
     def applies(self, task: dict, changed: list[str] = ()) -> bool:
         """The planner asked for it, or the change touches the kind of file the pack is about."""
         return self.id in (task.get("packs") or []) or any(
@@ -63,6 +68,8 @@ class Pack:
         return self.manifest.get("direction")
 
     def direct(self, step: str, cwd: Path, values: dict, timeout: float = 240) -> proc.Done:
+        if values.get("note_file"):  # What a person says can be longer than a command line.
+            io.atomic_write_text(Path(values["note_file"]), values.get("note") or "")
         return self.run(self.direction[step], cwd, values, timeout)
 
     def run_gate(self, spec: dict, cwd: Path, values: dict) -> dict:
