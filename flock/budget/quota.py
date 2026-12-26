@@ -157,6 +157,8 @@ class Quota:
             pool, hours = w.get("pool", "default"), float(w.get("hours", 0) or 0)
             used, since = float(w.get("used_pct", 0)), io.parse_iso(w.get("set_at")) or 0.0
             resets = io.parse_iso(w.get("resets_at"))
+            if hours and not resets:  # Nobody said when it starts again: it began when it was written, or it slides.
+                resets, since = (since + hours * 3600, since) if since else (None, now - hours * 3600)
             if resets and resets <= now:
                 used, since = 0.0, resets
                 if hours:

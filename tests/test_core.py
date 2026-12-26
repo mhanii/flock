@@ -181,6 +181,15 @@ class Money(unittest.TestCase):
         self.assertAlmostEqual(self.quota.windows("m")[0]["used_pct"], 90)
         self.assertEqual(self.quota.windows("m", now=time.time() + 7200)[0]["used_pct"], 0)
 
+    def test_a_manual_window_without_a_reset_time_also_rolls(self):
+        self.config["accounts"]["m"]["windows"] = [{"name": "5h", "hours": 5, "limit_tokens": 1000}]
+        now = time.time()
+        self.quota.record_usage("m", "default", "mock", "p", 1000, 0, 0, 0)
+        self.assertEqual(self.quota.windows("m", now=now + 60)[0]["used_pct"], 100)
+        self.assertEqual(self.quota.windows("m", now=now + 6 * 3600)[0]["used_pct"], 0)
+        self.config["accounts"]["m"]["windows"] = [{"name": "5h", "hours": 5, "used_pct": 80, "set_at": io.iso(now)}]
+        self.assertEqual([self.quota.windows("m", now=now + h * 3600)[0]["used_pct"] for h in (1, 6)], [80, 0])
+
 
     def who(self, *args, **kw):
         return str(self.router.pick(*args, **kw).route)
