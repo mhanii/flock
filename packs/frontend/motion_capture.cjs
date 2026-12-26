@@ -319,6 +319,13 @@ async function difference(browser, one, two) {
 }
 
 // Everything up to the moment before the trigger. Returns the trigger's element, null if the page has none.
+// Somebody arrives: some pages wait for the pointer to begin. It ends at the edge, where it covers nothing.
+async function arrive({ page, tick }) {
+  const { width, height } = page.viewportSize();
+  for (let i = 0; i <= 10; i++) { await page.mouse.move(width * (0.35 + 0.03 * i), height * (0.6 - 0.02 * i)); await tick(); }
+  await page.mouse.move(width - 2, height * 0.5);
+}
+
 async function ready(run, beat) {
   const { page, freeze, tick } = run;
   await page.goto(run.url, { waitUntil: "load", timeout: 30000 });
@@ -327,6 +334,8 @@ async function ready(run, beat) {
   await page.evaluate(() => document.fonts.ready.then(() => null));
   await freeze();
   for (let i = 0; i < 60; i++) if ((await tick(48)).quiet > 400) break;  // Let the entrance finish first.
+  await arrive(run);
+  for (let i = 0; i < 60; i++) if ((await tick(48)).quiet > 400) break;
   if (beat.trigger === "scroll") return true;
   const el = await target(page, beat);
   if (el) await el.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
@@ -347,13 +356,17 @@ async function play(run, beat, { shots = [], again = 0, take = null } = {}) {
   const wanted = [...shots];
   const limit = limitOf(beat);
   let state = { now: zero, quiet: 0, running: true };
-  let repeated = !again;
+  let repeated = !again, visited = beat.trigger !== "load";
   while (state.now - zero < limit) {
     state = await tick(state.now - zero < 2500 ? STEP : 2 * STEP);
     const t = state.now - zero;
+    if (!visited && t >= 1100) {  // An entrance that has not begun by itself may be waiting for a visitor.
+      visited = true;
+      if (!(await page.evaluate(id => window.__cap.report(id).elements.some(e => e.start !== null), beat.id || null))) { await arrive(run); state = await tick(); }
+    }
     if (!repeated && t >= again) { repeated = true; await fire(run, beat, el).catch(() => {}); }
     while (take && wanted.length && t >= wanted[0]) await take(`${wanted.shift()} ms`);
-    if (repeated && !wanted.length && state.quiet > (beat.id ? QUIET : 1600) && !state.running && t > (beat.duration_ms || (beat.id ? 0 : 2000)) * 0.5 + QUIET) break;
+    if (repeated && !wanted.length && visited && state.quiet > (beat.id ? QUIET : 1600) && !state.running && t > (beat.duration_ms || (beat.id ? 0 : 2000)) * 0.5 + QUIET) break;
   }
   if (take) await take("at rest");
   const report = await page.evaluate(id => window.__cap.report(id), beat.id || null);
