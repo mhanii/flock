@@ -20,6 +20,7 @@ class Usage:
     cached_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float | None = None
+    context_tokens: int = 0  # What the last call had to read: how long the conversation is. 0 if the CLI does not say.
 
     def add(self, input_tokens=0, cached_tokens=0, output_tokens=0) -> None:
         self.input_tokens += int(input_tokens or 0)
@@ -114,12 +115,28 @@ def _shell_body(command: str | None) -> str:
 
 
 class Agy(Stream):
+    def __init__(self):
+        super().__init__()
+        self.calls: dict[int, dict] = {}  # Usage by step. The final total is that of the whole conversation, earlier turns included.
+        self.total: dict = {}
+
+    def finish(self):
+        for u in self.calls.values() or [self.total]:
+            cached = u.get("cache_read_tokens") or 0
+            read = (u.get("input_tokens") or 0) + cached
+            self.out.usage.add(read, cached, u.get("output_tokens"))
+            self.out.usage.context_tokens = read if self.calls else 0
+        self.calls, self.total = {}, {}
+        return super().finish()
+
     def event(self, e):
         kind = e.get("event")
         if e.get("conversation_id"):
             self.out.session_id = e["conversation_id"]
         if kind == "step_update":
             step = e.get("step_update") or {}
+            if isinstance(step.get("usage"), dict):
+                self.calls[step.get("step_index", len(self.calls))] = step["usage"]
             if step.get("step_type") == "tool" and step.get("state") == "ACTIVE":
                 info = step.get("tool_info") or {}
                 return f"{step.get('tool_name') or info.get('name') or 'tool'}: {_detail(info.get('parameters'))}"
@@ -129,9 +146,7 @@ class Agy(Stream):
             self.out.text = r.get("response") or ""
             if isinstance(r.get("structured_output"), dict):
                 self.out.structured = r["structured_output"]
-            u = r.get("usage") or {}
-            cached = u.get("cache_read_tokens") or 0
-            self.out.usage.add((u.get("input_tokens") or 0) + cached, cached, u.get("output_tokens"))
+            self.total = r.get("usage") or {}
             if r.get("status") != "SUCCESS":
                 self.out.error = str(r.get("error") or r.get("status") or "agy failed")
         return None
@@ -163,7 +178,8 @@ class Claude(Stream):
         if kind == "assistant":
             step, message = None, e.get("message") or {}
             if message.get("id") and isinstance(message.get("usage"), dict):
-                self.messages[message["id"]] = message["usage"]
+                u = self.messages[message["id"]] = message["usage"]
+                self.out.usage.context_tokens = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
             for block in (e.get("message") or {}).get("content") or []:
                 if not isinstance(block, dict):
                     continue
@@ -206,6 +222,7 @@ class OpenCode(Stream):
             tokens = part.get("tokens") or {}
             cached = (tokens.get("cache") or {}).get("read") or 0
             self.out.usage.add((tokens.get("input") or 0) + cached, cached, tokens.get("output"))
+            self.out.usage.context_tokens = (tokens.get("input") or 0) + cached
             if part.get("cost"):
                 self.out.usage.cost_usd = (self.out.usage.cost_usd or 0) + float(part["cost"])
         return None

@@ -464,7 +464,7 @@ class Engine(Sizing, Directing):
         self.store.insert("turns", ts=time.time(), run_id=run_id, task_id=task_id, kind=kind, account=route.account,
                           tool=route.tool, model=route.model, effort=route.effort, billing=billing, input=usage.input_tokens,
                           cached=usage.cached_tokens, output=usage.output_tokens, usd=usd, duration_s=result.duration_s,
-                          outcome=result.error_kind, escalated=int(escalated))
+                          outcome=result.error_kind, escalated=int(escalated), context=usage.context_tokens)
         self.quota.record_usage(route.account, route.pool, route.model, self.root.name, usage.input_tokens,
                                 usage.cached_tokens, usage.output_tokens, usd)
         if result.error_kind == "quota":
@@ -706,6 +706,9 @@ class Engine(Sizing, Directing):
             role = context.load_role(task["role"], self.root)
             resumed = bool(task["session_id"]) and task["session_account"] == route.account \
                 and registry.get(route.tool)["capabilities"]["resume"]
+            if resumed and task["failure"] and self._too_long(task):
+                resumed, task["note"] = False, task["note"] + self._left(task)
+                self.store.event("fresh", f"{task['key']} corrige en una conversación nueva, con un resumen: la anterior era ya muy larga", run["id"], task_id)
             inbox = mail.take(self.store, run["id"], task["key"])
             prompt = self._prompt(run, task, role, inbox, resumed)
             self.store.event("turn", f"{task['key']} {'continúa' if resumed else 'empieza'} en {route}"
@@ -764,6 +767,12 @@ class Engine(Sizing, Directing):
                 self._stalled(task, text)
             else:
                 self._set(task, status="ready")
+
+    def _too_long(self, task: dict) -> bool:
+        """Every step reads the whole conversation again, so a long one makes each correction expensive."""
+        limit = int(self.config["context"]["fresh_above"] or 0)
+        last = self.store.one("SELECT context FROM turns WHERE task_id=? AND kind='worker' ORDER BY id DESC LIMIT 1", task["id"])
+        return bool(limit and last and (last["context"] or 0) > limit)
 
     def _left(self, task: dict) -> str:
         """What the next agent should know of the one before, so that it does not repeat what was already tried."""
