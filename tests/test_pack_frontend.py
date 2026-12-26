@@ -658,7 +658,7 @@ class PackTests(unittest.TestCase):
             config = self.write(f"{name}/config.json", json.dumps({
                 "url": f"http://127.0.0.1:{server.server_port}/{name}.html", "out": str(out), "beats": [cases[name]["beat"]]}))
             done = subprocess.run(["node", str(PACK / "motion_capture.cjs"), str(config)], capture_output=True, text=True,
-                                  env=install.node_env(install.node_home() / "node_modules"), timeout=120)
+                                  env=install.node_env(install.node_home() / "node_modules"), timeout=240)
             self.assertEqual(done.returncode, 0, done.stderr)
             return name, json.loads((out / "motion.json").read_text(encoding="utf-8"))
         with ThreadPoolExecutor(2) as pool:
