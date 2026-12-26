@@ -452,6 +452,7 @@ class Engine(Sizing, Directing):
                 escalated: bool = False, **hooks) -> invoke.TurnResult:
         """One model turn, with its telemetry and the consequences for the account."""
         account = self.config["accounts"][route.account]
+        turn = replace(turn, skills=self.config["context"]["skills"])
         chat = self.store.open_chat(turn.log_path, run_id=run_id, task_id=task_id, kind=kind, account=route.account, tool=route.tool, model=route.model)
         outcome = "unknown"
         try:

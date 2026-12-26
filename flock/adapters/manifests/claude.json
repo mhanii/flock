@@ -13,7 +13,7 @@
     "--permission-prompts",
     "none",
     "--disallowedTools",
-    "SendMessage,ListAgents,RemoteTrigger,CronCreate,CronDelete,CronList,ScheduleWakeup,PushNotification,EnterWorktree,ExitWorktree",
+    "SendMessage,ListAgents,RemoteTrigger,CronCreate,CronDelete,CronList,ScheduleWakeup,PushNotification,EnterWorktree,ExitWorktree,Workflow,ReportFindings{no_skills}",
     "{permissions}",
     "{model}",
     "{effort}",

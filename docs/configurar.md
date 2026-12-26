@@ -265,6 +265,17 @@ commands = [["npm", "test"], ["npm", "run", "lint"]]
 setup = [["npm", "ci"]]     # si no se pone, Flock instala las dependencias de Node por su cuenta
 ```
 
+Si el proyecto tiene skills propias en `.claude/skills`, actívalas ahí también:
+
+```toml
+[context]
+skills = true               # por defecto, false
+```
+
+Sin eso, los agentes de Claude Code no pueden usar por su cuenta las skills instaladas, ni las del proyecto ni las del equipo. La lista de todas ellas se carga
+en cada conversación, y con muchas instaladas son miles de tokens. No afecta a los packs de Flock ni a tu `CLAUDE.md`. Al activarlas vuelven también las del
+equipo. `Workflow` y `ReportFindings`, dos herramientas de Claude Code que Flock no necesita, siguen quitadas.
+
 Ese archivo no puede añadir cuentas ni quitar los permisos: clonar un repositorio ajeno no le da acceso a nada.
 
 ### Qué hace cada permiso

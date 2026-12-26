@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from flock.adapters import invoke, streams
+from flock.adapters import invoke, registry, streams
 from flock.budget.quota import Quota
 from flock.common import config, git, paths
 from flock.control import handoff, mail
@@ -225,6 +225,36 @@ class Spending(TeamTest):
         self.question("merge")
         turns = self.store.all("SELECT input, cached, output FROM turns WHERE kind='worker' ORDER BY id")
         self.assertEqual([tuple(t.values()) for t in turns], [(1000, 100, 10), (2000, 1500, 20)])
+
+
+class InstalledSkills(TeamTest):
+    def tools_off(self) -> set[str]:
+        """What Claude is told not to use in a real job of this project."""
+        seen, build = [], registry.build_argv
+
+        def watch(manifest, command, **more):
+            argv = build(registry.get("claude"), "claude", **more)
+            seen.append(set(argv[argv.index("--disallowedTools") + 1].split(",")))
+            return build(manifest, command, **more)
+        self.agents({"match": "Task: a", "write": {"a.py": "ok = True\n"}, "reply": reply()})
+        with mock.patch.object(registry, "build_argv", watch):
+            self.session.start("x", plan=plan(task("a")))
+            self.start_engine()
+            self.question("merge")
+        self.assertTrue(seen)
+        return seen[0]
+
+    def test_they_are_off(self):
+        off = self.tools_off()
+        self.assertLessEqual({"Skill", "Workflow", "ReportFindings", "SendMessage"}, off)
+        self.assertNotIn("Agent", off)
+
+    def test_a_project_can_turn_them_on(self):
+        (self.repo / "flock.toml").write_text("[context]\nskills = true\n", encoding="utf-8")
+        self.session.config.update(config.load(self.repo))
+        off = self.tools_off()
+        self.assertNotIn("Skill", off)
+        self.assertLessEqual({"Workflow", "ReportFindings"}, off)
 
 
 class Guard(unittest.TestCase):

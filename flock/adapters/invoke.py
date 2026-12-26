@@ -56,6 +56,7 @@ class Turn:
     permission: str = "auto"
     timeout_s: float = 1200
     log_path: Path | None = None
+    skills: bool = False  # Whether it may use the skills installed on the computer and in the project. Their list alone is thousands of tokens.
 
 
 @dataclass
@@ -110,7 +111,8 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         manifest, executable, permission=turn.permission, images=images if caps["image_input"] == "args" else [],
         values={"prompt": prompt, "workspace": str(workspace), "workspace_json": json.dumps(str(workspace)),
                 "model": turn.model, "effort": turn.effort, "session": turn.session_id if caps["resume"] else "",
-                "schema_file": schema_file, "prompt_file": str(scratch / "prompt.md"), "usage_file": str(scratch / "usage.json"),
+                "no_skills": "" if turn.skills else ",Skill", "schema_file": schema_file,
+                "prompt_file": str(scratch / "prompt.md"), "usage_file": str(scratch / "usage.json"),
                 "schema_text": json.dumps(_plain_schema(turn.schema)) if schema_file else ""})
     child_env = proc.clean_env(env, drop_store_aliases=manifest.get("drop_store_aliases", False))
     child_env["FLOCK_WORKER"] = "1"

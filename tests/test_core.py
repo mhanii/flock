@@ -317,7 +317,8 @@ class Adapters(unittest.TestCase):
                 for session in ("", "s1"):
                     argv = registry.build_argv(manifest, tool, permission=permission, images=["a.png"], values={
                         "prompt": "hola {x}", "workspace": "/w", "workspace_json": '"/w"', "model": "m", "effort": "low",
-                        "session": session, "schema_file": "s.json", "schema_text": "{}", "prompt_file": "p", "usage_file": "u"})
+                        "session": session, "schema_file": "s.json", "schema_text": "{}", "prompt_file": "p", "usage_file": "u",
+                        "no_skills": ",Skill"})
                     slots = [a for a in argv if a.startswith("{") and a.endswith("}") and a != "{}" and '"' not in a]
                     self.assertEqual(slots, [], (tool, permission))
                     self.assertEqual(any("s1" in a for a in argv), bool(session) and manifest["capabilities"]["resume"], tool)
