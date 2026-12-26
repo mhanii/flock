@@ -43,6 +43,16 @@ function readable() {
   return letters;
 }
 
+// Inside the page: the title of the section of a link when it is not there to read, or "".
+function untitled(href) {
+  const section = document.getElementById(decodeURIComponent(href.split("#")[1] || "")), title = section && section.querySelector("h1, h2");
+  if (!title || !title.innerText.trim()) return "";
+  let seen = getComputedStyle(title).visibility === "visible" ? 1 : 0;
+  for (let e = title; e; e = e.parentElement) seen *= +getComputedStyle(e).opacity;
+  const r = title.getBoundingClientRect();
+  return seen > 0.5 && r.width && r.bottom > 0 && r.top < innerHeight ? "" : title.innerText.trim().slice(0, 40);
+}
+
 // Leaves only what is behind the page. Words that belong to the drawing stay; the words of the page go.
 function onlyBackground() {
   const covers = e => { const r = e.getBoundingClientRect(); return r.width >= innerWidth * 0.95 && r.height >= innerHeight * 0.95; };
@@ -114,6 +124,18 @@ async function main() {
         const t0 = Date.now();
         for (const at of [150, 400, 750, 1200, 2200]) { await page.waitForTimeout(Math.max(0, at - (Date.now() - t0))); frames.push(await shot(`menu: ${name}, ${Date.now() - t0} ms`)); }
         made.push(await strip(browser, frames, "walk_menu.jpg"));
+        // Wherever the menu takes them, the title of that place must be there to read.
+        const lost = [];
+        for (let i = 0; i < Math.min(count, MAX); i++) {
+          await go(0);
+          await page.waitForTimeout(600);
+          if (!(await links.nth(i).isVisible())) continue;
+          await links.nth(i).click({ timeout: 2000, noWaitAfter: true }).catch(() => {});
+          await page.waitForTimeout(2300);
+          const title = await page.evaluate(untitled, (await links.nth(i).getAttribute("href")) || "");
+          if (title) lost.push(title);
+        }
+        if (lost.length) faults.push({ rule: "lost_title", severity: "P0", message: `After jumping from the menu the title of the section cannot be read: ${[...new Set(lost)].join(", ")}` });
       }
     }
 

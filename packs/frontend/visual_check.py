@@ -49,6 +49,7 @@ FIXES = {
     "motion.reduced_dead": "With prefers-reduced-motion stop only what moves by itself. Keep the loop running and let the pointer still change the drawing.",
     "motion.no_reaction": "Let the pointer enter the formula of what is drawn, listening on window, so that it changes shape near it. Make the change big enough to notice.",
     "motion.unsure": "Move the pointer over it and check that something near it changes within 100 ms.",
+    "lost_title": "Whatever hides the title during the jump must give it back when it ends, also when the jump is interrupted or starts from another section.",
     "empty_start": "Any sign of a visitor starts the entrance: moving the pointer, scrolling, a key or a touch. And the first screen leaves with the scroll: it goes out little by little, and not before half of it has left.",
     "duplicate_link": "Keep one, where people look for it, and remove the other.",
     "narrow_page": "Let the layout breathe with the screen: a fluid container and margins, with only the running text limited in width.",

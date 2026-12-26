@@ -480,6 +480,19 @@ class PackTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root / "walk_faults.json").read_text(encoding="utf-8")), [])
 
     @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    def test_a_jump_from_the_menu_ends_with_the_title_of_the_section(self):
+        page = """<!doctype html><html lang="es"><meta name="viewport" content="width=device-width"><title>x</title><style>body{margin:0}section{height:100vh}header{position:fixed;z-index:2}</style>
+            <header><a href="#a">Uno</a> <a href="#b">Dos</a> <a href="#c">Tres</a></header><main><section id="a"><h1>Uno</h1><p>Una portada con texto de sobra para leer</p></section>
+            <section id="b"><h2>Dos</h2></section><section id="c"><h2>Tres</h2></section></main><script>%s</script></html>"""
+        hides = 'document.querySelectorAll("header a").forEach(a=>a.onclick=()=>{const t=document.querySelector(a.hash+" h2");if(t){t.style.opacity=0;setTimeout(()=>{if(%s)t.style.opacity=1},400)}})'
+        for name, script, lost in (("back", hides % "true", ""), ("gone", hides % 't.innerText!=="Dos"', "Dos")):
+            folder = self.write(f"{name}/index.html", page % script).parent
+            config = self.write(f"{name}/c.json", json.dumps({"url": (folder / "index.html").as_uri(), "out": str(folder), "bare": False}))
+            subprocess.run(["node", str(PACK / "walk.cjs"), str(config)], check=True, env=install.node_env(install.node_home() / "node_modules"), timeout=120)
+            faults = json.loads((folder / "walk_faults.json").read_text(encoding="utf-8"))
+            self.assertEqual([f["message"].rpartition(": ")[2] for f in faults if f["rule"] == "lost_title"], [lost] if lost else [], name)
+
+    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
     def test_one_notch_of_the_wheel_does_not_empty_the_first_screen(self):
         """It happened twice in one page: first because it waited for the pointer, and then because it faded in 120 px."""
         page = """<!doctype html><html lang="es"><meta name="viewport" content="width=device-width"><title>x</title><style>body{margin:0}section{height:100vh}h1{margin:0;padding-top:45vh}</style>
