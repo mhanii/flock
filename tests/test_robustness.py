@@ -25,6 +25,20 @@ class Turns(unittest.TestCase):
         self.assertAlmostEqual(invoke.retry_after("try again in 1m 30.5s"), 90.5)
         self.assertEqual(invoke.retry_after("resets in 2 days 3 hours"), 183600)
 
+    def test_an_event_that_cannot_be_read_does_not_hang_the_agent(self):
+        """Nobody empties the pipe if the reader dies, so the agent stops writing and waits until the time limit."""
+        def broken(step):
+            raise RuntimeError("database is locked")
+        with tempfile.TemporaryDirectory() as tmp:
+            done = invoke.invoke("mock", invoke.Turn("Task: a", Path(tmp), schema="worker_reply", timeout_s=20), on_step=broken)
+        self.assertEqual((done.ok, done.data["status"]), (True, "done"))
+
+    def test_output_that_cannot_be_read_at_all_is_an_error_and_not_an_empty_success(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(streams.Codex, "event", side_effect=KeyError("item")):
+            done = invoke.invoke("mock", invoke.Turn("Task: a", Path(tmp), timeout_s=20))
+        self.assertEqual((done.ok, done.error_kind), (False, "unknown"))
+        self.assertIn("KeyError", done.error)
+
 
 class Service(TeamTest):
 
