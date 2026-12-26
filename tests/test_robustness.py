@@ -90,6 +90,13 @@ class Starting(TeamTest):
 
 
 class Service(TeamTest):
+    def test_a_service_that_keeps_failing_passes_the_plan_to_the_next_account(self):
+        self.agents({"match": "Goal:", "times": 2, "fail": "NOT_FOUND (code 404)", "usage": [0, 0, 0]},
+                    {"match": "Goal:", "reply": plan(task("a"))}, {"match": "Task: a", "write": {"a.txt": "x"}, "reply": reply()})
+        self.session.start("algo", level="L2")
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual([t["account"] for t in self.store.all("SELECT account FROM turns WHERE kind='plan' ORDER BY id")], ["uno", "uno", "dos"])
 
     def test_a_tiny_wait_is_not_a_storm_of_retries(self):
         quota = Quota(self.session.config)

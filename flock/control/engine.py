@@ -420,10 +420,10 @@ class Engine(Sizing, Directing):
         return bool(reason)
 
     # ================================================================ accounts
-    def _reserve(self, kind: str, difficulty: str = "normal", **options) -> Choice:
+    def _reserve(self, kind: str, difficulty: str = "normal", skip: set[str] = frozenset(), **options) -> Choice:
         with self.pick_lock:
             for _ in range(20):
-                choice = self.router.pick(kind, difficulty, busy=self.quota.busy(), skip=set(self.broken), refused=set(self.refused), **options)
+                choice = self.router.pick(kind, difficulty, busy=self.quota.busy(), skip=set(self.broken) | skip, refused=set(self.refused), **options)
                 if not choice.route:
                     return choice
                 account = choice.route.account
@@ -475,10 +475,10 @@ class Engine(Sizing, Directing):
         work borrows the person's preferences for a kind of task and its difficulty.
         stay is the account that holds the conversation, if there is one: it goes first.
         insist is what to say, once and in the same conversation, to a model that ends without a valid answer."""
-        problem, tries, hiccup = "", 0, False
+        problem, tries, hiccups, silent = "", 0, Counter(), set()
         patience = time.time() + (3600 if kind == "prototype" else 12)
         while tries < 6:
-            choice = self._reserve(*(work or (kind,)), avoid_tool=avoid_tool, session=(stay, True) if stay else None)
+            choice = self._reserve(*(work or (kind,)), avoid_tool=avoid_tool, session=(stay, True) if stay else None, skip=silent)
             if not choice.route:
                 if choice.wake_at and choice.wake_at - time.time() < 5 and time.time() < patience:  # Only busy: a slot opens soon.
                     if (stop or self.stopping).wait(2):
@@ -501,10 +501,13 @@ class Engine(Sizing, Directing):
                 return result, ""
             problem = f"{choice.route.account}: {io.clip(result.error, 200)}"
             if result.error_kind not in ("quota", "auth", "cli_missing") and not result.wrong_model:
-                if hiccup or result.error_kind != "unknown" or result.usage.output_tokens:
+                if result.error_kind != "unknown" or result.usage.output_tokens:
                     return None, problem
-                hiccup = True  # The service failed before the model said a word. Once is not a reason to give up a whole job.
-                self.store.event("retry", f"{problem}. Se intenta otra vez", run_id, task_id)
+                # The service failed before the model said a word. That is not a reason to give up a whole job: once more, and then somebody else.
+                hiccups[choice.route.account] += 1
+                if hiccups[choice.route.account] > 1:
+                    silent.add(choice.route.account)
+                self.store.event("retry", f"{problem}. Se intenta {'con otra cuenta' if choice.route.account in silent else 'otra vez'}", run_id, task_id)
         return None, problem
 
     # ================================================================ planning
