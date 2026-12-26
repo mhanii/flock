@@ -67,6 +67,9 @@ confirmar con `flk ack`, el agente recibe el aviso y lo corrige. Si la credencia
 **Una comprobación sale "omitida".** El motivo está al lado. En interfaces suele ser que falta el navegador
 (`flk pack install frontend`) o que la página aún no se puede abrir; en ese caso se revisa al final.
 
+**No se abre la ventana de los agentes.** `flk doctor` dice por qué. En Windows hace falta Windows Terminal
+(`winget install Microsoft.WindowsTerminal`) y en Linux, `tmux`. Sin ella todo funciona igual: `flk watch`, o `flk view` y el nombre de un agente.
+
 ## Navegador del pack de interfaces
 
 **"Hace falta Node.js 20 o posterior".** Los repositorios de algunas distribuciones traen uno más antiguo. Instálalo desde

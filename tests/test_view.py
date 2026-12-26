@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from flock import cli
+from flock.adapters import streams
 from flock.common import config, ui
 from flock.control import mail, view, windows
 from tests.helpers import TeamTest, plan, reply, task
@@ -82,6 +83,12 @@ class Text(unittest.TestCase):
         review = {"verdict": "REVISE", "summary": "falta algo", "issues": [{"severity": "P1", "file": "a.py", "message": "no valida"}]}
         self.assertEqual(view.answer(json.dumps(review)), ["Pide cambios. falta algo", "- P1 a.py no valida"])
         self.assertEqual(view.answer("Un {texto} normal"), ["Un {texto} normal"])
+
+    def test_a_long_path_shows_its_file(self):
+        path = "C:\\Users\\ana\\.flock\\worktrees\\tienda-1a2b3c4d\\1226-0222-63ae-api\\src\\api\\precios.py"
+        self.assertEqual(streams._detail({"TargetFile": path}), "…/src/api/precios.py")
+        self.assertEqual(streams._detail({"file_path": "src/api/precios.py"}), "src/api/precios.py")
+        self.assertEqual(streams._detail({"command": "x" * 60 + "/a/b/c"}), "x" * 60 + "/a/b/c", "only paths")
 
     def test_typing(self):
         typed = iter(["ho", "l\x7fla", "\r", "pega\rdos líneas\r"])

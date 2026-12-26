@@ -77,6 +77,20 @@ Para cada tarea ves de qué tipo es, quién la haría ahora, qué puede tocar y 
 
 ## 5. Mira cómo va, o vete a otra cosa
 
+Con el trabajo se abre una ventana con un recuadro por agente. Cada uno lleva su rol y enseña en directo lo que dice, los archivos que
+toca y las comprobaciones que pasa:
+
+![La ventana de los agentes: a la izquierda el equipo, a la derecha el planificador y tres agentes trabajando](ventana.png)
+
+- **A la izquierda, el equipo.** Ahí respondes a las preguntas. Para escribir a un agente: `@web usa euros`.
+- **En el recuadro de un agente**, lo que escribas le llega en su próximo turno. Con `!` delante, le interrumpes.
+- **Ciérrala cuando quieras.** Es solo una vista: el trabajo sigue. `flk view` la abre otra vez, y `flk view web` sigue a un agente en esta
+  terminal.
+
+¿No la quieres? `flk run --no-gui "..."` para un trabajo, o apágala siempre en `flk config avanzado`.
+
+Hay más formas de mirar:
+
 ```bash
 flk dashboard   # panel en el navegador, con todos tus proyectos
 flk status      # resumen en la terminal

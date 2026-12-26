@@ -28,11 +28,14 @@ flowchart TD
 Un modelo recibe tu objetivo, un mapa del proyecto (archivos y funciones principales) y qué herramientas hay instaladas.
 Solo puede leer. Responde con tareas, y cada una dice:
 
-- qué hay que hacer y qué nombres o formatos comparten las demás;
+- qué hay que hacer;
 - qué archivos puede tocar;
 - de qué tareas depende;
 - con qué comando se demuestra;
-- de qué tipo es y si es avanzada.
+- de qué tipo es, si es avanzada y qué rol le va.
+
+Aparte van los acuerdos: los nombres, rutas y formatos que comparten varias tareas, y quién hace cada uno. Los apruebas con el plan, los leen
+todos los agentes y la revisión final comprueba que se cumplen.
 
 El código lo revisa antes de enseñártelo. Rechaza dependencias en círculo y comandos imposibles, y si dos tareas en paralelo
 tocarían el mismo archivo, pone una detrás de la otra.
@@ -173,7 +176,10 @@ intento usa tu modelo para lo avanzado o más esfuerzo.
 
 Si el mismo error se repite tres veces, o se agotan cuatro intentos, Flock para esa tarea y te pregunta. Puedes darle una pista,
 saltarla o parar. En un prototipo no te pregunta: si una comprobación repite lo mismo después de corregirlo, puede equivocarse ella, así que deja de bloquear y
-te lo cuenta. Se enseña la mejor versión, no la última. Los hallazgos de la revisión final se reparten: cada uno a quien escribió ese archivo.
+te lo cuenta. Se enseña la mejor versión, no la última. Los hallazgos de la revisión final se reparten: cada uno a quien escribió ese archivo. Lo corregido se vuelve a revisar, hasta el límite de
+vueltas; si aún queda algo, te lo dice antes de fusionar.
+
+Si una cuenta se queda sin cuota a medias, otra sigue en la misma carpeta y recibe un resumen de lo último que hizo la anterior.
 
 Una credencial o un cambio en `docs/CONTRACT.md` son distintos: abren una alerta, no llegan a Git y no empieza ningún agente nuevo
 hasta que la confirmes con `flk ack`.
