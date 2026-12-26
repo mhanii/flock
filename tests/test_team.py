@@ -45,12 +45,15 @@ class HappyPath(TeamTest):
         self.session.start("x", plan=plan(task("a")))
         self.start_engine()
         self.question("merge")
-        (self.repo / "antes.txt").write_text("de la persona, mientras tanto")
-        git.commit_all(self.repo, "suyo")
+
+        def commit(name: str, text: str) -> None:
+            (self.repo / name).write_text(text)
+            git.run(self.repo, "add", name)
+            git.run(self.repo, "commit", "-qm", name)
+        commit("antes.txt", "de la persona, mientras tanto")
         self.session.merge()
-        (self.repo / "a.txt").write_text("cambiado luego")
-        (self.repo / "luego.txt").write_text("otro trabajo")
-        git.commit_all(self.repo, "luego")
+        commit("a.txt", "cambiado luego")
+        commit("luego.txt", "otro trabajo")
         run = self.store.last_run()
         self.assertEqual([f["name"] for f in results.of(self.session, run)["files"]], ["a.txt"])
         self.assertEqual(results.text(self.session, run, "a.txt"), "1")
@@ -659,14 +662,14 @@ class Recovery(TeamTest):
         for branch, text in (("otra", "suyo\n"), ("main", "mio\n")):
             git.run(self.repo, "checkout", "-q", *(["-b"] if branch == "otra" else []), branch)
             (self.repo / "README.md").write_text(text)
-            git.commit_all(self.repo, branch)
+            git.run(self.repo, "commit", "-qam", branch)  # Not commit_all: here nothing ignores Flock's own folder.
         git.run(self.repo, "merge", "otra", check=False)
         (self.repo / "README.md").write_text("resuelto a mano\n")
         git.run(self.repo, "add", "README.md")
         with self.assertRaisesRegex(ValueError, "a medias"):
             self.session.merge()
         self.assertEqual((self.repo / "README.md").read_text(), "resuelto a mano\n")
-        git.commit_all(self.repo, "su fusión")
+        git.run(self.repo, "commit", "-qm", "su fusión")
         self.session.merge()
         self.assertEqual((self.repo / "a.txt").read_text(), "1")
 
