@@ -30,7 +30,7 @@ def task(key, title, what, scope, after=()):
             "verify": [["python", "-c", f"import {key}"]], "kind": "general", "difficulty": "normal", "role": None, "packs": [], "preview": None}
 
 
-PLAN = {"summary": "Reservas de pistas de pádel para el club", "questions": [], "tasks": [
+PLAN = {"summary": "Reservas de pistas de pádel para el club", "questions": [], "interfaces": ["reservas.huecos(fecha: date) -> dict[int, list[int]], horas libres por pista. La hace reservas"], "tasks": [
     task("reservas", "Reglas de reserva", "Calcula los huecos libres de cada pista y evita dos reservas a la misma hora.", ["reservas.py"]),
     task("avisos", "Avisos por correo", "Prepara el aviso de confirmación y el recordatorio del día anterior.", ["avisos.py"]),
     task("tarifas", "Tarifas y descuentos", "Precio por franja horaria, con descuento para socios.", ["tarifas.py"]),

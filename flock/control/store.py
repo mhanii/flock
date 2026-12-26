@@ -164,6 +164,10 @@ class Store:
                     **fields, **lists, **extra)
         return task_id
 
+    def interfaces(self, run_id: str, value: list[str] | None = None) -> list[str]:
+        """What the plan says that several tasks must agree on."""
+        return json.loads(self.meta(f"interfaces:{run_id}", None if value is None else json.dumps(value, ensure_ascii=False)) or "[]")
+
     def event(self, kind: str, text: str, run_id: str | None = None, task_id: str | None = None) -> None:
         self.insert("events", ts=time.time(), run_id=run_id, task_id=task_id, kind=kind, text=io.clip(text, 600))
 

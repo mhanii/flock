@@ -599,6 +599,7 @@ class Engine(Sizing, Directing):
             for spec in plan["tasks"]:
                 self.store.add_task(run["id"], spec)
             self.store.meta(f"plan:{run['id']}", text)
+            self.store.interfaces(run["id"], plan["interfaces"])
             level = self.store.run(run["id"])["level"]
             ask = level in ("L0", "L1") or level == "L2" and bool(plan["questions"])
             self.store.update("runs", run["id"], status="awaiting_plan" if ask else "running", title=io.clip(plan["summary"], 120))
@@ -675,7 +676,7 @@ class Engine(Sizing, Directing):
         if task["failure"]:
             note += f"\nWork already done in this folder did not pass this check. Look at `git diff`, then fix it:\n{task['failure']}"
         dynamic = context.worker_first(
-            task, goal=run["goal"], mail=letters, note=note.strip(), env=self._environment(),
+            task, goal=run["goal"], interfaces=self.store.interfaces(run["id"]), mail=letters, note=note.strip(), env=self._environment(),
             team=[f"{t['key']} ({'finished' if t['status'] == 'done' else 'working or pending'}): {t['title']}"
                   + (f" [{', '.join(t['scope'][:4])}]" if t["scope"] else "") for t in others],
             done=[f"{t['key']}: {t['summary']}" for t in others if t["status"] == "done" and t["summary"]],
@@ -1090,7 +1091,7 @@ class Engine(Sizing, Directing):
                 self.store.update("runs", run_id, reviewed=1)
             else:
                 self.store.event("review", "Revisión final del conjunto" + (", otra vez tras las correcciones" if past["looks"] else ""), run_id)
-                prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]],
+                prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]] + self.store.interfaces(run_id),
                                                    notes=[t["summary"] for t in done],
                                                    guides=[g for p in self.packs if any(p.applies(t) for t in done) or p.applies({}, git.changed_files(tree, run["base_sha"]))
                                                            for g in p.code_guides])

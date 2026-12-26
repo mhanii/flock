@@ -149,3 +149,27 @@ class RolesInThePlan(TeamTest):
         self.session.start("algo")
         self.start_engine()
         self.assertIn("rol qa", self.question("plan")["text"])
+
+
+class Agreements(TeamTest):
+    WHAT = "precio(hora: int) -> float, en euros. Lo hace api"
+
+    def test_every_worker_and_the_final_review_read_what_was_agreed(self):
+        self.session.config["critic"]["mode"] = "final"
+        body, agreed = "".join(f"x{n} = {n}\n" for n in range(30)), "(?s:.*)precio\\(hora"
+        self.agents({"match": f"You review a change{agreed}", "reply": {"verdict": "PASS", "summary": "lo cumple", "issues": []}},
+                    {"match": "Goal:", "reply": {**plan(task("api", scope=["api.py"]), task("web", scope=["web.py"])), "interfaces": [self.WHAT]}},
+                    *({"match": f"Task: {k}\\n{agreed}", "write": {f"{k}.py": body}, "reply": reply()} for k in ("api", "web")))
+        self.session.start("algo")
+        self.start_engine()
+        self.assertIn(self.WHAT, self.question("plan")["text"], "the person approves it too")
+        self.session.change_task("web", difficulty="advanced")
+        self.assertIn(self.WHAT, self.question("plan")["text"])
+        self.session.answer("ok")
+        self.assertIn("lo cumple", self.question("merge")["text"])
+        self.assertEqual(len(self.store.all("SELECT 1 FROM turns WHERE kind='worker'")), 2)
+
+    def test_a_plan_written_before_they_existed_is_still_good(self):
+        old = {"summary": "x", "tasks": [{"key": "a", "what": "algo"}]}
+        self.session.start("x", plan=old)
+        self.assertEqual(self.store.interfaces(self.store.last_run()["id"]), [])

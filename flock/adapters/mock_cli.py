@@ -45,7 +45,7 @@ def default_reply(prompt: str, schema: str) -> tuple[dict, dict]:
             return {"key": key, "title": f"Parte {key}", "what": f"Create {key}.txt", "acceptance": [f"{key}.txt exists"],
                     "scope": [f"{key}.txt"], "depends_on": deps, "kind": "general", "difficulty": "normal", "role": None, "packs": [], "preview": None,
                     "verify": [["python", "-c", f"open('{key}.txt').read()"]]}
-        return {}, {"summary": "Dos partes de ejemplo", "tasks": [task("base", []), task("extra", ["base"])], "questions": []}
+        return {}, {"summary": "Dos partes de ejemplo", "interfaces": [], "tasks": [task("base", []), task("extra", ["base"])], "questions": []}
     if "size" in schema:
         return {}, {"size": "full", "title": "", "why": "", "kind": "general", "touches": [], "ignore": []}
     if "review" in schema:

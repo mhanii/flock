@@ -37,7 +37,8 @@ PLANNER = """You plan work for a small team of coding agents. Read what you need
 
 - Use the fewest tasks that make sense. A small goal is one task. Split only when parts can really be built at the same time or need different skills. Never more than 8.
 - Each task is a complete piece that one agent can finish and prove, including its tests. No tasks for "setup", "documentation" or "final testing" on their own unless the goal asks for it.
-- key: short kebab-case. what: precise instructions, with the interfaces other tasks depend on (names, signatures, routes, data shapes), so parallel workers agree without talking.
+- key: short kebab-case. what: precise instructions.
+- interfaces: whatever two or more tasks must agree on, so that parallel workers fit together without talking: exact names, signatures, routes, data shapes, errors and units, and which task builds each one. One per line. Every worker reads them. [] with a single task.
 - scope: folders or files the task may touch. Tasks that run in parallel must not overlap. If two tasks need the same file, make one depend on the other.
 - depends_on: keys whose finished code is needed. Leave it empty whenever a clear interface is enough.
 - verify: commands that prove it works, each one a list of arguments. There is no shell: no pipes, &&, redirections or variables. Use tools listed in Environment. They must exit by themselves and fail when the work is wrong.
@@ -101,13 +102,15 @@ def worker_static(role: dict | None, packs: list) -> str:
 
 
 def worker_first(task: dict, *, goal: str, team: list[str], done: list[str], repo_map: str, env: str,
-                 extra: list[str], mail: str = "", note: str = "") -> str:
+                 extra: list[str], mail: str = "", note: str = "", interfaces: list[str] = ()) -> str:
     lines = [f"Task: {task['key']}", f"Title: {task['title']}"]
     if goal and goal != task["what"]:
         lines.append(f"Overall goal, for context only: {goal}")
     lines += ["", "What to do:", task["what"]]
     if task.get("acceptance"):
         lines += ["", "Acceptance:", _bullets(task["acceptance"])]
+    if interfaces:
+        lines += ["", "Agreed by the whole team. Build exactly this. If something here cannot work, send a decision to the workers it affects:", _bullets(interfaces)]
     lines += ["", "Scope: " + (", ".join(task.get("scope") or []) or "whole repo")]
     if task.get("verify"):
         lines += ["Verify:", _bullets([" ".join(c) for c in task["verify"]])]

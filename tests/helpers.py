@@ -26,7 +26,7 @@ def task(key, *, scope=(), after=(), verify=(), what="", role=None, packs=(), ki
 
 
 def plan(*tasks) -> dict:
-    return {"summary": "Plan de prueba", "tasks": list(tasks), "questions": []}
+    return {"summary": "Plan de prueba", "interfaces": [], "tasks": list(tasks), "questions": []}
 
 
 class TeamTest(unittest.TestCase):

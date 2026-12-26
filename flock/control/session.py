@@ -95,6 +95,7 @@ class Session:
                 for spec in plan["tasks"]:
                     self.store.add_task(run_id, spec)
                 self.store.meta(f"plan:{run_id}", plans.render(plan, notes))
+                self.store.interfaces(run_id, plan["interfaces"])
             elif single is not None:
                 self.store.add_task(run_id, single)
         return run_id
@@ -118,7 +119,7 @@ class Session:
             if question:
                 quota = Quota(self.config)
                 try:
-                    plan = {"summary": question["text"].split("\n", 1)[0], "tasks": self.store.tasks(run["id"]), "questions": []}
+                    plan = {"summary": question["text"].split("\n", 1)[0], "tasks": self.store.tasks(run["id"]), "questions": [], "interfaces": self.store.interfaces(run["id"])}
                     text = plans.render(plan, [], routing.Router(self.config, quota).preview)
                 finally:
                     quota.close()

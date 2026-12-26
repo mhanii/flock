@@ -21,8 +21,8 @@ A plan file follows this shape. `kind` (frontend, backend, data, tests, docs, ge
 which of the user's models does it, so do not choose models yourself unless they ask. `verify` commands are argument lists without a shell, and parallel tasks need separate `scope`s:
 
 ```json
-{"summary": "...", "questions": [], "tasks": [
-  {"key": "api", "title": "...", "what": "precise instructions and the interface others rely on",
+{"summary": "...", "questions": [], "interfaces": ["GET /api/items -> [{id, name}]. Built by api, used by web"], "tasks": [
+  {"key": "api", "title": "...", "what": "precise instructions",
    "kind": "backend", "difficulty": "normal", "acceptance": ["..."],
    "scope": ["src/api"], "depends_on": [], "verify": [["npm", "test"]], "role": null, "packs": [], "preview": null}]}
 ```
