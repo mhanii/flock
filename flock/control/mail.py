@@ -117,6 +117,8 @@ def alerts(store: Store) -> list[dict]:
 
 def close(store: Store, message_id: str, answer: str) -> dict:
     """Answer a question or acknowledge an alert. The engine reads `answer` and resumes what was waiting."""
+    if not answer.strip():  # Closed without an answer, nothing would ever resume it.
+        raise ValueError("La respuesta está vacía")
     with store.tx():
         rows = store.all("SELECT * FROM messages WHERE id=? OR id=?", message_id, f"m-{message_id}")
         if not rows:

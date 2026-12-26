@@ -339,6 +339,18 @@ class Mail(TeamTest):
         self.start_engine()
         self.question("merge")
 
+    def test_an_empty_answer_leaves_the_question_open(self):
+        """It closed the question, nobody acted on it, and the job waited for ever."""
+        self.agents({"match": "answer from human: azul", "write": {"c.txt": "azul"}, "reply": reply()},
+                    {"match": "Task: a", "reply": reply("question", question={"text": "¿Color?", "options": ["azul", "rojo"]})})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("worker")
+        with self.assertRaisesRegex(ValueError, "vacía"):
+            self.session.answer("  ")
+        self.session.answer("azul")
+        self.question("merge")
+
     def test_only_the_human_reads_that_a_name_does_not_exist(self):
         run_id = self.session.start("x", plan=plan(task("a")))
         mail.send(self.store, run_id=run_id, sender="b", to="a,nadie", type="fyi", text="hola")
