@@ -11,10 +11,11 @@ from unittest import mock
 
 from flock.adapters import invoke, streams
 from flock.budget.quota import Quota
-from flock.common import config, paths
+from flock.common import config, git, paths
 from flock.control import handoff, mail
 from flock.control.store import Store
-from flock.verify import context
+from flock.guards import secrets
+from flock.verify import context, repo_map
 from tests.helpers import TeamTest, plan, reply, task
 
 
@@ -185,3 +186,34 @@ class Relief(TeamTest):
         self.question("merge")
         self.assertEqual(self.on_branch("b.txt"), "2")
         self.assertEqual(handoff.digest(None), "")
+
+
+class Guard(unittest.TestCase):
+    KEY = "sk-" + "proj-" + "a1B2" * 8
+
+    def test_a_credential_cannot_hide_in_a_line_that_looks_like_a_header(self):
+        diff = f"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3 +3,3 @@ def f():\n-- viejo\n+hola\n+++ {self.KEY}\n+fin\n@@ -9,0 +12 @@\n+@@ {self.KEY}\n"
+        self.assertEqual([(h["file"], h["line"]) for h in secrets.scan_diff(diff)], [("x", 4), ("x", 12)])
+
+    def test_the_lines_and_files_are_counted_as_git_does(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git.run(root, "init", "-q")
+            (root / "a.txt").write_text("uno\ndos\ntres\n", encoding="utf-8")
+            git.commit_all(root, "a")
+            (root / "a.txt").write_text("uno\n-- dos\n++ tres\ncuatro\u2028cinco\n", encoding="utf-8")
+            (root / "b.txt").write_text("sin salto final", encoding="utf-8")
+            for context_lines in (0, 3):
+                self.assertEqual(list(secrets.added_lines(git.snapshot_diff(root, "HEAD", context=context_lines))),
+                                 [("a.txt", 2, "-- dos"), ("a.txt", 3, "++ tres"), ("a.txt", 4, "cuatro\u2028cinco"), ("b.txt", 1, "sin salto final")])
+
+
+class BigProjects(unittest.TestCase):
+    def test_the_map_of_a_big_repo_is_quick(self):
+        """It took fifteen seconds with these files, once for each agent."""
+        names = [f"src/m{n}/f{n}.ts" for n in range(20_000)]
+        with mock.patch.object(repo_map, "files", return_value=names):
+            began = time.perf_counter()
+            text = repo_map.build(Path("."), scope=["src/m19999"], max_chars=2000)
+        self.assertLess(time.perf_counter() - began, 3)
+        self.assertTrue(text.startswith("- src/m19999/"), "what the task may touch goes first")

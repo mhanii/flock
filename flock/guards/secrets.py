@@ -39,18 +39,21 @@ def scan_line(text: str) -> tuple[str, str] | None:
 
 def added_lines(diff: str):
     """Yield (file, line number, text) for every added line of a unified diff."""
-    name, number = "", 0
-    for raw in diff.splitlines():
-        if raw.startswith("+++ "):
+    name, number, old, new = "", 0, 0, 0
+    for raw in re.split(r"\r?\n", diff):  # splitlines() would also cut at characters that Git does not see as the end of a line.
+        # Inside a hunk its header says how many lines are left: one that begins with "++ " looks just like the name of a file.
+        if old > 0 or new > 0:
+            if raw.startswith("+"):
+                yield name.rstrip("\t"), number, raw[1:]
+                number, new = number + 1, new - 1
+            elif raw.startswith("-"):
+                old -= 1
+            elif not raw.startswith("\\"):
+                number, old, new = number + 1, old - 1, new - 1
+        elif raw.startswith("+++ "):
             name = raw[6:] if raw.startswith("+++ b/") else raw[4:]
-        elif raw.startswith("@@ "):
-            match = re.search(r"\+(\d+)", raw)
-            number = int(match[1]) if match else 0
-        elif raw.startswith("+"):
-            yield name.rstrip("\t"), number, raw[1:]
-            number += 1
-        elif raw.startswith(" "):
-            number += 1
+        elif match := re.match(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", raw):
+            old, number, new = int(match[1] or 1), int(match[2]), int(match[3] or 1)
 
 
 # UTF-8 text read as Windows-1252 and saved again. Windows PowerShell 5.1 does it by default.
