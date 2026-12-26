@@ -20,7 +20,7 @@ from flock.budget.routing import Router, parse
 from flock.common import config, io, paths, proc, schema
 from flock.control import plan as plans
 from flock.guards import secrets
-from flock.verify import commands, compact, context, scope
+from flock.verify import commands, compact, context, repo_map, scope
 from tests.helpers import plan, task
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,6 +134,16 @@ class Logs(unittest.TestCase):
         a = "FAILED test_a in 1.23s at 0xabc\nAssertionError: x"
         self.assertEqual(compact.fingerprint(a), compact.fingerprint(a.replace("1.23s", "9.9s").replace("0xabc", "0xdef")))
         self.assertNotEqual(compact.fingerprint(a), compact.fingerprint(a.replace("test_a", "test_b")))
+
+
+class Map(unittest.TestCase):
+    def test_a_repo_with_many_files_does_not_take_minutes(self):
+        names = [f"src/m{n}/file.txt" for n in range(20_000)]
+        with mock.patch.object(repo_map, "files", return_value=names):
+            start = time.monotonic()
+            text = repo_map.build(Path("."), scope=["src"], max_chars=2000)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertIn("more files", text)
 
 
 class Money(unittest.TestCase):
