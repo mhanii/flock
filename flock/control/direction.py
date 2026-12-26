@@ -21,6 +21,7 @@ from flock.verify import compact, context, review
 
 
 REVIEWS = 2   # Of a prototype, before the person sees it. More would only delay the opinion that counts.
+AGAIN = "otra vez"
 FAILURES = 3  # Times that the check may send it back in all.
 
 
@@ -40,6 +41,10 @@ class Directing:
             state = self._direction(run_id)
             return self._direction(run_id, {**state, "heard": len(state["notes"])}) if state.get("status") == "refine" else state
 
+    @staticmethod
+    def _unheard(state: dict) -> bool:
+        return state.get("status") == "refine" and state.get("heard", len(state["notes"])) < len(state["notes"])
+
     def _needs_direction(self, run: dict, task: dict) -> bool:
         if sizes.is_small(self.store, run["id"]) and not self._direction(run["id"]):
             return False  # A small change keeps the look that there is. A prototype that is being improved is another matter.
@@ -49,7 +54,7 @@ class Directing:
         state, name = self._direction(run["id"]), f"direction:{run['id']}"
         if state.get("status") in ("chosen", "none"):
             return False
-        if state.get("status") == "refine" and name in self.jobs and state.get("heard", len(state["notes"])) < len(state["notes"]):
+        if name in self.jobs and self._unheard(state):
             self.jobs[name].stop.set()  # They have said something else: start again with all their words, on what is already made.
         elif state.get("status") != "asking" and name not in self.jobs:
             if state.get("status") == "refine":
@@ -77,6 +82,8 @@ class Directing:
         if state.get("status") != "asking":
             return
         options, built = [str(o) for o in state["options"]], state.get("prototypes", {})
+        if answer.strip().lower().rstrip(".") == AGAIN and again(self.store, run):
+            return
         choice, note = _chosen(options, answer)
         if not choice and intent(answer) == "yes":
             choice, note = state.get("choice") or state["recommended"], ""
@@ -208,6 +215,8 @@ class Directing:
         if request:
             self._step(run_id, "mirando cómo está ahora")
             before = self._before(pack, values, folder, file, tries, aside)
+            if stop.is_set():
+                return None
         prompt, short, session = piece["prompt"], "", None
         summary, versions, looks, complaints = "", [], 0, []
         rounds = sizes.ROUNDS if request else REVIEWS
@@ -353,7 +362,7 @@ class Directing:
             if built["small"] and built["left"]:
                 head += "\n  Lo he tratado como un cambio pequeño y no ha quedado del todo. Para que pase por el proceso completo: flk size full"
         else:
-            head = f"No he podido mejorar «{name}», así que sigue como estaba.{why} Puedes construir con ella o repetir qué cambiarías."
+            head = f"No he podido mejorar «{name}», así que sigue como estaba.{why} Puedes pedirme que lo intente otra vez, construir con ella o decirme otra cosa."
         with self.store.tx():
             now = self._direction(run_id)
             if stop.is_set() or len(now["notes"]) > len(notes):
@@ -361,7 +370,7 @@ class Directing:
             self._direction(run_id, {**now, "status": "asking", "shown": len(notes) if built else now.get("shown", len(notes) - 1)})
             size = sizes.read(self.store, run_id)
             sizes.write(self.store, run_id, by="flock", size=size.get("size", "full"))  # The next request is measured again.
-            mail.ask_human(self.store, run_id=run_id, kind="direction", options=["construir así"], text=(
+            mail.ask_human(self.store, run_id=run_id, kind="direction", options=["construir así"] if built else [AGAIN, "construir así"], text=(
                 head + "\n\nEscribe qué más cambiarías, las veces que quieras. También puedes elegir otra: " + ", ".join(o for n, o in enumerate(options, 1) if n != choice)))
 
 

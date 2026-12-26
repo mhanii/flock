@@ -92,7 +92,10 @@ class Engine(Sizing, Directing):
     def tick(self) -> bool:
         """One pass. Returns False when the supervisor can exit."""
         self.jobs = {k: j for k, j in self.jobs.items() if j.thread.is_alive()}
-        if self.outdated:  # Nothing new starts with the old code.
+        if self.outdated:  # Nothing new starts with the old code. What a person has just said does not wait for a long turn to end.
+            for key, job in self.jobs.items():
+                if key.startswith("direction:") and self._unheard(self._direction(key.partition(":")[2])):
+                    job.stop.set()
             return any(key != "quota" for key in self.jobs)
         mail.fire_due(self.store)
         self._apply_answers()

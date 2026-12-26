@@ -342,7 +342,11 @@ class Direction(TeamTest):
         first = self.refining(self.size("full"))
         (paths.user_home() / "packs" / "taste" / "broken").write_text("x")
         self.session.answer("1, más", first["id"])
-        self.assertIn("the shelf is locked", self.next_question(first)["text"])
+        second = self.next_question(first)
+        self.assertIn("the shelf is locked", second["text"])
+        (paths.user_home() / "packs" / "taste" / "broken").unlink()
+        self.session.answer("1", second["id"])  # "otra vez", the first option
+        self.assertIn("está mejorada", self.next_question(second)["text"])
 
     def test_a_small_job_gets_no_director_and_no_new_design(self):
         self.agents(self.size("small", touches=["a.html"]), {"match": "Task: cambio", "write": {"a.html": "x"}, "reply": reply()})
@@ -381,3 +385,13 @@ class Direction(TeamTest):
         self.session.answer("1, más", first["id"])
         self.wait(lambda: "vuelta 1, construyendo" in (self.store.find_task(self.store.last_run()["id"], "web")["reason"] or ""))
         self.next_question(first)
+
+    def test_what_the_person_decides_meanwhile_is_not_overwritten(self):
+        """Flock was still measuring when they said "full", and its own answer arrived later."""
+        first = self.refining({**self.size("small"), "sleep": 4}, {"match": "SMALL sol más", "write": {"index.html": "v2"}, "reply": reply(summary="Entero")})
+        self.session.answer("1, más", first["id"])
+        self.wait(lambda: self.store.one("SELECT 1 x FROM events WHERE text LIKE 'Mejorando%'"))
+        time.sleep(1)
+        self.session.set_size("full")
+        self.assertIn("Entero", self.next_question(first)["text"])
+        self.assertEqual(self.events("Lo trato como cambio pequeño%"), 0)
