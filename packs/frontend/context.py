@@ -19,7 +19,7 @@ LIMIT = 6500
 SHOWCASE = 11500   # A page that must impress carries its story, its characters and their recipes.
 CHOSEN = Path("design/prototype/index.html")
 BASE = f"""# The prototype that the person chose, `{CHOSEN.as_posix()}`
-They tried it in their browser and said yes to that, so it is worth more than any description. Open it, run it and start from its code: port it into the project piece by piece, with the same maths, damping, sizes and rhythm, then extend it to the rest of the site. Do not rewrite it from memory, calm it down or replace it. When you finish, put both side by side: yours must feel the same or better. Leave that file as it is and do not link to it.
+They tried it in their browser and said yes to that, so it is worth more than any description. Open it, run it and start from its code, with the files that are beside it: port it into the project piece by piece, with the same maths, damping, sizes and rhythm, then extend it to the rest of the site. Do not rewrite it from memory, calm it down or replace it. When you finish, put both side by side: yours must feel the same or better. Leave that folder as it is and do not link to it.
 
 """
 PACK = Path(__file__).resolve().parent

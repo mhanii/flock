@@ -18,10 +18,12 @@ Decide, in this order:
 6. **excess**: what would the person ask to remove? The same menu, button or text twice, explanations of the site itself, controls whose use nobody would guess.
 7. **desire**: which part gives you no wish to go on? A list that reads like an encyclopedia, an entry without a picture, a wall of text.
 
+If their words say that they have already tried this page, they have chosen it: **surprise**, **template**, **excess** and **desire** are then ideas for them, not faults. Write at most three of those, the ones that you would really propose, as `P2`, and score them without letting them decide the verdict. Everything else is judged the same.
+
 Score each from 1 to 5, where 3 is "correct and forgettable" and the admired sites are 5.
 
 - What you have no picture of is scored 4 and not mentioned.
-- `PASS` only if every score is 4 or 5.
+- `PASS` only if every score that decides is 4 or 5.
 - `REVISE` otherwise, with the two to five changes that would raise the lowest scores most. They may change the composition of a whole region or remove something entirely. Prefer removing to polishing.
 
 `summary`: start with the scores, `literal=4 surprise=2 subject=1 journey=2 template=2 excess=3 desire=3`, then one sentence that you would say to the person's face. Each issue has `severity` (`P0` if the person would send it back for this, `P1` otherwise), `file` (the picture), `line` `null`, `rule` (one of the seven), `message` (where and what is wrong) and `fix_hint` (what to do instead, concrete enough to build).

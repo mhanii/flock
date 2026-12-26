@@ -4,6 +4,7 @@ Flock decides and says so; the person can always decide otherwise. In doubt, or 
 """
 from __future__ import annotations
 
+from collections import Counter
 import json
 from pathlib import Path
 import threading
@@ -23,7 +24,7 @@ RUBRIC = """You decide how much process a request deserves. You do not do the wo
 "small" only if all of this is true:
 - it changes something that already exists, and you could say which part;
 - whether it is done can be seen by looking at the result, or with one test;
-- it asks for one thing, or for a few that are just as simple: move, resize, reword, recolour one element, remove, fix a fault that is described;
+- count the separate things it asks for: at most three, and each one is simple: move, resize, reword, recolour one element, remove, fix a fault that is described;
 - it does not change how the project is organised, what data is stored, who can do what, money, passwords or anything that cannot be undone.
 "full" for everything else: something new, a new look for the whole, several parts that depend on each other, a request to explore or to propose,
 or a fault whose cause nobody knows. A short sentence can ask for a lot, and a long one for very little: judge the work, not the text.
@@ -66,7 +67,6 @@ class Sizing:
     def _measure(self, run_id: str, request: str, about: str, stop: threading.Event | None = None, before: list[str] = ()) -> dict:
         """Decide the size of `request` and what the person wants ignored. `about`: what there is now. `before`: their earlier messages.
         What the person decided about the size is respected."""
-        mine = read(self.store, run_id)
         optional = {rule: text for pack in self.packs for rule, text in (pack.manifest.get("optional_rules") or {}).items()}
         dynamic = "\n\n".join(filter(None, [
             "What can be ignored:\n" + ("\n".join(f"- {rule}: {text}" for rule, text in optional.items()) or "(nothing)"),
@@ -78,11 +78,15 @@ class Sizing:
                 context.join(RUBRIC, dynamic), folder, model=r.model, effort=r.effort, schema="size", permission="read_only", timeout_s=240,
                 log_path=self._logs(run_id, "size") / f"{int(time.time())}.log"), work=("general", "normal"), stop=stop)
         said = result.data if result is not None and result.ok and result.data else {}
-        size, by = (mine["size"], "human") if mine.get("by") == "human" else (said.get("size", "full"), "flock")
-        now = write(self.store, run_id, size=size, by=by, title=said.get("title") or io.clip(request, 70), why=said.get("why") or "",
-                    kind=said.get("kind") or "general", touches=said.get("touches") or [], ignore=[r for r in said.get("ignore") or [] if r in optional])
+        with self.store.tx():  # They may have decided while the model was thinking.
+            mine = read(self.store, run_id)
+            size, by = (mine["size"], "human") if mine.get("by") == "human" else (said.get("size", "full"), "flock")
+            now = write(self.store, run_id, size=size, by=by, title=said.get("title") or io.clip(request, 70), why=said.get("why") or "",
+                        kind=said.get("kind") or "general", touches=said.get("touches") or [], ignore=[r for r in said.get("ignore") or [] if r in optional])
         if not said and not (stop and stop.is_set()):
             self.store.event("size", f"No he podido medir el cambio ({io.clip(problem or 'sin respuesta', 120)}): va con el proceso completo", run_id)
+        elif said and by == "human":
+            pass  # They know: it is what they asked for.
         elif said:
             reason = f": {now['why']}" if now["why"] else ""
             if size == "small":
@@ -119,7 +123,10 @@ def score(issues: list[dict]) -> list[int]:
     return [sum(i["severity"] == s for i in issues) for s in ("P0", "P1")]
 
 
-def changed_lines(before: Path, after: Path) -> int:
-    import difflib
-    old, new = (p.read_text(encoding="utf-8", errors="replace").splitlines() for p in (before, after))
-    return sum(max(b - a, d - c) for op, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes() if op != "equal")
+def changed_lines(before: Path, after: Path, aside: tuple[str, ...] = ()) -> int:
+    """Lines that change between two versions of a folder. One that only moves to another file is not a change."""
+    def lines(folder: Path) -> Counter:
+        return Counter(line.strip() for name in io.tree(folder, aside) if (folder / name).stat().st_size < 3_000_000
+                       for line in (folder / name).read_text(encoding="utf-8", errors="replace").splitlines() if line.strip())
+    old, new = lines(before), lines(after)
+    return max(sum((new - old).values()), sum((old - new).values()))

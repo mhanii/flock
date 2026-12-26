@@ -261,6 +261,13 @@
           "witness": {
             "type": "boolean",
             "description": "This one is told nothing, not even the goal, and approves nothing: what it says is given to the reviewers that come after."
+          },
+          "taste": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Rules of this review that are a matter of taste: once the person has tried the work and goes on with it, they are told as ideas and send nothing back."
           }
         }
       }

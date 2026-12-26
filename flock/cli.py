@@ -60,6 +60,8 @@ def cmd_run(a) -> int:
         single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": [shlex.split(v) for v in a.verify],
                   "role": a.role, "packs": a.pack, "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}
     since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
+    if sum(map(bool, (a.small, a.full))) + sum(map(bool, (a.plan, a.single))) > 1:
+        raise ValueError("Elige solo una: --small, --full, --plan o --single")
     run_id = s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds,
                      size="small" if a.small else "full" if a.full else None)
     s.ensure_supervisor()
@@ -266,8 +268,12 @@ def cmd_diff(a) -> int:
     run = s.store.last_run()
     if not run:
         raise ValueError("No hay ningún trabajo")
+    def between(branch: str) -> int:
+        if not git.ok(s.root, "rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}"):
+            raise ValueError("Las ramas de ese trabajo ya se borraron. Si lo fusionaste, sus cambios están en tu historial: git log")
+        return subprocess.run(["git", "diff", f"{run['base_sha']}...{branch}"], cwd=s.root).returncode
     if not a.key:
-        return subprocess.run(["git", "diff", f"{run['base_sha']}...{run['branch']}"], cwd=s.root).returncode
+        return between(run["branch"])
     t = s.store.find_task(run["id"], a.key)
     if not t or not t["branch"]:
         raise ValueError(f"'{a.key}' no tiene cambios")
@@ -275,7 +281,7 @@ def cmd_diff(a) -> int:
         git.run(Path(t["worktree"]), "add", "--intent-to-add", "--all", check=False)
         base = t["base_sha"] if s.store.meta(f"merged:{t['id']}") != "1" else git.out(s.root, "merge-base", run["base_sha"], t["branch"])
         return subprocess.run(["git", "diff", base], cwd=t["worktree"]).returncode
-    return subprocess.run(["git", "diff", f"{run['base_sha']}...{t['branch']}"], cwd=s.root).returncode
+    return between(t["branch"])
 
 
 def cmd_logs(a) -> int:

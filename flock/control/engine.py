@@ -94,7 +94,10 @@ class Engine(Sizing, Directing):
     def tick(self) -> bool:
         """One pass. Returns False when the supervisor can exit."""
         self.jobs = {k: j for k, j in self.jobs.items() if j.thread.is_alive()}
-        if self.outdated:  # Nothing new starts with the old code.
+        if self.outdated:  # Nothing new starts with the old code. What a person has just said does not wait for a long turn to end.
+            for key, job in self.jobs.items():
+                if key.startswith("direction:") and self._unheard(self._direction(key.partition(":")[2])):
+                    job.stop.set()
             return any(key != "quota" for key in self.jobs)
         mail.fire_due(self.store)
         self._apply_answers()
@@ -146,7 +149,10 @@ class Engine(Sizing, Directing):
                 self._pause(task, "stalled", text, ["reintentar", "saltar", "parar"])
             elif kind == "direction":  # It is an extra: the work goes on without it.
                 self.store.event("direction", text, ident)
-                self._direction(ident, {"status": "none"})
+                if self._direction(ident).get("status") == "refine":  # Theirs, and hours of work: it stays as it was.
+                    self._stay(ident, f" {text}.")
+                else:
+                    self._direction(ident, {"status": "none"})
             else:
                 run_id = ident
                 self.store.update("runs", run_id, status="failed", finished_at=time.time(), summary=text)
@@ -1118,12 +1124,20 @@ class Engine(Sizing, Directing):
                     verdict += "\nNo quedan vueltas y aún pide:\n" + "\n".join(gate.issue_line(i) for i in res["issues"])
         missing = [t for t in tasks if t["status"] != "done"]
         lines = [f"- {t['key']}: {t['summary']}" for t in done] + [f"- {t['key']}: SIN TERMINAR. {t['reason']}" for t in missing]
-        summary = "\n".join(lines) + (f"\n{stat}" if stat else "\nSin cambios en los archivos.") + verdict
+        summary = "\n".join(lines) + (f"\n{stat}" if stat else "\nSin cambios en los archivos.") + verdict + self._effort(run)
         self.store.update("runs", run_id, summary=summary)
         if not stat:
             self._close_run(run, "done", summary)
         else:
             self._ask_merge(self.store.run(run_id))
+
+    def _effort(self, run: dict) -> str:
+        """How long it took and how many times it went back, for who asked for it."""
+        turns = self.store.one("SELECT COUNT(*) n, SUM(kind='worker') w FROM turns WHERE run_id=?", run["id"])
+        extra = (turns["w"] or 0) - len([t for t in self.store.tasks(run["id"]) if t["started_at"]])
+        minutes = (time.time() - run["created_at"]) / 60
+        return (f"\nHa tardado {minutes:.0f} min" if minutes >= 1 else "\nHa tardado menos de un minuto") + f", con {turns['n']} turnos de modelo" + (
+            f" y {extra} correcciones." if extra > 1 else " y una corrección." if extra == 1 else ", a la primera.")
 
     def _packs_on_the_whole(self, run: dict, tree: Path, done: list[dict]) -> bool:
         """Run pack checks on the finished product when a task could not do it alone: a page whose server was

@@ -451,7 +451,7 @@ class PackTests(unittest.TestCase):
         self.assertEqual(again["folder"], pieces[0]["folder"], "the same one, not a new start")
         self.assertIn(words, again["prompt"])
         self.assertIn("sentence by sentence", again["prompt"])
-        self.assertEqual((Path(again["folder"]) / "versions" / "1.html").read_text(encoding="utf-8"), "elegido", "the earlier one is kept")
+        self.assertEqual((Path(again["folder"]) / "versions" / "1" / "index.html").read_text(encoding="utf-8"), "elegido", "the earlier one is kept")
         self.assertIn(words.strip(), (Path(again["folder"]) / "DESIGN.md").read_text(encoding="utf-8"))
         self.assertIn("Brand name: `Veredia` (provisional", (Path(again["folder"]) / "DESIGN.md").read_text(encoding="utf-8"), "a long text is not a name")
         site = self.root / "site"
@@ -487,8 +487,36 @@ class PackTests(unittest.TestCase):
         done = subprocess.run(["node", str(PACK / "walk.cjs"), str(config)], capture_output=True, text=True, env=install.node_env(install.node_home() / "node_modules"), timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr)
         made = json.loads((self.root / "walk.json").read_text(encoding="utf-8"))
-        self.assertEqual(made, ["walk_1_scroll.jpg", "walk_2_scroll.jpg", "walk_menu.jpg", "walk_open.jpg", "bare_1.jpg", "bare_2.jpg", "bare_3.jpg"])
+        self.assertEqual(made, ["walk_1_scroll.jpg", "walk_2_scroll.jpg", "walk_menu.jpg", "walk_open.jpg", "walk_phone.jpg", "bare_1.jpg", "bare_2.jpg", "bare_3.jpg"])
         self.assertTrue(all((self.root / name).stat().st_size > 1000 for name in made))
+        self.assertEqual(json.loads((self.root / "walk_faults.json").read_text(encoding="utf-8")), [])
+
+    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    def test_a_jump_from_the_menu_ends_with_the_title_of_the_section(self):
+        page = """<!doctype html><html lang="es"><meta name="viewport" content="width=device-width"><title>x</title><style>body{margin:0}section{height:100vh}header{position:fixed;z-index:2}</style>
+            <header><a href="#a">Uno</a> <a href="#b">Dos</a> <a href="#c">Tres</a></header><main><section id="a"><h1>Uno</h1><p>Una portada con texto de sobra para leer</p></section>
+            <section id="b"><h2>Dos</h2></section><section id="c"><h2>Tres</h2></section></main><script>%s</script></html>"""
+        hides = 'document.querySelectorAll("header a").forEach(a=>a.onclick=()=>{const t=document.querySelector(a.hash+" h2");if(t){t.style.opacity=0;setTimeout(()=>{if(%s)t.style.opacity=1},400)}})'
+        for name, script, lost in (("back", hides % "true", ""), ("gone", hides % 't.innerText!=="Dos"', "Dos")):
+            folder = self.write(f"{name}/index.html", page % script).parent
+            config = self.write(f"{name}/c.json", json.dumps({"url": (folder / "index.html").as_uri(), "out": str(folder), "bare": False}))
+            subprocess.run(["node", str(PACK / "walk.cjs"), str(config)], check=True, env=install.node_env(install.node_home() / "node_modules"), timeout=120)
+            faults = json.loads((folder / "walk_faults.json").read_text(encoding="utf-8"))
+            self.assertEqual([f["message"].rpartition(": ")[2] for f in faults if f["rule"] == "lost_title"], [lost] if lost else [], name)
+
+    @unittest.skipUnless(install.ready(install.node_home() / "node_modules"), "Playwright is not installed")
+    def test_one_notch_of_the_wheel_does_not_empty_the_first_screen(self):
+        """It happened twice in one page: first because it waited for the pointer, and then because it faded in 120 px."""
+        page = """<!doctype html><html lang="es"><meta name="viewport" content="width=device-width"><title>x</title><style>body{margin:0}section{height:100vh}h1{margin:0;padding-top:45vh}</style>
+            <main><section id="a"><h1>Una portada con un titular que se lee entero</h1></section><section id="b"><h2>Dos</h2></section></main><script>%s</script></html>"""
+        fades = 'const a=document.getElementById("a");addEventListener("scroll",()=>{a.style.opacity=Math.max(0,1-scrollY/%d)})'
+        waits = 'const a=document.getElementById("a");a.style.opacity=0;addEventListener("pointermove",()=>{a.style.opacity=1})'
+        for name, script, bad in (("soon", fades % 100, True), ("late", fades % 600, False), ("waits", waits, True)):
+            folder = self.write(f"{name}/index.html", page % script).parent
+            config = self.write(f"{name}/c.json", json.dumps({"url": (folder / "index.html").as_uri(), "out": str(folder), "bare": False}))
+            subprocess.run(["node", str(PACK / "walk.cjs"), str(config)], check=True, env=install.node_env(install.node_home() / "node_modules"), timeout=120)
+            faults = json.loads((folder / "walk_faults.json").read_text(encoding="utf-8"))
+            self.assertEqual([f["rule"] for f in faults], ["empty_start"] if bad else [], name)
 
     def test_the_motion_catalogue_is_searched_by_what_is_wanted(self):
         import moves

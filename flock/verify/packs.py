@@ -68,6 +68,8 @@ class Pack:
         return self.manifest.get("direction")
 
     def direct(self, step: str, cwd: Path, values: dict, timeout: float = 240) -> proc.Done:
+        if values.get("note_file"):  # What a person says can be longer than a command line.
+            io.atomic_write_text(Path(values["note_file"]), values.get("note") or "")
         return self.run(self.direction[step], cwd, values, timeout)
 
     def run_gate(self, spec: dict, cwd: Path, values: dict) -> dict:
