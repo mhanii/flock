@@ -367,12 +367,13 @@ def main() -> int:
     parser.add_argument("--variant", default="full")
     parser.add_argument("--answer", type=Path)
     parser.add_argument("--choice", type=int, default=0)
-    parser.add_argument("--note", default="", help="What the person added to the choice, such as a name")
+    parser.add_argument("--note-file", type=Path, help="What the person added to the choice, such as a name, or all that they have said since")
     parser.add_argument("--views", type=Path, help="JSON list with the addresses of its versions")
     parser.add_argument("--size", default="full", choices=("small", "full"))
     parser.add_argument("--ignore", default="", help="Rules that the person does not care about, with commas")
     parser.add_argument("--prototype", default="", help="Folder of the prototype that was chosen")
     args = parser.parse_args()
+    note = args.note_file.read_text(encoding="utf-8") if args.note_file and args.note_file.is_file() else ""
     if args.step == "brief":
         result = brief(args.workspace, args.goal_file.read_text(encoding="utf-8"), args.history_file, args.out, pictures=args.variant != "light")
         print(json.dumps(result, ensure_ascii=False) if result else "")
@@ -384,7 +385,7 @@ def main() -> int:
         return 1 if wrong else 0
     answer = io.read_json(args.answer)
     if args.step == "prototype":
-        print(json.dumps({"pieces": prototypes(answer, args.out, choice=args.choice, note=args.note, small=args.size == "small") if args.variant != "light" else []}))
+        print(json.dumps({"pieces": prototypes(answer, args.out, choice=args.choice, note=note, small=args.size == "small") if args.variant != "light" else []}))
         return 0
     if args.step == "check":
         goal = args.goal_file.read_text(encoding="utf-8") if args.goal_file else None
@@ -393,7 +394,7 @@ def main() -> int:
             return 1
         print(json.dumps(question(answer), ensure_ascii=False))
         return 0
-    print(apply(args.workspace, answer, args.choice or answer["recommended"], args.history_file, note=args.note, prototype=args.prototype))
+    print(apply(args.workspace, answer, args.choice or answer["recommended"], args.history_file, note=note, prototype=args.prototype))
     return 0
 
 

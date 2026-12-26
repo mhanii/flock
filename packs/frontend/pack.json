@@ -69,7 +69,7 @@
       "--history-file", "{history_file}",
       "--answer", "{answer_file}",
       "--choice", "{choice}",
-      "--note", "{note}",
+      "--note-file", "{note_file}",
       "--prototype", "{prototype}"
     ],
     "prototype": [
@@ -79,7 +79,7 @@
       "--answer", "{answer_file}",
       "--out", "{artifacts}",
       "--choice", "{choice}",
-      "--note", "{note}",
+      "--note-file", "{note_file}",
       "--size", "{size}",
       "--variant", "{variant}"
     ],

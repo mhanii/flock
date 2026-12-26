@@ -67,7 +67,7 @@ class Directing:
         logs = self._logs(run["id"], "packs")
         io.atomic_write_text(logs / "goal.txt", run["goal"])
         return {"goal_file": logs / "goal.txt", "history_file": self._history(pack), "artifacts": logs,
-                "answer_file": logs / f"direction-{pack.id}.json", "choice": 0, "note": "", "prototype": "", "size": "full", "ignore": "", "views_file": logs / "none.json"}
+                "answer_file": logs / f"direction-{pack.id}.json", "choice": 0, "note": "", "note_file": logs / "note.txt", "prototype": "", "size": "full", "ignore": "", "views_file": logs / "none.json"}
 
     # ---------------------------------------------------------------- the person's answer
     def _answer_direction(self, run: dict, answer: str) -> None:

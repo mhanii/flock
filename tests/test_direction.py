@@ -11,6 +11,7 @@ from tests.helpers import TeamTest, plan, reply, task
 # A pack that knows nothing about design: the core must not either.
 SCRIPT = """import json, pathlib, sys
 step, workspace, answer, choice, note = sys.argv[1:6]
+note = pathlib.Path(note).read_text(encoding="utf-8") if pathlib.Path(note).is_file() else ""
 if step == "brief":
     print("" if pathlib.Path(workspace, "CHOICE.md").exists() else json.dumps({"text": "SHELF", "images": []}))
 elif step == "check":
@@ -57,7 +58,7 @@ class Direction(TeamTest):
         folder.mkdir(parents=True, exist_ok=True)
 
         def argv(step):
-            return ["{python}", "{pack}/taste.py", step, "{workspace}", "{answer_file}", "{choice}", "{note}", "{prototype}", "{size}", "{ignore}", "{views_file}"]
+            return ["{python}", "{pack}/taste.py", step, "{workspace}", "{answer_file}", "{choice}", "{note_file}", "{prototype}", "{size}", "{ignore}", "{views_file}"]
         (folder / "taste.py").write_text(SCRIPT, encoding="utf-8")
         (folder / "ask.md").write_text(self.ASK, encoding="utf-8")
         (folder / "names.json").write_text(json.dumps({"type": "object", "required": ["names"]}), encoding="utf-8")
@@ -132,7 +133,7 @@ class Direction(TeamTest):
 
     def test_the_chosen_prototype_improves_until_the_person_is_happy(self):
         """Their words arrive whole, and they see it again each time. Another option can still be chosen."""
-        long = "me gustan los colores del segundo pero " + "que se mueva como el primero, " * 200
+        long = "me gustan los colores del segundo pero " + "que se mueva como el primero, " * 1500
         self.agents({"match": self.ASK, "reply": {"names": ["sol", "mar", "luz"]}},
                     {"match": "SMALL luz.*más brillo.*y más grande", "write": {"index.html": " v3"}, "reply": reply(summary="Tercera")},
                     {"match": "SMALL luz " + long.strip() + ".*más brillo", "write": {"index.html": " v2"}, "reply": reply(summary="Segunda")},
