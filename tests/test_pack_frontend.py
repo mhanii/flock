@@ -733,6 +733,13 @@ class PackTests(unittest.TestCase):
         self.assertGreater((out / "1_home_desktop.png").stat().st_size, 9000, "the page is in the picture")
         self.assertTrue(outline.strip())
 
+        # What pushes the rest down after it has been painted, unless it had its place.
+        late = '<div id="late" style="{}"></div><script>setTimeout(() => document.querySelector("#late").style.height = "320px", 400)</script><main>'
+        for style, rules in (("", {"layout_shift"}), ("height:320px", set())):
+            page.write_text(CLEAN.replace("<main>", late.format(style)), encoding="utf-8")
+            code, result = self.gate("visual_check.py", *args)
+            self.assertEqual((code, {i["rule"] for i in result["issues"]}), (0, rules), result)
+
         # In a showcase, two empty margins and the same link twice are reasons to send it back.
         links = '<nav><a href="/x">Proyectos</a></nav>'
         skip = '<a href="#m" style="position:absolute;left:0;top:-90px">Saltar</a>'

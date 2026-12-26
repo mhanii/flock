@@ -75,7 +75,7 @@ def choose(design: str, workspace: Path, *, composed: bool = False) -> tuple[lis
     lead, later = order[:3], order[3:]
     if moving:
         later += [ANIMATE, CHOREOGRAPH, ("emil/review-animations/STANDARDS.md", "check your motion values before you deliver"),
-                  PERFORMANCE]
+                  PERFORMANCE, ("emil/interrupt-ui/SKILL.md", "what opens, closes or switches, clicked again halfway")]
     if "gsap" in technique:
         later += [("gsap/gsap-timeline/SKILL.md", "sequences"), ("gsap/gsap-core/SKILL.md", "the API"),
                   ("gsap/gsap-plugins/SKILL.md", "SplitText, Flip, MorphSVG, Draggable, MotionPath"),
@@ -89,7 +89,9 @@ def choose(design: str, workspace: Path, *, composed: bool = False) -> tuple[lis
     later += [FLOOR, ("emil/emil-design-eng/SKILL.md", "press, hover, popovers and other details of a component"),
               ("emil/pick-ui-library/SKILL.md", "before you hand-make or install a toast, drawer, menu or combobox"),
               ("impeccable/reference/adapt.md", "phones"), ("impeccable/reference/harden.md", "errors, long texts, edge cases"),
-              ("vercel/command.md", "forms, focus, touch and browser details, before you deliver")]
+              ("vercel/command.md", "forms, focus, touch and browser details, before you deliver"),
+              ("emil/break-ui/SKILL.md", "real data: long names, one item, none"), ("emil/fix-layout-shift/SKILL.md", "content that jumps while it loads"),
+              ("impeccable/reference/polish.md", "the last pass, when all the rest is finished")]
     if TASTE not in lead:
         later += [("impeccable/reference/typeset.md", "type"), ("impeccable/reference/layout.md", "spacing and rhythm")]
     return lead, [e for e in dict(later).items() if e not in lead]

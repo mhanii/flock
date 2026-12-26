@@ -23,6 +23,7 @@ GATE = "frontend:visual_check"
 START_TIMEOUT = 90
 BROWSER_TIMEOUT = 540
 MOTION_TIMEOUT = 300
+SHIFT = 0.1  # Of the screen, as browsers measure it. More than this is what Google calls "needs improvement".
 USED = 0.7  # Of a 1920 px screen, from the leftmost to the rightmost thing of the page.
 FIXES = {
     "horizontal_overflow": "Let the element shrink or wrap: min-width: 0, max-width: 100%, flex-wrap, or scroll inside its own container.",
@@ -33,6 +34,8 @@ FIXES = {
     "touch_target": "Give it at least 44x44px on mobile, with padding or min-height.",
     "clipped_text": "Let the text wrap or give it more room.",
     "overlap": "Separate the controls.",
+    "layout_shift": "Reserve the room before it arrives: width and height or aspect-ratio on images and embeds, a fallback font with similar metrics, a fixed place for "
+                    "banners and for data that loads later.",
     "no_motion": "Build the motion that DESIGN.md describes, and put data-testid=\"demo-start\" on the control that starts it.",
     "motion.missing": "Build it, with data-motion=\"<id>\" on what moves and data-motion-trigger=\"<id>\" on what starts it.",
     "motion.covers_content": "End the movement in a place kept empty for it, or let the element leave. Check desktop and mobile.",
@@ -191,6 +194,9 @@ def prioritize(checks: list[dict], showcase: bool = False) -> list[dict]:
         for category, key in (("clipped_text", "clipped"), ("overlap", "overlaps"), ("touch_target", "touchTargets")):
             if check[key]:
                 add("P1", category, check, f"{len(check[key])}: {', '.join(check[key][:4])}")
+        shift = check.get("shift") or {}
+        if shift.get("score", 0) > SHIFT:
+            add("P1", "layout_shift", check, f"On a slow connection the page jumps while it loads: {', '.join(shift['moved']) or 'an element that is gone'}")
         space = check.get("space") or {}
         if space.get("duplicates"):
             add("P0" if showcase else "P1", "duplicate_link", check, f"The same link twice on one screen: {', '.join(space['duplicates'])}")
