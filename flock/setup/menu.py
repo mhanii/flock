@@ -452,8 +452,10 @@ class Menu:
 
     def packs(self, echo: bool = False) -> None:
         for name, (_, manifest) in packs.available().items():
+            if echo and not manifest.get("suggested", True):
+                continue  # The first time, only what most people want. The rest is in `flk config packs`.
             order = sorted(manifest["variants"], key=lambda v: v != manifest.get("default_variant"))
-            current = self.data.get("packs", {}).get(name, order[0] if echo and manifest.get("suggested", True) else "off")
+            current = self.data.get("packs", {}).get(name, "off" if not echo else order[0])
             at = ui.select(manifest["title"], [*((manifest["variants"][v]["title"], manifest["variants"][v].get("description", "")) for v in order),
                                                ("No usar", "se puede activar después")],
                            order.index(current) if current in order else len(order), note=[manifest["description"]], back=not echo, echo=echo)

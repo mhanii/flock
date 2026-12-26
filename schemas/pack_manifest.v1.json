@@ -41,7 +41,7 @@
     },
     "suggested": {
       "type": "boolean",
-      "description": "false: the first setup does not propose it switched on."
+      "description": "false: the first setup does not ask about it."
     },
     "not_with": {
       "type": "array",
