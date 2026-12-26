@@ -102,3 +102,33 @@ class Service(TeamTest):
         quota = Quota(self.session.config)
         self.addCleanup(quota.close)
         self.assertGreater(quota.trip("uno", "default", "429", 0.2) - time.time(), 3)
+
+
+class FinalReview(TeamTest):
+    settings = {"critic": {"mode": "final"}}
+    BODY = "".join(f"x{n} = {n}\n" for n in range(30))
+
+    def job(self, *reviews: dict) -> str:
+        self.agents(*reviews, {"match": "Task: a \\(continued.*falta y", "times": 1, "write": {"a.py": self.BODY + "y = 1\n"}, "reply": reply()},
+                    {"match": "Task: a \\(continued.*falta z", "times": 1, "write": {"a.py": self.BODY + "y = 1\nz = 1\n"}, "reply": reply()},
+                    {"match": "Task: a", "write": {"a.py": self.BODY}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        return self.question("merge")["text"]
+
+    @staticmethod
+    def says(message: str, **rule) -> dict:
+        return {"match": "You review a change", **rule, "reply": {"verdict": "REVISE", "summary": message, "issues": [
+            {"severity": "P1", "rule": "bug", "message": message, "file": "a.py", "line": 1, "fix_hint": "ponlo"}]}}
+
+    def test_what_was_corrected_is_looked_at_again(self):
+        self.job(self.says("falta y", times=1), self.says("falta z", times=1),
+                 {"match": "You review a change", "reply": {"verdict": "PASS", "summary": "completo", "issues": []}})
+        self.assertIn("z = 1", self.on_branch("a.py"))
+        self.assertEqual(len(self.store.all("SELECT 1 FROM gates WHERE gate='critic'")), 3)
+
+    def test_it_ends_and_says_what_is_left(self):
+        self.session.config["critic"]["rounds"] = 1
+        text = self.job(self.says("falta y", times=1), self.says("falta z"))
+        self.assertEqual(len(self.store.all("SELECT 1 FROM gates WHERE gate='critic'")), 2)
+        self.assertIn("falta z", text)

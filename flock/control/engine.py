@@ -484,7 +484,7 @@ class Engine(Sizing, Directing):
                     if (stop or self.stopping).wait(2):
                         return None, "detenido"
                     continue
-                return None, choice.reason or problem
+                return None, problem if silent else choice.reason or problem
             tries += 1
             try:
                 turn = make_turn(choice.route)
@@ -1072,9 +1072,15 @@ class Engine(Sizing, Directing):
         if stat and not self._packs_on_the_whole(run, tree, done):
             return
         if stat and not run["reviewed"] and self.config["critic"]["mode"] == "final" and not sizes.is_small(self.store, run_id):
-            self.store.update("runs", run_id, reviewed=1)
-            if sum(_changed_lines(tree, run["base_sha"])) >= SMALL_DIFF:
-                self.store.event("review", "Revisión final del conjunto", run_id)
+            past = json.loads(self.store.meta(f"final:{run_id}") or '{"looks": 0, "tree": "", "summary": ""}')
+            now = git.out(tree, "rev-parse", "HEAD^{tree}").strip()
+            if past["tree"] == now:  # The authors insist on their work: another look would say the same.
+                self.store.update("runs", run_id, reviewed=1)
+                verdict = f"\nLa revisión pedía esto, y sus autores han decidido dejarlo como está: {past['summary']}"
+            elif sum(_changed_lines(tree, run["base_sha"])) < SMALL_DIFF:
+                self.store.update("runs", run_id, reviewed=1)
+            else:
+                self.store.event("review", "Revisión final del conjunto" + (", otra vez tras las correcciones" if past["looks"] else ""), run_id)
                 prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]],
                                                    notes=[t["summary"] for t in done],
                                                    guides=[g for p in self.packs if any(p.applies(t) for t in done) or p.applies({}, git.changed_files(tree, run["base_sha"]))
@@ -1084,12 +1090,17 @@ class Engine(Sizing, Directing):
                 self.store.event("gate", f"revisión final: {res['verdict']} · {res['summary']}", run_id)
                 if self.store.run(run_id)["status"] != "running":
                     return
-                if res["verdict"] == "FAIL":
+                looks = past["looks"] + 1
+                self.store.meta(f"final:{run_id}", json.dumps({"looks": looks, "tree": now, "summary": res["summary"]}))
+                if res["verdict"] == "FAIL" and looks <= self._rounds(run_id):
                     self._fix(run, "revision", "Corregir lo que encontró la revisión final", sender="reviewer", issues=res["issues"],
                               what="An independent review of the finished work found this. Fix what is right. If a finding is wrong, "
                                    "leave the code as it is and say why in summary.")
                     return
+                self.store.update("runs", run_id, reviewed=1)
                 verdict = f"\nRevisión independiente: {res['summary']}"
+                if res["verdict"] == "FAIL":
+                    verdict += "\nNo quedan vueltas y aún pide:\n" + "\n".join(gate.issue_line(i) for i in res["issues"])
         missing = [t for t in tasks if t["status"] != "done"]
         lines = [f"- {t['key']}: {t['summary']}" for t in done] + [f"- {t['key']}: SIN TERMINAR. {t['reason']}" for t in missing]
         summary = "\n".join(lines) + (f"\n{stat}" if stat else "\nSin cambios en los archivos.") + verdict
