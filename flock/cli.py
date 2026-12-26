@@ -17,6 +17,7 @@ EPILOG = """\
 Lo habitual:
   flk config                     cuentas, quién hace qué, autonomía y packs
   flk run "una API de notas"     planifica, te pide permiso y construye
+  flk view                       la ventana con cada agente trabajando
   flk status · flk dashboard     cómo va
   flk send api "usa SQLite"      habla con un agente (--urgent para interrumpirlo)
   flk merge                      lleva el resultado a tu rama
@@ -63,6 +64,10 @@ def cmd_run(a) -> int:
     if s.store.run(run_id)["status"] == "queued":
         print(f"En cola ({run_id}): empieza solo cuando se cierre el trabajo abierto. Míralo con: flk queue")
         return exit_codes.PASS
+    if not a.no_gui:
+        from flock.control import view
+        if said := view.open_window(s, run_id):
+            print(ui.paint(said, "dim"))
     if a.detach:
         print("En marcha. Síguelo con: flk watch")
         return exit_codes.PASS
@@ -82,6 +87,21 @@ def cmd_spawn(a) -> int:
 def cmd_watch(a) -> int:
     from flock.control import console
     return console.follow(_session())
+
+
+def cmd_view(a) -> int:
+    if a.home:  # The terminal that opens the panes may have another environment.
+        os.environ["FLOCK_HOME"] = a.home
+    from flock.control import view
+    s = _session()
+    run = s.store.run(a.run) if a.run else s.store.last_run()
+    if not run:
+        raise ValueError("Todavía no hay ningún trabajo. Empieza con: flk run \"...\"")
+    if a.key:
+        return view.follow(s, run["id"], a.key)
+    s.config["view"]["window"] = True  # They are asking for it.
+    print(view.open_window(s, run["id"]) or "La ventana está apagada en esta terminal (FLOCK_NO_GUI)")
+    return exit_codes.PASS
 
 
 def cmd_wait(a) -> int:
@@ -566,12 +586,15 @@ def parser() -> argparse.ArgumentParser:
         arg("--rounds", type=int, help="correcciones como máximo tras las revisiones, del 1 al 10"), arg("--plan", help="usa este plan JSON, sin gastar tokens en planificar"),
         arg("--small", action="store_true", help="es un cambio pequeño: un agente y dos vueltas como máximo"),
         arg("--full", action="store_true", help="el proceso completo, aunque parezca pequeño"),
-        arg("--single", action="store_true", help="una sola tarea, sin planificar"), *extra, arg("--detach", action="store_true", help="no quedarse mirando"))
+        arg("--single", action="store_true", help="una sola tarea, sin planificar"), *extra, arg("--detach", action="store_true", help="no quedarse mirando"),
+        arg("--no-gui", action="store_true", help="sin abrir la ventana de los agentes"))
     add("spawn", cmd_spawn, "añade un agente a mano", arg("key", help="nombre corto"), arg("what", help="qué debe hacer"), level, *extra,
         arg("--scope", **many, help="ruta que puede tocar (repetible)"), arg("--after", **many, help="espera a esta tarea (repetible)"),
         arg("--route", help="cuenta/modelo@esfuerzo"))
     add("status", cmd_status, "estado del trabajo", arg("--json", action="store_true"))
     add("watch", cmd_watch, "sigue el trabajo en directo y responde preguntas")
+    add("view", cmd_view, "abre la ventana con un recuadro por agente, o sigue a uno aquí", arg("key", nargs="?", help="un agente, para verlo en esta terminal"),
+        arg("--run", help="un trabajo anterior"), arg("--home", help=argparse.SUPPRESS))
     add("wait", cmd_wait, "espera a que haga falta alguien (para orquestadores)", arg("--timeout", default="30m"))
     add("send", cmd_send, "escribe a un agente", arg("to", help="agente, varios con comas, o all"), arg("text"),
         arg("--urgent", action="store_true", help="interrumpe su turno sin perder lo hecho"),

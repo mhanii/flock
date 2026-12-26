@@ -178,6 +178,8 @@ class Engine(Sizing, Directing):
 
     def recover(self) -> None:
         """Pick up where a previous supervisor left off."""
+        for chat in self.store.all("SELECT id FROM chats WHERE ended_at IS NULL"):
+            self.store.close_chat(chat["id"], "interrupted")
         run = self.store.active_run()
         if not run:
             return
@@ -443,7 +445,13 @@ class Engine(Sizing, Directing):
                 escalated: bool = False, **hooks) -> invoke.TurnResult:
         """One model turn, with its telemetry and the consequences for the account."""
         account = self.config["accounts"][route.account]
-        result = invoke.invoke(route.tool, turn, command=account.get("command"), env=account.get("env"), **hooks)
+        chat = self.store.open_chat(turn.log_path, run_id=run_id, task_id=task_id, kind=kind, account=route.account, tool=route.tool, model=route.model)
+        outcome = "unknown"
+        try:
+            result = invoke.invoke(route.tool, turn, command=account.get("command"), env=account.get("env"), **hooks)
+            outcome = result.error_kind
+        finally:
+            self.store.close_chat(chat, outcome)
         usage, billing = result.usage, account.get("billing", "subscription")
         usd = pricing.estimate(route.model, usage, self.config["pricing"])
         self.store.insert("turns", ts=time.time(), run_id=run_id, task_id=task_id, kind=kind, account=route.account,

@@ -479,6 +479,7 @@ class Menu:
                 ("Revisión de otro modelo", dict(CRITIC)[c["critic"]["mode"]]),
                 ("Orden de las cuentas", "la que más cuota tenga" if c["quota"]["strategy"] == "balance" else "el que has elegido"),
                 ("Roles", ", ".join(c["roles"]) or "ninguno: cada agente resuelve su tarea completa"),
+                ("Ventana de los agentes", "se abre con cada trabajo" if c["view"]["window"] else "apagada: ábrela con flk view"),
                 ("Dirigir Flock desde otra aplicación", "Claude Code, Codex o Cursor")], cursor, back=True)
             if index is None:
                 return
@@ -506,6 +507,8 @@ class Menu:
                 if got is None:
                     continue
                 self.data["roles"] = [keys[i] for i in got]
+            elif index == 6:
+                self.data["view"] = {**self.data.get("view", {}), "window": not c["view"]["window"]}
             else:
                 apps = [k for k, folder in SKILL_TARGETS.items() if folder.parent.is_dir()]
                 for i in ui.multiselect("¿Desde dónde?", apps, back=True) or []:

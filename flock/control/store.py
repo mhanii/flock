@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS turns (
   billing TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, duration_s REAL, outcome TEXT, escalated INTEGER);
 CREATE TABLE IF NOT EXISTS gates (
   id INTEGER PRIMARY KEY, ts REAL, run_id TEXT, task_id TEXT, gate TEXT, verdict TEXT, result TEXT);
+CREATE TABLE IF NOT EXISTS chats (
+  id INTEGER PRIMARY KEY, run_id TEXT, task_id TEXT, kind TEXT, account TEXT, tool TEXT, model TEXT, log TEXT, log_from INTEGER,
+  log_to INTEGER, started_at REAL, ended_at REAL, outcome TEXT);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, run_id TEXT, task_id TEXT, kind TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
@@ -163,6 +166,17 @@ class Store:
 
     def event(self, kind: str, text: str, run_id: str | None = None, task_id: str | None = None) -> None:
         self.insert("events", ts=time.time(), run_id=run_id, task_id=task_id, kind=kind, text=io.clip(text, 600))
+
+    # A turn while it happens. `turns` has it when it ends, with what it cost.
+    def open_chat(self, log: Path | None, **values) -> int:
+        return self.one("INSERT INTO chats (run_id, task_id, kind, account, tool, model, log, log_from, started_at) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id",
+                        *(values[k] for k in ("run_id", "task_id", "kind", "account", "tool", "model")), str(log) if log else None,
+                        log.stat().st_size if log and log.is_file() else 0, time.time())["id"]
+
+    def close_chat(self, chat: int, outcome: str) -> None:
+        log = self.one("SELECT log FROM chats WHERE id=?", chat)["log"]
+        size = os.path.getsize(log) if log and os.path.isfile(log) else 0
+        self.execute("UPDATE chats SET ended_at=?, outcome=?, log_to=? WHERE id=?", time.time(), outcome, size, chat)
 
     def spent(self, run_id: str) -> dict:
         """usd counts only API accounts: a subscription turn does not cost money."""
