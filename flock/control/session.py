@@ -78,6 +78,8 @@ class Session:
             raise ValueError("Las vueltas deben ser un número del 1 al 10")
         if size not in (None, *sizes.SIZES):
             raise ValueError("El tamaño es small o full")
+        if plan is None and not goal.strip():
+            raise ValueError("Escribe qué quieres que se haga")
         if plan is not None:
             from flock.verify import context
             known = {p.id for p in packs.enabled(self.config, self.root)}

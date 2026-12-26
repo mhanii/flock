@@ -34,6 +34,11 @@ class HappyPath(TeamTest):
         self.assertEqual(self.store.last_run()["status"], "merged")
         self.assertEqual(git.out(self.repo, "worktree", "list").count("\n"), 0, "worktrees are removed")
 
+    def test_a_job_without_a_request_is_not_started(self):
+        with self.assertRaisesRegex(ValueError, "Escribe"):
+            self.session.start(" \n ")
+        self.assertIsNone(self.store.last_run())
+
     def test_rejected_plan_is_revised_with_notes(self):
         self.agents(
             {"match": "asked for these changes:\nmenos", "reply": plan(task("uno"))},
