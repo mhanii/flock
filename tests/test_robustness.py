@@ -188,6 +188,33 @@ class Relief(TeamTest):
         self.assertEqual(handoff.digest(None), "")
 
 
+class LongConversations(TeamTest):
+    settings = {"context": {"fresh_above": 1000}}
+
+    def corrected(self, read: int, second: str) -> None:
+        """A task that fails its check once, in a conversation that had to read `read` tokens, and is fixed if the next prompt has `second`."""
+        self.agents({"match": second, "write": {"a.py": "ok = True\n"}, "reply": reply()},
+                    {"match": "Task: a", "times": 1, "write": {"a.py": "raise SystemExit('boom')\n"}, "reply": reply()},
+                    {"match": "Task: a", "reply": reply("blocked", "no es lo que esperaba leer")})
+        finish = streams.Codex.finish
+
+        def measured(parser):
+            parser.out.usage.context_tokens = read
+            return finish(parser)
+        with mock.patch.object(streams.Codex, "finish", measured):
+            self.session.start("x", plan=plan(task("a", verify=[["python", "-B", "-c", "import a"]])))
+            self.start_engine()
+            self.question("merge")
+
+    def test_a_correction_after_a_long_one_starts_again_with_a_summary(self):
+        self.corrected(1001, "What it did last(?s:.*)write a.py(?s:.*)did not pass(?s:.*)boom")
+        self.assertEqual(len(self.events("fresh")), 1)
+
+    def test_a_short_one_goes_on(self):
+        self.corrected(1000, r"\(continued\)(?s:.*)boom")
+        self.assertEqual(self.events("fresh"), [])
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 

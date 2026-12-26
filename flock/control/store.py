@@ -37,7 +37,8 @@ CREATE INDEX IF NOT EXISTS mail ON messages (run_id, recipient, delivered_at);
 CREATE TABLE IF NOT EXISTS timers (id TEXT PRIMARY KEY, run_id TEXT, recipient TEXT, text TEXT, urgent INTEGER, due_at REAL);
 CREATE TABLE IF NOT EXISTS turns (
   id INTEGER PRIMARY KEY, ts REAL, run_id TEXT, task_id TEXT, kind TEXT, account TEXT, tool TEXT, model TEXT, effort TEXT,
-  billing TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, duration_s REAL, outcome TEXT, escalated INTEGER);
+  billing TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, duration_s REAL, outcome TEXT, escalated INTEGER,
+  context INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS gates (
   id INTEGER PRIMARY KEY, ts REAL, run_id TEXT, task_id TEXT, gate TEXT, verdict TEXT, result TEXT);
 CREATE TABLE IF NOT EXISTS chats (
@@ -79,6 +80,8 @@ class Store:
 
         if "place" not in {r["name"] for r in self._db.execute("PRAGMA table_info(runs)")}:
             self._db.execute("ALTER TABLE runs ADD COLUMN place REAL")
+        if "context" not in {r["name"] for r in self._db.execute("PRAGMA table_info(turns)")}:
+            self._db.execute("ALTER TABLE turns ADD COLUMN context INTEGER DEFAULT 0")
 
     def close(self) -> None:
         with self._lock:

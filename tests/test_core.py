@@ -273,6 +273,22 @@ class Adapters(unittest.TestCase):
             "usage": {"input_tokens": 5, "cache_read_tokens": 20, "output_tokens": 3}}})
         self.assertEqual((out.usage.input_tokens, out.usage.cached_tokens, out.structured), (25, 20, {"x": 1}))
 
+    def test_agy_counts_only_this_turn_of_a_resumed_conversation(self):
+        """Its last event has the total since the conversation began. Adding it on every turn doubled the figures."""
+        def step(index, state, **usage):
+            return {"event": "step_update", "step_update": {"step_index": index, "step_type": "agent_response", "state": state, "usage": usage}}
+        parser = streams.PARSERS["agy"]()
+        for event in (step(7, "ACTIVE", input_tokens=1, output_tokens=1), step(7, "DONE", input_tokens=2, cache_read_tokens=100, output_tokens=3),
+                      step(9, "DONE", input_tokens=4, cache_read_tokens=102, output_tokens=5)):
+            parser.feed(json.dumps(event))
+        cut = streams.PARSERS["agy"]()
+        cut.feed(json.dumps(step(1, "DONE", input_tokens=6, output_tokens=1)))
+        self.assertEqual(cut.finish().usage.input_tokens, 6, "a turn that was cut short also counts")
+        parser.feed(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "ok", "usage": {
+            "input_tokens": 900, "cache_read_tokens": 5000, "output_tokens": 700}}}))
+        usage = parser.finish().usage
+        self.assertEqual((usage.input_tokens, usage.cached_tokens, usage.output_tokens, usage.context_tokens), (208, 202, 8, 106))
+
     def test_an_interrupted_claude_turn_still_counts_its_tokens(self):
         def said(ident, kind, **usage):
             return json.dumps({"type": "assistant", "message": {"id": ident, "content": [{"type": kind}], "usage": usage}})

@@ -32,7 +32,8 @@ DEFAULTS: dict = {
                "max_budget_usd": 10.0, "max_run_m": 0, "max_echo": 2},
     "critic": {"mode": "final", "rounds": 2},
     "verify": {"runner": "host", "image": "", "timeout_s": 300, "commands": [], "setup": []},
-    "context": {"repo_map_chars": 6000, "log_lines": 60, "log_chars": 4000},
+    "context": {"repo_map_chars": 6000, "log_lines": 60, "log_chars": 4000,
+                "fresh_above": 0},  # Tokens. A correction starts a new conversation when the old one is longer. 0: never.
     "view": {"window": True},  # One window per job, with a pane for each agent.
     "github": {"enabled": False, "poll_s": 45, "device": ""},
     "pricing": {},

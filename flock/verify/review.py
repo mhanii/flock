@@ -18,7 +18,7 @@ data loss, tests that pass without checking anything, and code that contradicts 
 - Every issue needs a concrete failure scenario. No style preferences, no speculative hardening, no praise.
 - P0: wrong or unsafe. P1: should be fixed now. P2: minor.
 - REVISE only if there is at least one P0 or P1. Otherwise PASS, with no issues or only P2 ones.
-- At most 6 issues, most serious first. Give file and line, and a short fix_hint.
+- At most 6 issues, most serious first. Give file and line, and a short fix_hint. Write in English, in short sentences, and quote the texts of the product as they are.
 - Data that only the person can supply (a phone number, an address, real prices) may be a placeholder if the authors' notes say so.
 - Automatic checks (tests, scope, secrets) have already passed: do not repeat them, and do not run shell commands.
 - Files are UTF-8. If accents look broken in your terminal, that is the terminal: trust the diff.
