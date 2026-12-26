@@ -40,6 +40,21 @@ class Turns(unittest.TestCase):
         self.assertIn("KeyError", done.error)
 
 
+class Starting(TeamTest):
+    def test_a_job_appears_whole_or_not_at_all(self):
+        """A supervisor that is still alive looks every quarter of a second. One without tasks looked finished to it."""
+        seen, other, add = [], Store(self.repo), self.store.add_task
+        self.addCleanup(other.close)
+
+        def slow(*args, **more):
+            seen.append(other.active_run())
+            return add(*args, **more)
+        with mock.patch.object(self.store, "add_task", slow):
+            self.session.start("x", plan=plan(task("a"), task("b")), rounds=3)
+        self.assertEqual(seen, [None, None])
+        self.assertIsNotNone(other.active_run())
+
+
 class Service(TeamTest):
 
     def test_a_tiny_wait_is_not_a_storm_of_retries(self):

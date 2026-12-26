@@ -84,18 +84,19 @@ class Session:
             plan, errors, notes = plans.check(plans.complete(plan), roles=set(context.list_roles(self.root)), packs=known)
             if errors:
                 raise ValueError("El plan no es válido:\n- " + "\n- ".join(errors))
-        run_id = self._new_run("planned" if single is None else "manual", goal, "planning" if plan is None and single is None else "running",
-                               level, budget)
-        if rounds is not None:
-            self.store.meta(f"rounds:{run_id}", str(rounds))
-        if size is not None:
-            sizes.write(self.store, run_id, size=size, by="human")
-        if plan is not None:
-            for spec in plan["tasks"]:
-                self.store.add_task(run_id, spec)
-            self.store.meta(f"plan:{run_id}", plans.render(plan, notes))
-        elif single is not None:
-            self.store.add_task(run_id, single)
+        with self.store.tx():  # A supervisor that is still alive must see the job whole, or it looks finished.
+            run_id = self._new_run("planned" if single is None else "manual", goal, "planning" if plan is None and single is None else "running",
+                                   level, budget)
+            if rounds is not None:
+                self.store.meta(f"rounds:{run_id}", str(rounds))
+            if size is not None:
+                sizes.write(self.store, run_id, size=size, by="human")
+            if plan is not None:
+                for spec in plan["tasks"]:
+                    self.store.add_task(run_id, spec)
+                self.store.meta(f"plan:{run_id}", plans.render(plan, notes))
+            elif single is not None:
+                self.store.add_task(run_id, single)
         return run_id
 
     def change_task(self, key: str, **changes) -> dict:
