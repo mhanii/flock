@@ -4,15 +4,14 @@ from __future__ import annotations
 from pathlib import Path
 import time
 
-from flock.common import gate, git, io
+from flock.common import config as cfg, gate, git, io
 from flock.guards import hooks, secrets
 from flock.verify import commands, scope
 from flock.verify.packs import Pack
 
-MAX_FILE_BYTES = 5_000_000
 
-
-def guard(worktree: Path, base: str, task: dict, changed: list[str]) -> dict:
+def guard(worktree: Path, base: str, task: dict, changed: list[str],
+          max_file_mb: float = cfg.DEFAULTS["limits"]["max_file_mb"]) -> dict:
     """Credentials, damaged accents, the shared contract, oversized files and scope. Takes well under a second."""
     start, issues, verdict = time.monotonic(), [], "PASS"
     diff = git.snapshot_diff(worktree, base, context=0)
@@ -30,7 +29,7 @@ def guard(worktree: Path, base: str, task: dict, changed: list[str]) -> dict:
             verdict = "ABORT"
             issues.append(gate.issue("guard.contract", "Solo un humano puede cambiar el contrato", file=name))
         path = worktree / name
-        if path.is_file() and path.stat().st_size > MAX_FILE_BYTES:
+        if path.is_file() and path.stat().st_size > max_file_mb * 1e6:
             verdict = verdict if verdict == "ABORT" else "FAIL"
             issues.append(gate.issue("guard.large_file", f"{path.stat().st_size / 1e6:.0f} MB: no pertenece al repo",
                                      file=name, fix_hint="Delete it or add it to .gitignore."))
@@ -61,7 +60,7 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
     restore_protected(worktree, base, task, changed, packs)
     changed = git.changed_files(worktree, base)
     on_gate("guard")
-    results.append(guard(worktree, base, task, changed))
+    results.append(guard(worktree, base, task, changed, config["limits"]["max_file_mb"]))
     if not gate.passed(results[-1]):
         return results
     on_gate("setup")

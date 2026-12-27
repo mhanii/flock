@@ -82,7 +82,8 @@ class Session:
         if plan is not None:
             from flock.verify import context
             known = {p.id for p in packs.enabled(self.config, self.root)}
-            plan, errors, notes = plans.check(plans.complete(plan), roles=set(context.list_roles(self.root)), packs=known)
+            plan, errors, notes = plans.check(plans.complete(plan), roles=set(context.list_roles(self.root)), packs=known,
+                                              form=plans.form(self.config, self.root), most=self.config["limits"]["max_tasks"])
             if errors:
                 raise ValueError("El plan no es válido:\n- " + "\n- ".join(errors))
         with self.store.tx():  # A supervisor that is still alive must see the job whole, or it looks finished.
@@ -95,7 +96,7 @@ class Session:
             if plan is not None:
                 for spec in plan["tasks"]:
                     self.store.add_task(run_id, spec)
-                self.store.meta(f"plan:{run_id}", plans.render(plan, notes))
+                self.store.meta(f"plan:{run_id}", plans.render(plan, notes, self.config))
                 self.store.interfaces(run_id, plan["interfaces"])
             elif single is not None:
                 self.store.add_task(run_id, single)
@@ -110,8 +111,8 @@ class Session:
         if task["status"] not in ("pending", "ready") or task["started_at"]:
             raise ValueError(f"'{key}' ya ha empezado. Escríbele con: flk send {key} \"...\"")
         changes = {k: v for k, v in changes.items() if v is not None}
-        if changes.get("kind", "general") not in cfg.TASK_KINDS or changes.get("difficulty", "normal") not in cfg.DIFFICULTY:
-            raise ValueError(f"Tipos: {', '.join(cfg.TASK_KINDS)}. Dificultad: normal o advanced")
+        if changes.get("kind", "general") not in cfg.kinds(self.config) or changes.get("difficulty", "normal") not in cfg.DIFFICULTY:
+            raise ValueError(f"Tipos: {', '.join(cfg.kinds(self.config))}. Dificultad: normal o advanced")
         if "route" in changes:
             routing.parse(changes["route"], self.config)
         with self.store.tx():
@@ -121,7 +122,7 @@ class Session:
                 quota = Quota(self.config)
                 try:
                     plan = {"summary": question["text"].split("\n", 1)[0], "tasks": self.store.tasks(run["id"]), "questions": [], "interfaces": self.store.interfaces(run["id"])}
-                    text = plans.render(plan, [], routing.Router(self.config, quota).preview)
+                    text = plans.render(plan, [], self.config, routing.Router(self.config, quota).preview)
                 finally:
                     quota.close()
                 self.store.update("messages", question["id"], text=text)

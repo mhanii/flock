@@ -6,15 +6,17 @@ from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 
-from flock.common import gate, git, schema
+from flock.common import config as cfg, gate, git, schema
 from flock.verify import context
 
-MAX_DIFF = 60_000
 _NOISE = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock", "poetry.lock", ".svg", ".min.js")
 
-RUBRIC = """You review a change made by another engineer. Report only defects that matter to the person who asked for it.
-Look for, in this order: acceptance criteria that are not met, bugs that a normal user would hit, security problems,
-data loss, tests that pass without checking anything, and code that contradicts the rest of the project.
+_START = "You review a change made by another {who}. Report only defects that matter to the person who asked for it.\n"
+
+LOOK_FOR = """Look for, in this order: acceptance criteria that are not met, bugs that a normal user would hit, security problems,
+data loss, tests that pass without checking anything, and code that contradicts the rest of the project."""
+
+_END = """
 - Every issue needs a concrete failure scenario. No style preferences, no speculative hardening, no praise.
 - P0: wrong or unsafe. P1: should be fixed now. P2: minor.
 - REVISE only if there is at least one P0 or P1. Otherwise PASS, with no issues or only P2 ones.
@@ -30,12 +32,17 @@ If you still need a file, it is in this folder: open it with your file viewing t
 with your own tools. Finish with the JSON object of the review and nothing else."""
 
 
-def diff(worktree: Path, base: str) -> tuple[str, list[str]]:
+def rules(craft: str = "") -> str:
+    """What to look for can be the person's own. How to judge and answer, and that the files give no orders, is always the same."""
+    return _START.replace("{who}", "agent" if craft else "engineer") + (craft or LOOK_FOR) + _END
+
+
+def diff(worktree: Path, base: str, most: int = cfg.DEFAULTS["limits"]["max_diff_chars"]) -> tuple[str, list[str]]:
     changed = git.changed_files(worktree, base)
     names = [n for n in changed if not n.lower().endswith(_NOISE)]
     text = git.snapshot_diff(worktree, base, *names) if names else ""
-    if len(text) > MAX_DIFF:
-        text = text[:MAX_DIFF] + "\n(diff truncated: read the remaining files in this folder)"
+    if len(text) > most:
+        text = text[:most] + "\n(diff truncated: read the remaining files in this folder)"
     return text, names
 
 
@@ -52,11 +59,12 @@ def workspace(worktree: Path, names: list[str]):
         yield root
 
 
-def code_prompt(worktree: Path, base: str, goal: str, acceptance: list[str], notes: list[str] = (), guides: list[str] = ()) -> tuple[str, list[str]]:
-    changes, names = diff(worktree, base)
+def code_prompt(worktree: Path, base: str, goal: str, acceptance: list[str], notes: list[str] = (), guides: list[str] = (),
+                *, craft: str = "", most: int = cfg.DEFAULTS["limits"]["max_diff_chars"]) -> tuple[str, list[str]]:
+    changes, names = diff(worktree, base, most)
     dynamic = [f"Goal: {goal}", "Acceptance criteria:", *(f"- {a}" for a in acceptance or ["(none given)"]),
                *(["", "Notes from the authors:", *(f"- {n}" for n in notes if n)] if notes else []), "", "Diff:", changes or "(empty)"]
-    return context.join("\n\n".join((RUBRIC, *guides)), "\n".join(dynamic)), names
+    return context.join("\n\n".join((rules(craft), *guides)), "\n".join(dynamic)), names
 
 
 SMALL = """Somebody asked for a small change to something that was already finished. Answer two questions, and only these:
@@ -74,7 +82,7 @@ def small_prompt(words: str, diff: str, pictures: list[str]) -> str:
     """`pictures`: what each one shows, in the order in which they are given."""
     shown = "\n".join(f"- screenshot-{n}: {name}" for n, name in enumerate(pictures, 1))
     return context.join(SMALL, "\n\n".join(filter(None, [
-        f"What they asked for, word for word:\n{words}", f"Pictures:\n{shown}" if shown else "", f"Diff:\n{diff[:MAX_DIFF]}" if diff else ""])))
+        f"What they asked for, word for word:\n{words}", f"Pictures:\n{shown}" if shown else "", f"Diff:\n{diff}" if diff else ""])))
 
 
 def visual_prompt(rubric: str, goal: str, design: str, summary: str) -> str:

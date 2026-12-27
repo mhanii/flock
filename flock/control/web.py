@@ -106,7 +106,7 @@ class Hub:
         for t in snap["tasks"]:
             t["lane"] = sorted(lanes.get(t["id"], []), key=lambda x: x["start"])
         history = s.store.all("SELECT id, title, status, created_at, finished_at FROM runs WHERE status!='queued' ORDER BY created_at DESC LIMIT 30")
-        return {**snap, "id": key, "history": history, "trials": self._trials(key, s, run_id)}
+        return {**snap, "id": key, "kinds": cfg.kinds(s.config), "history": history, "trials": self._trials(key, s, run_id)}
 
     def _trials(self, key: str, s: Session, run_id: str | None) -> list[dict]:
         """Where each prototype can be tried."""

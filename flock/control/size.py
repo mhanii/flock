@@ -11,7 +11,7 @@ import threading
 import time
 
 from flock.adapters import invoke
-from flock.common import io
+from flock.common import config as cfg, io, paths, schema
 from flock.verify import context, review
 
 SIZES = ("small", "full")
@@ -73,9 +73,10 @@ class Sizing:
             f"What there is now:\n{about}",
             "\n\n".join(["Earlier messages of the person, only to know what they want ignored:", *before]) if before else "",
             f"The request:\n{request}"]))
+        form = schema.adapted("size", paths.state_dir(self.root) / "schemas", list(cfg.kinds(self.config)))
         with review.workspace(self.root, []) as folder:
             result, problem = self._ask_model(run_id, None, "size", lambda r: invoke.Turn(
-                context.join(RUBRIC, dynamic), folder, model=r.model, effort=r.effort, schema="size", permission="read_only", timeout_s=240,
+                context.join(RUBRIC, dynamic), folder, model=r.model, effort=r.effort, schema=form, permission="read_only", timeout_s=240,
                 log_path=self._logs(run_id, "size") / f"{int(time.time())}.log"), work=("general", "normal"), stop=stop)
         said = result.data if result is not None and result.ok and result.data else {}
         with self.store.tx():  # They may have decided while the model was thinking.

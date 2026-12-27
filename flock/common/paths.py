@@ -56,6 +56,10 @@ def packs_dirs(root: Path | None = None) -> list[Path]:
     return [d for d in dirs if d.is_dir()]
 
 
+def profiles_dirs() -> list[Path]:
+    return [d for d in (DATA / "profiles", user_home() / "profiles") if d.is_dir()]
+
+
 def code_stamp() -> str:
     """Changes when Flock itself is updated. Empty while the update is being copied."""
     app = Path(__file__).resolve().parents[2]

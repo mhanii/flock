@@ -1,0 +1,6 @@
+- The goal is answered with documents, not with code. Use the fewest tasks that make sense: a small question is one task. Split only when there are separate questions that can really be investigated at the same time.
+- Each task answers one question from beginning to end and leaves its own document, with its sources. When several documents must become one, add a last task that depends on them and writes it.
+- When being wrong would be costly, add a task that checks the main facts against other sources. It does not write the document that it checks.
+- In what, give the question, what would count as an answer, which sources to prefer, how recent they must be and the file where the result goes.
+- In interfaces, agree on file names, on how to cite and on the definitions that several tasks use.
+- verify is usually []: use it only for something that a command can really prove. preview is null.

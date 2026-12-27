@@ -569,13 +569,15 @@ class Engine(Sizing, Directing):
         if notes:
             old = self.store.meta(f"plan:{run_id}") or ""
             extra = f"Your previous plan:\n{old}\n\nThe human asked for these changes:\n{notes}"
+        form, most = plans.form(self.config, self.root), self.config["limits"]["max_tasks"]
         prompt = context.planner(
             run["goal"], repo_map=repo_map.build(tree, max_chars=int(self.config["context"]["repo_map_chars"])),
-            env=self._environment(), roles=roles, packs=self.packs, always=self.config["verify"]["commands"], notes=extra)
+            env=self._environment(), roles=roles, packs=self.packs, always=self.config["verify"]["commands"], notes=extra,
+            rules=context.planner_rules(context.own(self.config, "planner"), cfg.kinds(self.config), most))
         self.store.event("plan", "Preparando el plan", run_id)
         for attempt in range(2):
             result, problem = self._ask_model(run_id, None, "plan", lambda r: invoke.Turn(
-                prompt, tree, model=r.model, effort=r.effort, schema="plan", permission="read_only", timeout_s=900,
+                prompt, tree, model=r.model, effort=r.effort, schema=form, permission="read_only", timeout_s=900,
                 log_path=self._logs(run_id, "plan") / f"{int(time.time())}.log"), stop=stop)
             if result is None or result.error_kind == "interrupted":
                 if stop.is_set():
@@ -583,7 +585,7 @@ class Engine(Sizing, Directing):
                 self._close_run(run, "failed", f"No se pudo planificar: {problem}")
                 mail.tell_human(self.store, run_id=run_id, text=f"No se pudo planificar: {problem}")
                 return
-            plan, errors, remarks = plans.check(result.data, roles=set(roles), packs={p.id for p in self.packs})
+            plan, errors, remarks = plans.check(result.data, roles=set(roles), packs={p.id for p in self.packs}, form=form, most=most)
             if plan:
                 break
             prompt += "\n\nYour previous plan was rejected. Fix this and answer with the whole plan again:\n" + "\n".join(
@@ -611,7 +613,7 @@ class Engine(Sizing, Directing):
         return True
 
     def accept_plan(self, run: dict, plan: dict, remarks: list[str]) -> None:
-        text = plans.render(plan, remarks, self.router.preview)
+        text = plans.render(plan, remarks, self.config, self.router.preview)
         with self.store.tx():
             self.store.execute("DELETE FROM tasks WHERE run_id=?", run["id"])
             for spec in plan["tasks"]:
@@ -707,7 +709,7 @@ class Engine(Sizing, Directing):
             done=[f"{t['key']}: {t['summary']}" for t in others if t["status"] == "done" and t["summary"]],
             repo_map=repo_map.build(tree, scope=task["scope"], max_chars=int(self.config["context"]["repo_map_chars"])),
             extra=[p.hook("context", tree, values) for p in used])
-        return context.join(context.worker_static(role, used), dynamic)
+        return context.join(context.worker_static(role, used, context.own(self.config, "worker")), dynamic)
 
     def _work(self, task_id: str, route: Route, why: str = "") -> None:
         job = self.jobs[f"task:{task_id}"]
@@ -968,7 +970,7 @@ class Engine(Sizing, Directing):
             return
         changed = git.changed_files(tree, base)
         if sizes.is_small(self.store, run["id"]):
-            diff, names = review.diff(tree, base)
+            diff, names = review.diff(tree, base, self.config["limits"]["max_diff_chars"])
             shown = [p for r in results for p in r["evidence_paths"] if any(
                 fnmatch(Path(p).name, g) for pack in self.packs for g in pack.manifest.get("compare") or [])]
             yield self._review(run, task, "cambio", review.small_prompt(
@@ -978,8 +980,11 @@ class Engine(Sizing, Directing):
         yield from self._pack_reviews(run, task, tree, [p for p in self.packs if p.id not in delegated and p.applies(task, changed)],
                                       results)
         if mode == "task":
-            prompt, names = review.code_prompt(tree, base, task["what"], task["acceptance"])
+            prompt, names = review.code_prompt(tree, base, task["what"], task["acceptance"], **self._review_rules())
             yield self._review(run, task, "critic", prompt, tree, names, [])
+
+    def _review_rules(self) -> dict:
+        return {"craft": context.own(self.config, "reviewer"), "most": self.config["limits"]["max_diff_chars"]}
 
     def _pack_reviews(self, run: dict, task: dict | None, tree: Path, packs: list, results: list[dict]):
         if self.config["critic"]["mode"] == "off":
@@ -1133,7 +1138,7 @@ class Engine(Sizing, Directing):
                 prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]] + self.store.interfaces(run_id),
                                                    notes=[t["summary"] for t in done],
                                                    guides=[g for p in self.packs if any(p.applies(t) for t in done) or p.applies({}, git.changed_files(tree, run["base_sha"]))
-                                                           for g in p.code_guides])
+                                                           for g in p.code_guides], **self._review_rules())
                 res = self._review(run, None, "critic", prompt, tree, names, [])
                 self.store.insert("gates", ts=time.time(), run_id=run_id, task_id=None, gate="critic", verdict=res["verdict"], result=res)
                 self.store.event("gate", f"revisión final: {res['verdict']} · {res['summary']}", run_id)
