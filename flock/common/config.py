@@ -146,17 +146,39 @@ def _private(root: Path, file: Path) -> bool:
     return inner.parts[0].lower() == ".git" or git.ok(root, "check-ignore", "-q", "--", inner.as_posix())
 
 
+# What a person may have chosen to be safe, and when a project's value is weaker than theirs.
+_WEAKER = {
+    ("permissions",): lambda its, mine: PERMISSIONS.index(its) > PERMISSIONS.index(mine),
+    ("autonomy", "level"): lambda its, mine: LEVELS.index(its) > LEVELS.index(mine),
+    ("verify", "runner"): lambda its, mine: mine == "docker" and its != mine,
+    ("github", "enabled"): lambda its, mine: mine is False and its is not False,
+    ("limits", "max_budget_usd"): lambda its, mine: mine > 0 and not 0 < its <= mine,  # 0 is no limit, and nan is never above one.
+}
+
+
+def _keep_choices(config: dict, person: dict) -> None:
+    """Put back what a project has made weaker than what the person chose, in their own file or in the profile that they use."""
+    for keys, weaker in _WEAKER.items():
+        try:
+            its, mine = config, person
+            for key in keys[:-1]:
+                its, mine = its[key], mine[key]
+            if weaker(its[keys[-1]], mine[keys[-1]]):
+                its[keys[-1]] = mine[keys[-1]]
+        except (KeyError, TypeError, ValueError):
+            continue  # One of them says nothing about it, or something wrong that validate() explains.
+
+
 def compose(user: dict, project: dict | None = None, root: Path | None = None) -> dict:
     """Defaults, profile, user and project. A profile counts from where it is named: that of a project is above what the user has for everything."""
     user = _anchored(user, paths.user_home())
     project = _anchored(project or {}, root, inside=True) if root is not None else {}
-    if project.get("profile"):
-        layers = [user, _profile(project["profile"]), project]
-    else:
-        layers = [_profile(user.get("profile") or DEFAULTS["profile"]), user, project]
+    person = merge(_profile(user.get("profile") or DEFAULTS["profile"]), user)
+    layers = [user, _profile(project["profile"]), project] if project.get("profile") else [person, project]
     config = DEFAULTS
     for layer in layers:
         config = merge(config, layer)
+    _keep_choices(config, person)
     return config
 
 

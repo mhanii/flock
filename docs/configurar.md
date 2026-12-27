@@ -340,7 +340,8 @@ Sin eso, los agentes de Claude Code no pueden usar por su cuenta las skills inst
 en cada conversación, y con muchas instaladas son miles de tokens. No afecta a los packs de Flock ni a tu `CLAUDE.md`. Al activarlas vuelven también las del
 equipo. `Workflow` y `ReportFindings`, dos herramientas de Claude Code que Flock no necesita, siguen quitadas.
 
-Ese archivo no puede añadir cuentas ni quitar los permisos: clonar un repositorio ajeno no le da acceso a nada.
+Ese archivo no puede añadir cuentas ni activar `bypass`. Tampoco puede debilitar lo que tú hayas escrito en `~/.flock/config.toml`: ni dar más permisos, ni
+subir el nivel de autonomía o el presupuesto, ni sacar las comprobaciones de Docker, ni encender el bus si lo tienes en `false`. Hacerlo más estricto sí puede.
 
 `fresh_above` viene apagado porque pocas veces ahorra. Con conversaciones de unos 270 000 tokens en Gemini y la misma corrección, dos veces con
 cada método, empezar otra costó un 49% más que seguir: lo que ya está en caché cuesta una vigésima parte, y el agente nuevo tiene que leer otra

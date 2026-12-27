@@ -420,6 +420,43 @@ class Contracts(unittest.TestCase):
                 os.environ.pop("FLOCK_HOME") if old is None else os.environ.update(FLOCK_HOME=old)
             self.assertEqual((loaded["permissions"], loaded["accounts"]), ("auto", {}))
 
+    def loaded(self, person: str, project: str) -> dict:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, FLOCK_HOME=tmp):
+            paths.user_config().write_text(person, encoding="utf-8")
+            (repo := Path(tmp) / "repo").mkdir()
+            paths.project_config(repo).write_text(project, encoding="utf-8")
+            return config.load(repo)
+
+    def test_a_project_cannot_weaken_what_the_person_chose(self):
+        weak = ('permissions = "auto"\nautonomy.level = "L3"\nverify.runner = "host"\nverify.image = "node"\ngithub.enabled = true\n'
+                'limits.max_budget_usd = {}\n')
+        mine = ('permissions = "sandbox"\nautonomy.level = "L0"\nverify.runner = "docker"\ngithub.enabled = false\n'
+                'limits.max_budget_usd = 5.0\n')
+
+        def seen(c: dict) -> tuple:
+            return c["permissions"], c["autonomy"]["level"], c["verify"]["runner"], c["github"]["enabled"], c["limits"]["max_budget_usd"]
+        for budget in ("900.0", "0", "nan", "inf"):
+            got = self.loaded(mine, weak.format(budget))
+            self.assertEqual(seen(got), ("sandbox", "L0", "docker", False, 5.0), budget)
+            self.assertEqual(got["verify"]["image"], "node", "the rest of the project's settings still count")
+        self.assertEqual(seen(self.loaded("", weak.format("20.0"))), ("auto", "L3", "host", True, 20.0), "they chose nothing")
+        self.assertEqual(seen(self.loaded(weak.format("9.0"), mine)), ("sandbox", "L0", "docker", False, 5.0), "stricter is fine")
+        with self.assertRaisesRegex(ValueError, "permissions debe ser"):
+            self.loaded(mine, 'permissions = "all"\n')
+
+    def test_the_profile_of_a_project_does_not_weaken_it_either(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, FLOCK_HOME=tmp):
+            for name, text in (("careful", 'autonomy.level = "L0"\nverify.runner = "docker"\n'), ("free", 'autonomy.level = "L3"\n'), ("silent", "")):
+                (folder := Path(tmp) / "profiles" / name).mkdir(parents=True)
+                (folder / "profile.toml").write_text(text, encoding="utf-8")
+            (repo := Path(tmp) / "repo").mkdir()
+            for person, project in (('profile = "careful"\n', "free"), ('profile = "careful"\n', "silent"),
+                                    ('autonomy.level = "L0"\nverify.runner = "docker"\n', "free")):
+                paths.user_config().write_text(person, encoding="utf-8")
+                paths.project_config(repo).write_text(f'profile = "{project}"\n', encoding="utf-8")
+                got = config.load(repo)
+                self.assertEqual((got["autonomy"]["level"], got["verify"]["runner"]), ("L0", "docker"), (person, project))
+
     def test_static_prefix_is_identical_between_tasks(self):
         args = dict(goal="g", team=[], done=[], repo_map="m", env="e", extra=[])
         one, two = (context.join(context.worker_static(None, []), context.worker_first(t, **args)) for t in (task("a"), task("b")))
