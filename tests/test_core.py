@@ -122,6 +122,11 @@ class Logs(unittest.TestCase):
         self.assertIn("boom", text)
         self.assertLessEqual(len(text), 2000)
 
+    def test_errors_without_the_word_error_are_kept(self):
+        noise = [f"line {n}" for n in range(300)]
+        for said in ("./main.go:3:2: undefined: foo", "thread 'main' panicked at src/main.rs:2:5:"):
+            self.assertIn(said, compact.compact("\n".join([*noise[:150], said, *noise[150:]])))
+
     def test_fingerprint_ignores_noise_but_not_the_error(self):
         a = "FAILED test_a in 1.23s at 0xabc\nAssertionError: x"
         self.assertEqual(compact.fingerprint(a), compact.fingerprint(a.replace("1.23s", "9.9s").replace("0xabc", "0xdef")))
@@ -388,6 +393,46 @@ class Adapters(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 6)
 
 
+class Reading(unittest.TestCase):
+    """What models really write around the answer they were asked for."""
+    ANSWER = {"status": "waiting", "summary": "falta {x}", "question": None, "messages": [], "preview": None}
+
+    def read(self, *said, name="worker_reply"):
+        return schema.pick(list(reversed(said)), name)
+
+    def test_the_answer_is_found_among_other_objects(self):
+        text = json.dumps(self.ANSWER)
+        for case in (text, f"```json\n{text}\n```", f"{text}\n\nThe endpoint returns {{\"id\": 1}}.", f"{text}\n{{}}", f"{{\"id\": 1}}\n{text}",
+                     f"{text}\n{json.dumps(schema.load('worker_reply'))}", json.dumps({"result": self.ANSWER}), json.dumps([self.ANSWER]),
+                     json.dumps(self.ANSWER, indent=1)[:-2] + ",\n}"):
+            self.assertEqual(self.read(case), self.ANSWER, case[:80])
+        self.assertEqual(self.read(text, "Done. The function returns {a}."), self.ANSWER, "it said goodbye after answering")
+        self.assertEqual(self.read(text.replace("falta ", "falta\n"))["summary"], "falta\n{x}")
+        self.assertEqual(self.read(json.dumps({**self.ANSWER, "status": "done"}), text), self.ANSWER, "the last one counts")
+
+    def test_a_piece_of_a_cut_answer_is_not_the_answer(self):
+        cut = json.dumps({**self.ANSWER, "messages": [{"to": "b", "type": "fyi", "text": "t"}]})[:-20]
+        self.assertIsNone(self.read(cut))
+
+    def test_a_wrong_plan_is_the_one_that_is_corrected(self):
+        found = self.read('{"summary": "s", "tasks": []}\nFor example: {"id": 1}', name="plan")
+        self.assertEqual(found["summary"], "s")
+
+    def test_every_cli(self):
+        text = json.dumps(self.ANSWER)
+        for kind, event in (("codex", lambda t: {"type": "item.completed", "item": {"type": "agent_message", "text": t}}),
+                            ("claude", lambda t: {"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}}),
+                            ("grok", lambda t: {"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}}),
+                            ("opencode", lambda t: {"type": "text", "part": {"type": "text", "text": t}}),
+                            ("copilot", lambda t: {"type": "assistant.message", "data": {"content": t}})):
+            parser = streams.PARSERS[kind]()
+            for said in ("I start.", text, "Everything is ready."):
+                parser.feed(json.dumps(event(said)))
+            out = parser.finish()
+            self.assertEqual((out.text, invoke._answer(out, "worker_reply")), ("Everything is ready.", self.ANSWER), kind)
+        self.assertEqual(invoke._answer(streams.Parsed(text=text, structured={}), "worker_reply"), self.ANSWER)
+
+
 class Contracts(unittest.TestCase):
     def test_config_round_trip(self):
         data = {"permissions": "auto", "accounts": {"a b": {"tool": "x", "env": {"H": "~/.x"}, "windows": [{"name": "s", "hours": 5}]}},
@@ -417,8 +462,13 @@ class Contracts(unittest.TestCase):
         self.assertEqual(one.split(context.DELIMITER)[0], two.split(context.DELIMITER)[0])
 
     def test_schemas_for_models_are_strict(self):
+        known = {"$schema", "title", "type", "enum", "const", "properties", "required", "additionalProperties", "items", "minItems", "maxItems",
+                 "minLength", "maxLength", "pattern", "minimum", "maximum"}
+
         def walk(node):
             if isinstance(node, dict):
+                if "type" in node and not isinstance(node["type"], dict):
+                    self.assertLessEqual(node.keys(), known, "our own validator would pass over it")
                 if "properties" in node:
                     self.assertEqual(set(node["required"]), set(node["properties"]))
                     self.assertIs(node["additionalProperties"], False)
@@ -427,8 +477,11 @@ class Contracts(unittest.TestCase):
             elif isinstance(node, list):
                 for child in node:
                     walk(child)
-        for name in ("plan", "worker_reply", "review"):
-            walk(schema.load(name))
+        with tempfile.TemporaryDirectory() as tmp:
+            own = [schema.adapted(name, Path(tmp), ["general", "research"], 30) for name in ("plan", "size")]
+            packs = [str(f) for f in (paths.DATA / "packs").glob("*/*.schema.json")]
+            for name in ("plan", "worker_reply", "review", "size", *own, *packs):
+                walk(schema.load(name))
 
     def test_verify_commands_never_use_a_shell(self):
         self.assertEqual(commands.normalize(["npm run test"]), ["npm", "run", "test"])
