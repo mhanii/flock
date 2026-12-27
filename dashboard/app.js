@@ -355,4 +355,11 @@ let offline = false;
   }
   setTimeout(loop, offline ? 4000 : 1200);
 })();
+window.addEventListener("hashchange", () => {
+  flow = location.hash.replace("#/", "");
+  selected = null;
+  drafts.clear();  // What was written for one project must not be sent to another.
+  drawn.clear();
+  refresh().catch(() => {});
+});
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh().catch(() => {}); });

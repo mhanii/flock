@@ -234,6 +234,18 @@ class Web(TeamTest):
   await page.waitForSelector('#controls button');
   return page.$$eval('button', (all) => all.filter((b) => b.getBoundingClientRect().right > innerWidth).map((b) => b.textContent));""", width=390), [])
 
+    @unittest.skipUnless(has_browser(), "Playwright is not installed")
+    def test_another_address_shows_another_project(self):
+        other = projects.register(self.second().root)
+        self.assertEqual(self.browse("""
+  await page.waitForFunction(() => document.querySelector('#project').textContent === 'repo');
+  await page.evaluate(() => { location.hash = '#/OTHER'; });
+  await page.waitForTimeout(2500);
+  const there = await page.innerText('#project');
+  await page.goBack();
+  await page.waitForTimeout(2500);
+  return [there, await page.innerText('#project')];""".replace("OTHER", other)), ["otro", "repo"])
+
     @unittest.skipUnless(os.name == "nt", "Windows shares ports by default")
     def test_a_busy_port_is_never_shared(self):
         with socket.socket() as other:
