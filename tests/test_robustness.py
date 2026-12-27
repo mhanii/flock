@@ -333,3 +333,12 @@ class HiddenFiles(Repo):
                          ("ABORT", [("guard.secret", "a.ipynb", 2), ("guard.secret", "año 1.env", 2)]))
         git.run(self.repo, "add", "--all")
         self.assertEqual(len(hooks.check_staged(self.repo / "docs")[0]), 2)
+
+
+class Credentials(unittest.TestCase):
+    def test_other_services(self):
+        for key in ("sk_" + "live_" + "a1B2" * 6, "glpat-" + "a1B2" * 5, "npm_" + "a1B2" * 9, "hf_" + "a1B2" * 9, "ASIA" + "C1" * 8,
+                    "xapp-1-" + "A1B2" * 8, "-----BEGIN PGP PRIVATE KEY " + "BLOCK-----"):
+            self.assertEqual((secrets.scan_line(f'k = "{key}"') or [""])[0], "P0", key)
+        for name in ("sk_" + "test_" + "a1B2" * 6, "npm_config_registry", "hf_hub_download", "ASIAPACIFIC"):
+            self.assertIsNone(secrets.scan_line(name), name)
