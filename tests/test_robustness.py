@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import threading
 import time
@@ -14,8 +15,8 @@ from flock.budget.quota import Quota
 from flock.common import config, gate, git, paths
 from flock.control import engine, github_bus, handoff, mail, plan as plans, size as sizes, worktrees
 from flock.control.store import Store
-from flock.guards import secrets
-from flock.verify import context, repo_map
+from flock.guards import hooks, secrets
+from flock.verify import commands, context, gates, packs, repo_map, review
 from tests.helpers import TeamTest, plan, reply, task
 
 
@@ -482,3 +483,208 @@ class Identity(unittest.TestCase):
             (Path(tmp) / "a").write_text("1", encoding="utf-8")
             self.assertTrue(git.commit_all(Path(tmp), "a"))
             self.assertEqual(git.out(Path(tmp), "log", "-1", "--format=%an %ae"), "Flock ana@" + "example.com")
+
+
+class Repo(unittest.TestCase):
+    """A small project with a contract, and what an agent may leave in it."""
+    KEY = "ghp_" + "a1B2" * 9
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="flock-test-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = self.new("repo")
+
+    def new(self, name: str) -> Path:
+        root = self.tmp / name
+        (root / "docs").mkdir(parents=True)
+        git.run(root, "init", "-q", "-b", "main")
+        git.run(root, "config", "user.email", "test@example.com")
+        git.run(root, "config", "user.name", "Test")
+        (root / "docs" / "CONTRACT.md").write_text("acuerdo\n", encoding="utf-8")
+        git.commit_all(root, "inicio")
+        return root
+
+    def guard(self) -> dict:
+        return gates.guard(self.repo, "HEAD", {"scope": []}, git.changed_files(self.repo, "HEAD"))
+
+
+class HiddenFiles(Repo):
+    def test_a_credential_in_a_file_that_git_does_not_show_as_text(self):
+        """PowerShell 5.1 writes UTF-16 with `>`, and many projects mark their notebooks with -diff."""
+        (self.repo / ".gitattributes").write_text("*.ipynb -diff\n", encoding="utf-8")
+        (self.repo / "año 1.env").write_bytes(f"A=1\r\nTOKEN={self.KEY}\r\n".encode("utf-16"))
+        (self.repo / "a.ipynb").write_text(f"{{\n{self.KEY}\n}}\n", encoding="utf-8")
+        (self.repo / "logo.png").write_bytes(b"\x89PNG\r\n\0\xff\xc3\x28 ana@" + b"gmail.com\n")
+        res = self.guard()
+        self.assertEqual((res["verdict"], [(i["rule"], i["file"], i["line"]) for i in res["issues"]]),
+                         ("ABORT", [("guard.secret", "a.ipynb", 2), ("guard.secret", "año 1.env", 2)]))
+        git.run(self.repo, "add", "--all")
+        self.assertEqual(len(hooks.check_staged(self.repo / "docs")[0]), 2)
+
+
+class Credentials(unittest.TestCase):
+    def test_other_services(self):
+        for key in ("sk_" + "live_" + "a1B2" * 6, "glpat-" + "a1B2" * 5, "npm_" + "a1B2" * 9, "hf_" + "a1B2" * 9, "ASIA" + "C1" * 8,
+                    "xapp-1-" + "A1B2" * 8, "-----BEGIN PGP PRIVATE KEY " + "BLOCK-----"):
+            self.assertEqual((secrets.scan_line(f'k = "{key}"') or [""])[0], "P0", key)
+        for name in ("sk_" + "test_" + "a1B2" * 6, "npm_config_registry", "hf_hub_download", "ASIAPACIFIC"):
+            self.assertIsNone(secrets.scan_line(name), name)
+
+    def test_the_gaps_of_an_example_file_are_not_credentials(self):
+        """They stopped the task and raised an alert, with nothing to correct."""
+        for text in ("sk-proj-" + "x" * 32, "sk-ant-" + "your-api-key-goes-here", "sk-proj-" + "tu-clave-de-openai-aqui", "ghp_" + "X" * 36,
+                     "AKIAIOSFODNN7" + "EXAMPLE"):
+            self.assertIsNone(secrets.scan_line(f"KEY={text}"), text)
+            self.assertEqual(secrets.scan_line(f"KEY={text} ghp_" + "a1B2" * 9)[0], "P0", "a real one next to it still counts")
+
+
+class AfterTheGuard(Repo):
+    def check(self, code: str) -> list[dict]:
+        (self.repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+        return gates.run(self.repo, "HEAD", {"scope": ["a.py"], "verify": [["python", "-c", code]]}, config.DEFAULTS, [], self.tmp / "logs")
+
+    def test_what_the_tests_write_does_not_reach_git_unseen(self):
+        """The commands are the agent's code, and everything in the folder is committed when they end."""
+        for code in ("open('docs/CONTRACT.md', 'w').write('otro')", "open('b.txt', 'w').write('ghp_' + 'a1B2' * 9)"):
+            self.assertEqual(self.check(code)[-1]["verdict"], "ABORT", code)
+            git.run(self.repo, "reset", "--hard", "-q")
+        self.assertEqual([r["verdict"] for r in self.check("open('informe.txt', 'w')")], ["PASS", "PASS"])
+
+
+class RepoInside(Repo):
+    def nested(self, commit: bool) -> None:
+        (self.repo / "web").mkdir()
+        (self.repo / "web" / "app.js").write_text("1\n", encoding="utf-8")
+        git.run(self.repo / "web", "init", "-q")
+        if commit:
+            git.run(self.repo / "web", "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "a")
+
+    def test_the_files_of_a_repo_inside_another_are_not_lost(self):
+        """`create-next-app` makes one. Git then saves only a reference, without the files, or refuses to commit anything."""
+        for commit in (False, True):
+            with self.subTest(commit=commit):
+                self.nested(commit)
+                res = self.guard()
+                self.assertEqual((res["verdict"], [(i["rule"], i["file"]) for i in res["issues"]]), ("FAIL", [("guard.nested_repo", "web")]))
+                shutil.rmtree(self.repo / "web" / ".git")
+                git.run(self.repo, "reset", "-q")
+                self.assertEqual(self.guard()["verdict"], "PASS")
+                shutil.rmtree(self.repo / "web")
+                git.run(self.repo, "reset", "-q")
+
+    def test_a_submodule_is_not_a_mistake(self):
+        git.run(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(self.new("other")), "libs/other")
+        self.assertEqual(self.guard()["verdict"], "PASS")
+
+
+class ReviewAnswers(unittest.TestCase):
+    @staticmethod
+    def verdict(verdict: str, *severities: str) -> str:
+        issues = [{"severity": s, "file": None, "line": None, "rule": "bug", "message": "x", "fix_hint": None} for s in severities]
+        return review.to_gate("critic", {"verdict": verdict, "summary": "", "issues": issues}, duration_s=0, cost_usd=0)["verdict"]
+
+    def test_a_serious_finding_counts_wherever_it_is(self):
+        self.assertEqual(self.verdict("REVISE", *["P2"] * 6, "P0"), "FAIL")
+
+    def test_asking_for_changes_without_saying_which_is_not_an_approval(self):
+        self.assertEqual(self.verdict("REVISE"), "ESCALATE")
+        self.assertEqual((self.verdict("REVISE", "P2"), self.verdict("PASS")), ("PASS", "PASS"))
+
+
+class ReviewOfManyFiles(Repo):
+    def test_the_names_do_not_travel_in_the_command_line(self):
+        """Windows allows 32,000 characters and Linux two million: a big change ended in an error."""
+        for n in range(300):
+            (self.repo / f"file-{n}.txt").write_text("hola\n", encoding="utf-8")
+        for name in ("Package-Lock.json", "docs/logo.SVG"):
+            (self.repo / name).write_text("ruido\n", encoding="utf-8")
+        longest, run = [], git.run
+
+        def watch(cwd, *args, **more):
+            longest.append(sum(map(len, args)))
+            return run(cwd, *args, **more)
+        with mock.patch.object(git, "run", watch):
+            text, names = review.diff(self.repo, "HEAD")
+        self.assertLess(max(longest), 1000)
+        self.assertEqual((len(names), text.count("+hola"), "ruido" in text), (300, 300, False))
+
+    @unittest.skipIf(os.name == "nt", "Windows does not allow this name")
+    def test_a_name_that_begins_with_a_colon(self):
+        (self.repo / ":a.txt").write_text("hola\n", encoding="utf-8")
+        self.assertIn("+hola", review.diff(self.repo, "HEAD")[0])
+
+
+class GitPreferences(Repo):
+    def test_the_names_are_right_with_other_prefixes(self):
+        (self.repo / "a.txt").write_text(self.KEY + "\n", encoding="utf-8")
+        for option in ("diff.mnemonicPrefix", "diff.noprefix"):
+            git.run(self.repo, "config", option, "true")
+            self.assertEqual(self.guard()["issues"][0]["file"], "a.txt", option)
+            self.assertIn("+++ b/a.txt", git.snapshot_diff(self.repo, "HEAD"), option)
+            git.run(self.repo, "add", "--all")
+            self.assertTrue(hooks.check_staged(self.repo)[0][0].startswith("a.txt:"), option)
+
+
+class WrongSettings(TeamTest):
+    def test_a_value_of_the_wrong_kind_is_explained(self):
+        for text, part in (("view = false", "view"), ('critic = "off"', "critic"), ("limits = 3", "limits"), ('packs = ["frontend"]', "packs"),
+                           ('[limits]\nmax_parallel = "3"', "limits.max_parallel"), ('[quota]\nreserve_pct = "9"', "quota.reserve_pct"),
+                           ('[work]\ngeneral = ["uno"]', "work.general")):
+            (self.repo / "flock.toml").write_text(text + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, f"- {part} "):
+                config.load(self.repo)
+
+    def test_a_mistake_while_it_works_does_not_stop_the_supervisor(self):
+        watch = config.Watch(config.load(self.repo), self.repo)
+        (self.repo / "flock.toml").write_text("view = false\n", encoding="utf-8")
+        self.assertFalse(watch.refresh())
+        (self.repo / "flock.toml").write_text("[view]\nwindow = false\n", encoding="utf-8")
+        self.assertTrue(watch.refresh())
+
+
+class SettingsElsewhere(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "Windows asks for a permission to create links")
+    def test_a_linked_file_is_changed_and_not_replaced(self):
+        """People keep their settings in a repo of their own and link them."""
+        with tempfile.TemporaryDirectory() as tmp:
+            real, link = Path(tmp) / "real.toml", Path(tmp) / "config.toml"
+            real.write_text('permissions = "auto"\n', encoding="utf-8")
+            link.symlink_to(real)
+            config.update(link, {"permissions": "sandbox"})
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(config.read(real)["permissions"], "sandbox")
+
+
+class Submodules(Repo):
+    def test_the_root_of_a_submodule_is_its_folder(self):
+        """It was a folder inside .git, so Flock worked on Git's own files."""
+        git.run(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(self.new("other")), "libs/other")
+        inside = self.repo / "libs" / "other"
+        self.assertEqual(git.toplevel(inside / "docs"), inside)
+        git.run(inside, "worktree", "add", "-q", str(self.tmp / "linked"))
+        self.assertEqual(git.toplevel(self.tmp / "linked"), inside)
+        self.assertEqual(git.toplevel(self.repo / "docs"), self.repo)
+
+
+class BrokenPack(unittest.TestCase):
+    def test_a_checker_that_fails_does_not_blame_the_agent(self):
+        """docs/CONTRACT.md, section 5: that is ESCALATE."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = packs.Pack(Path(tmp), {"id": "x", "variants": {"a": {"gates": ["g"]}}, "gates": []}, "a")
+            res = pack.run_gate({"id": "g", "command": ["{python}", "-c", "raise SystemExit('boom')"]}, Path(tmp), {})
+        self.assertEqual(res["verdict"], "ESCALATE")
+        self.assertIn("boom", res["summary"])
+
+
+class OldEncodings(Repo):
+    def test_the_ignore_rules_of_the_person_can_be_in_any_encoding(self):
+        path = self.repo / ".git" / "info" / "exclude"
+        path.write_bytes("contraseñas.txt\n".encode("cp1252"))
+        hooks.exclude_runtime_files(self.repo)
+        self.assertTrue(path.read_bytes().startswith("contraseñas.txt\n".encode("cp1252")))
+        self.assertIn(b".flock/", path.read_bytes())
+
+    def test_the_dependencies_of_a_package_json_with_a_mark_are_installed(self):
+        """Windows PowerShell 5.1 writes a byte order mark, and npm accepts it."""
+        (self.repo / "package.json").write_text('{"dependencies": {"a": "1"}}', encoding="utf-8-sig")
+        self.assertEqual((commands._install_command(self.repo) or [""])[0], "npm")

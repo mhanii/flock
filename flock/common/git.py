@@ -6,6 +6,9 @@ from pathlib import Path
 import subprocess
 
 
+PREFIXES = ("--src-prefix=a/", "--dst-prefix=b/")  # The person may have chosen others.
+
+
 class GitError(RuntimeError):
     pass
 
@@ -36,6 +39,8 @@ def toplevel(cwd: Path) -> Path | None:
     if proc.returncode:
         return None
     common = Path(proc.stdout.strip())
+    if module := run(common, "config", "--file", "config", "core.worktree", check=False).stdout.strip():  # A submodule.
+        return (common / module).resolve()
     return common.parent if common.name == ".git" else common
 
 
@@ -54,7 +59,7 @@ def changed_files(cwd: Path, base: str) -> list[str]:
 def snapshot_diff(cwd: Path, base: str, *paths: str, context: int = 3) -> str:
     """Diff against base with untracked files included. Only marks them as intent-to-add."""
     run(cwd, "add", "--intent-to-add", "--all", check=False)
-    return run(cwd, "diff", f"-U{context}", "--no-color", "--no-ext-diff", base, "--", *(paths or ("."))).stdout
+    return run(cwd, "diff", f"-U{context}", "--no-color", "--no-ext-diff", *PREFIXES, base, "--", *(paths or ("."))).stdout
 
 
 def conflicts(cwd: Path) -> list[str]:

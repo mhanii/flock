@@ -105,7 +105,13 @@ def is_rounds(value) -> bool:
 
 
 def validate(config: dict) -> list[str]:
-    out = []
+    out = [f"{name} debe ser una sección: [{name}]" for name, default in DEFAULTS.items()
+           if isinstance(default, dict) and not isinstance(config[name], dict)]
+    if out:
+        return out
+    for name in ("quota", "limits"):
+        out += [f"{name}.{key} debe ser un número" for key, default in DEFAULTS[name].items()
+                if type(default) in (int, float) and type(config[name][key]) not in (int, float)]
     if config["autonomy"].get("size") not in ("auto", "full"):
         out.append("autonomy.size debe ser auto o full")
     if config["autonomy"].get("level") not in LEVELS:
@@ -141,6 +147,9 @@ def validate(config: dict) -> list[str]:
     for kind, prefs in config["work"].items():
         if kind not in WORK:
             out.append(f"work.{kind} no existe. Usa: {', '.join(WORK)}")
+            continue
+        if not isinstance(prefs, dict):
+            out.append(f"work.{kind} debe ser una sección: [work.{kind}]")
             continue
         for key, value in prefs.items():
             if key == "only":
@@ -197,7 +206,7 @@ def save(path: Path, data: dict, header: str = "") -> None:
     text = dumps(data)
     if tomllib.loads(text) != json.loads(json.dumps(data)):
         raise ValueError("La configuración no se puede guardar sin pérdidas")
-    io.atomic_write_text(path, (f"# {header}\n" if header else "") + text.lstrip("\n"))
+    io.atomic_write_text(Path(path).resolve(), (f"# {header}\n" if header else "") + text.lstrip("\n"))
 
 
 def update(path: Path, changes: dict, header: str = "") -> dict:
