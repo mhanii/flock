@@ -217,11 +217,16 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
     if error_kind == "quota":
         wait = parsed.resets_at - time.time() if parsed.resets_at else retry_after(error)
     return TurnResult(
-        ok=error_kind == "none", text=parsed.text,
-        data=parsed.structured or (io.find_json_object(parsed.text) if turn.schema else None),
+        ok=error_kind == "none", text=_storable(parsed.text),
+        data=_storable(parsed.structured or (io.find_json_object(parsed.text) if turn.schema else None)),
         session_id=parsed.session_id, usage=parsed.usage, duration_s=time.monotonic() - start, exit_code=code,
         error_kind=error_kind, error=error, retry_after_s=wait,
         wrong_model=error_kind == "unknown" and bool(_MODEL.search(error)))
+
+
+def _storable(data):
+    """Without the halves of emojis that a model may write in its JSON: neither files nor the database take them."""
+    return json.loads(json.dumps(data, ensure_ascii=False).encode("utf-8", errors="replace"))
 
 
 def _plain_schema(name: str) -> dict:

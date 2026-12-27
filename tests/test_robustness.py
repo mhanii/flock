@@ -1,6 +1,7 @@
 """What can go wrong around a job: two supervisors, half-written jobs, broken output, a service that fails and forgotten reminders."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -43,6 +44,17 @@ class Turns(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             done = invoke.invoke("mock", invoke.Turn("Task: a", Path(tmp), schema="worker_reply", timeout_s=20), on_step=broken)
         self.assertEqual((done.ok, done.data["status"]), (True, "done"))
+
+    def test_half_an_emoji_in_an_answer_does_not_stop_the_task(self):
+        """Models sometimes write "\\ud83d" without its other half. It cannot be saved, so the task ended in an internal error."""
+        for schema in ("worker_reply", None):
+            with tempfile.TemporaryDirectory() as tmp:
+                script = Path(tmp) / "script.json"
+                script.write_text(json.dumps([{"match": ".", "reply": json.dumps({"summary": "hecho \ud83d"}) if schema else "año \ud83d"}]), encoding="utf-8")
+                done = invoke.invoke("mock", invoke.Turn("hola", Path(tmp), schema=schema, timeout_s=20), env={"FLOCK_MOCK_SCRIPT": str(script)})
+            self.assertTrue(done.ok, done.error)
+            json.dumps([done.text, done.data], ensure_ascii=False).encode("utf-8")
+            self.assertEqual((done.data, "?" in done.text), ({"summary": "hecho ?"}, False) if schema else (None, True))
 
     def test_output_that_cannot_be_read_at_all_is_an_error_and_not_an_empty_success(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(streams.Codex, "event", side_effect=KeyError("item")):
