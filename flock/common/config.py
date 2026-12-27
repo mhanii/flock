@@ -53,11 +53,11 @@ DEFAULTS: dict = {
 
 # From, to, and whether it has to be a whole number.
 _NUMBERS = {
-    "quota.reserve_pct": (0, 99, False), "quota.warn_pct": (0, 1000, False), "quota.refresh_s": (1, 1_000_000, False),
+    "quota.reserve_pct": (0, 99, False), "quota.warn_pct": (0, 1000, False), "quota.refresh_s": (0, 1_000_000, False),
     "limits.max_parallel": (1, 1000, True), "limits.max_attempts": (1, 1000, True), "limits.max_identical_errors": (1, 1000, True),
     "limits.task_timeout_m": (0.01, 100_000, False), "limits.max_budget_usd": (0, 1_000_000, False), "limits.max_run_m": (0, 1_000_000, False),
     "limits.max_echo": (0, 1000, True), "verify.timeout_s": (0.1, 1_000_000, False),
-    "context.repo_map_chars": (0, 10_000_000, True), "context.log_lines": (1, 1_000_000, True), "context.log_chars": (1, 10_000_000, True),
+    "context.repo_map_chars": (0, 10_000_000, True), "context.log_lines": (0, 1_000_000, True), "context.log_chars": (1, 10_000_000, True),
     "context.fresh_above": (0, 1_000_000_000, True), "github.poll_s": (0, 1_000_000, False),
 }
 
@@ -340,16 +340,14 @@ def _validate_accounts(accounts) -> list[str]:
         if not isinstance(account, dict) or not isinstance(account.get("tool"), str) or not account["tool"]:
             out.append(f"accounts.{name} necesita 'tool'" + (", el nombre de la herramienta entre comillas" if isinstance(account, dict) and "tool" in account else ""))
             continue
-        if not re.fullmatch(r"[^/@\s]+", name):
-            out.append(f"accounts.{name}: el nombre no puede tener espacios, / ni @, porque un modelo se escribe cuenta/modelo@esfuerzo")
         if account.get("quota", "auto") not in ("auto", "manual", "hybrid"):
             out.append(f"accounts.{name}.quota debe ser auto, manual o hybrid")
         if account.get("billing", "subscription") not in ("subscription", "api"):
             out.append(f"accounts.{name}.billing debe ser subscription o api")
         if not _is_number(value := account.get("use_up_to", 100)) or not 1 <= value <= 100:
             out.append(f"accounts.{name}.use_up_to debe estar entre 1 y 100")
-        if type(value := account.get("max_parallel", 2)) is not int or value < 1:
-            out.append(f"accounts.{name}.max_parallel debe ser un número entero, 1 o más. Para no usar la cuenta: enabled = false")
+        if type(value := account.get("max_parallel", 2)) is not int or value < 0:
+            out.append(f"accounts.{name}.max_parallel debe ser un número entero, sin comillas")
         if not isinstance(account.get("enabled", True), bool):
             out.append(f"accounts.{name}.enabled debe ser true o false, sin comillas")
         if not isinstance(account.get("command", ""), str):
@@ -362,9 +360,9 @@ def _validate_accounts(accounts) -> list[str]:
     return out
 
 
-def check_accounts(data: dict) -> None:
-    """For the orders that change the accounts, which must work although something else is wrong."""
-    if problems := _validate_accounts(data.get("accounts", {})):
+def check_accounts(accounts: dict) -> None:
+    """For the orders that use some accounts, which must work although something else is wrong."""
+    if problems := _validate_accounts(accounts):
         raise ValueError(f"Configuración no válida en {paths.user_config()}:\n- " + "\n- ".join(problems))
 
 
@@ -436,6 +434,9 @@ def validate(config: dict) -> list[str]:
                 isinstance(c, list) and c and all(isinstance(a, str) for a in c) for c in value):
             out.append(f'verify.{name} debe ser una lista de comandos, p. ej. [["npm", "test"]]')
     out += _validate_accounts(config["accounts"])
+    if config["work"]:  # Without an order nobody writes the name in a route.
+        out += [f"accounts.{name}: el nombre no puede tener espacios ni /, porque un modelo se escribe cuenta/modelo@esfuerzo"
+                for name in config["accounts"] if re.search(r"[/\s]", name)]
     if not isinstance(config["roles"], list) or not all(isinstance(r, str) for r in config["roles"]):
         out.append('roles es una lista de nombres, p. ej. ["qa", "security"]. El modelo se elige en [work]')
     for kind, prefs in config["work"].items():

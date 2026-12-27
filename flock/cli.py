@@ -430,7 +430,7 @@ def _quota_set(a) -> int:
     account = _accounts(data).get(a.account)
     if account is None:
         raise ValueError(_no_account(a.account))
-    _check_tools({a.account: account})
+    _check_accounts({a.account: account})
     values = any(v is not None for v in (a.used, a.resets, a.hours, a.limit_tokens))
     if not values and not a.mode:
         raise ValueError(f"Falta decir cuánto: flk quota set {a.account} --used 40 --resets 3d")
@@ -450,9 +450,9 @@ def _quota_set(a) -> int:
         cfg.save(paths.user_config(), data, cfg.HEADER)
         print(f"{a.account}: modo {a.mode}")
         return exit_codes.PASS
-    windows = [w for w in account.get("windows", []) if not (w.get("name") == a.window and w.get("pool", "default") == a.pool)]
-    old = next((w for w in account.get("windows", []) if w not in windows), {})
-    new = {**old, "name": a.window, "pool": a.pool, "set_at": io.utc_now()}
+    windows = account.setdefault("windows", [])
+    old = next((w for w in windows if w.get("name") == a.window and w.get("pool", "default") == a.pool), None)
+    new = {**(old or {}), "name": a.window, "pool": a.pool, "set_at": io.utc_now()}
     if a.used is not None:
         new["used_pct"] = a.used
     if a.resets:
@@ -461,7 +461,10 @@ def _quota_set(a) -> int:
         new["hours"] = a.hours
     if a.limit_tokens:
         new["limit_tokens"] = a.limit_tokens
-    account["windows"] = [*windows, new]
+    if old is None:
+        windows.append(new)
+    else:  # In its place: the comments of the file go with each one.
+        old.update(new)
     account["quota"] = a.mode or ("hybrid" if account.get("quota", "auto") != "manual" else "manual")
     cfg.save(paths.user_config(), data, cfg.HEADER)
     print(f"{a.account}: {a.window} al {new.get('used_pct', 0)}%, modo {account['quota']}")
@@ -481,8 +484,9 @@ def _tool(account) -> dict | None:
     return registry.manifests().get(account.get("tool")) if isinstance(account, dict) else None
 
 
-def _check_tools(accounts: dict) -> None:
+def _check_accounts(accounts: dict) -> None:
     from flock.adapters import registry
+    cfg.check_accounts(accounts)
     for name, account in accounts.items():
         if not _tool(account):
             raise ValueError(f"La cuenta {name} no tiene una herramienta conocida. Escribe en {paths.user_config()} una de estas: "
@@ -490,7 +494,7 @@ def _check_tools(accounts: dict) -> None:
 
 
 def cmd_accounts(a) -> int:
-    from flock.setup import detect, doctor, menu
+    from flock.setup import detect, menu
     data = cfg.read(paths.user_config())
     accounts = _accounts(data)
     if a.action == "list":
@@ -504,7 +508,7 @@ def cmd_accounts(a) -> int:
     if not a.name:
         raise ValueError(f"Falta el nombre: flk accounts {a.action} NOMBRE")
     if a.action in ("add", "enable"):
-        _check_tools(accounts)
+        _check_accounts(accounts)
     if a.action == "add":
         if a.name in accounts:
             raise ValueError(f"Ya hay una cuenta llamada {a.name}. Para entrar otra vez: flk accounts login {a.name}. Para cambiarla: flk config cuentas")
@@ -543,7 +547,7 @@ def cmd_accounts(a) -> int:
     elif a.name not in accounts:
         raise ValueError(_no_account(a.name))
     elif a.action == "login":
-        _check_tools({a.name: accounts[a.name]})
+        _check_accounts({a.name: accounts[a.name]})
         if problem := detect.sign_in(accounts[a.name], {n: x for n, x in accounts.items() if n != a.name}):
             raise ValueError(f"{a.name}: {problem} Repite: flk accounts login {a.name}")
         print(f"{a.name}: sesión iniciada.")
@@ -565,7 +569,7 @@ def cmd_accounts(a) -> int:
         try:
             cfg.load(_root())
         except ValueError as exc:
-            print(ui.paint(f"Aviso: {exc}\nCorrige {doctor.wrong_file(_root())}", "yellow"))
+            print(ui.paint(f"Aviso: {exc}", "yellow"))
     return exit_codes.PASS
 
 
@@ -675,7 +679,7 @@ def cmd_config(a) -> int:
         only = None if a.accounts is None else [n.strip() for n in a.accounts.split(",") if n.strip()]
         if only == []:
             raise ValueError("--accounts necesita al menos un nombre, p. ej. --accounts codex,claude")
-        _check_tools(_accounts(cfg.read(paths.user_config())))
+        _check_accounts(_accounts(cfg.read(paths.user_config())))
         menu.automatic(level=a.level, permission=a.permissions, chosen_packs=chosen, only=only)
     elif a.level or a.permissions or a.pack or a.accounts is not None:
         raise ValueError(f"Esas opciones solo valen con --yes: flk {a.command} --yes ...")
@@ -683,9 +687,16 @@ def cmd_config(a) -> int:
         if not paths.user_config().is_file():
             raise ValueError("El menú necesita una terminal. Sin ella: flk config --yes")
         print(menu.summary(cfg.load(_root())))
+        _notices()
     else:
+        _notices()
         menu.run(a.section)
     return exit_codes.PASS
+
+
+def _notices() -> None:
+    for text in cfg.notices(_root()):
+        print(ui.paint(f"Aviso: {text}", "yellow"))
 
 
 def cmd_init(a) -> int:

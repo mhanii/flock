@@ -62,7 +62,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         self.stopping, self.lost = threading.Event(), False
         self._refreshed = 0.0
         self.idle = False  # There was no open job. One that is reopened then has tasks that nobody is on.
-        self.watch = cfg.Watch(config, self.root)
+        self.watch, self._config_problem = cfg.Watch(config, self.root), ""
         self.stamp, self.outdated = paths.code_stamp(), False  # Flock was updated while this was running.
 
     # ================================================================ main loop
@@ -148,6 +148,10 @@ class Engine(Sizing, Directing, Learning, Replanning):
             self.broken.clear()
             self.refused.clear()
             self.store.event("config", "Configuración actualizada")
+        elif self.watch.problem != self._config_problem:
+            self._config_problem = self.watch.problem
+            if self._config_problem:
+                self.store.event("error", f"Sigo con la configuración anterior. {self._config_problem}")
 
     def _spawn(self, name: str, target, *args) -> Job:
         stop = threading.Event()

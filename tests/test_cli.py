@@ -98,7 +98,7 @@ class Cli(TeamTest):
         self.assertRegex(self.flk("prefer"), r"Datos +como General +dos/mock@low +espera")
         self.assertIn("No entiendo", self.flk("prefer", "general", "nadie/x", code=1))
         self.flk("accounts", "remove", "dos")
-        self.assertEqual(config.load()["work"]["data"]["advanced"], [])
+        self.assertNotIn("data", config.load()["work"], "without anybody left it follows the general order, and not an empty one")
 
     def test_models_and_queue_say_what_is_missing(self):
         self.assertIn("No existe la cuenta 'nadie'", self.flk("models", "nadie", code=1))

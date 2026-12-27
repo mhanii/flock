@@ -17,15 +17,6 @@ from flock.setup.menu import describe_windows
 from flock.verify import packs
 
 
-def wrong_file(root: Path | None) -> Path:
-    """The settings file to correct when they are not valid."""
-    try:
-        cfg.load()
-    except ValueError:
-        return paths.user_config()
-    return paths.project_config(root) if root else paths.user_config()
-
-
 def _repair(name: str, account: dict) -> str:
     if account["tool"] not in registry.manifests():
         return f"flk accounts remove {name}"
@@ -51,8 +42,10 @@ def run(root: Path | None, why: str = "") -> int:
         config = cfg.load(root)
         line(True, "Configuración", str(paths.user_config()))
     except ValueError as exc:
-        line(False, "Configuración", str(exc), f"Corrige {wrong_file(root)} y repite: flk doctor")
+        line(False, "Configuración", str(exc), "Corrígelo y repite: flk doctor")
         return 1
+    for text in cfg.notices(root):
+        line(None, "Ajuste que no hace nada", text)
     reason = windows.why_not(config)
     line(True if not reason else None, "Ventana de los agentes", reason, "Sin ella: flk watch, o flk view NOMBRE para seguir a uno")
     active = {n: a for n, a in config["accounts"].items() if a.get("enabled", True)}
