@@ -23,10 +23,11 @@ def _read() -> dict[str, dict]:
 
 def register(root: Path) -> str:
     """Remember a project. Written only when something changes: this runs with every command."""
-    root, found = Path(root).resolve(), _read()
-    key, old = ident(root), found.get(ident(root))
-    if not old or time.time() - old.get("seen", 0) > 3600:
-        io.write_json(_file(), {**found, key: {"path": str(root), "name": root.name, "seen": time.time()}})
+    root = Path(root).resolve()
+    key = ident(root)
+    if time.time() - _read().get(key, {}).get("seen", 0) > 3600:
+        with io.locked(_file()):  # Another project may be doing the same.
+            io.write_json(_file(), {**_read(), key: {"path": str(root), "name": root.name, "seen": time.time()}})
     return key
 
 
@@ -37,6 +38,7 @@ def listing() -> list[dict]:
 
 def forget(key: str) -> None:
     """Take it off the list. Its files and its history stay where they are."""
-    found = _read()
-    if found.pop(key, None):
-        io.write_json(_file(), found)
+    with io.locked(_file()):
+        found = _read()
+        if found.pop(key, None):
+            io.write_json(_file(), found)
