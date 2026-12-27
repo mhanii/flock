@@ -636,7 +636,7 @@ def automatic(*, level: str | None, permission: str | None, chosen_packs: dict, 
     if not active:
         raise ValueError("No hay ninguna cuenta utilizable. Inicia sesión en alguna CLI y repite: flk config")
     data |= {"accounts": accounts, "permissions": permission or data.get("permissions", "auto"),
-             "autonomy": {"level": level or data.get("autonomy", {}).get("level", "L1")}}
+             "autonomy": {**data.get("autonomy", {}), "level": level or data.get("autonomy", {}).get("level", "L1")}}
     if not data.get("work", {}).get("general"):
         data.setdefault("work", {})["general"] = {"normal": [suggested(n, accounts[n], status[n]["models"]) for n in active]}
     _write(data)

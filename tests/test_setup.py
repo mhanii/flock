@@ -99,6 +99,12 @@ class Config(TeamTest):
         self.assertEqual(data["work"]["frontend"], {"advanced": ["agy/gemini-4-neon-high"]})
         self.assertIn("Ahora mismo lo haría agy/gemini-4-neon-high", self.text)
 
+    def test_automatic_setup_keeps_what_was_written_by_hand(self):
+        config.save(paths.user_config(), {"accounts": {"uno": {"tool": "mock"}}, "autonomy": {"level": "L2", "size": "full"}})
+        with mock.patch.object(detect, "accounts", lambda: {}), redirect_stdout(stdio.StringIO()):
+            menu.automatic(level="L3", permission=None, chosen_packs={}, only=None)
+        self.assertEqual(config.read(paths.user_config())["autonomy"], {"level": "L3", "size": "full"})
+
     def test_change_one_thing_and_leave_the_rest(self):
         before = self.drive(*self.TOUR, inputs=["n"])
         after = self.drive(DOWN, DOWN, ENTER, DOWN, ENTER, BACK)     # Autonomía -> L2, out
