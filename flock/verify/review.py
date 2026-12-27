@@ -96,6 +96,8 @@ def witness_prompt(rubric: str) -> str:
 def to_gate(name: str, data: dict | None, *, duration_s: float, cost_usd: float) -> dict:
     """An unreadable review never approves anything, but it does not blame the worker either."""
     problems = schema.check(data, "review") if data else ["respuesta vacía"]
+    if not problems and data["verdict"] == "REVISE" and not data["issues"]:
+        problems = ["pide cambios y no dice cuáles"]
     if problems:
         return gate.result(name, "ESCALATE", f"La revisión no es válida: {problems[0]}", duration_s=duration_s,
                            cost_usd=cost_usd)

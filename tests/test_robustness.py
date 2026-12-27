@@ -398,3 +398,7 @@ class ReviewAnswers(unittest.TestCase):
 
     def test_a_serious_finding_counts_wherever_it_is(self):
         self.assertEqual(self.verdict("REVISE", *["P2"] * 6, "P0"), "FAIL")
+
+    def test_asking_for_changes_without_saying_which_is_not_an_approval(self):
+        self.assertEqual(self.verdict("REVISE"), "ESCALATE")
+        self.assertEqual((self.verdict("REVISE", "P2"), self.verdict("PASS")), ("PASS", "PASS"))
