@@ -362,3 +362,29 @@ class AfterTheGuard(Repo):
             self.assertEqual(self.check(code)[-1]["verdict"], "ABORT", code)
             git.run(self.repo, "reset", "--hard", "-q")
         self.assertEqual([r["verdict"] for r in self.check("open('informe.txt', 'w')")], ["PASS", "PASS"])
+
+
+class RepoInside(Repo):
+    def nested(self, commit: bool) -> None:
+        (self.repo / "web").mkdir()
+        (self.repo / "web" / "app.js").write_text("1\n", encoding="utf-8")
+        git.run(self.repo / "web", "init", "-q")
+        if commit:
+            git.run(self.repo / "web", "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "a")
+
+    def test_the_files_of_a_repo_inside_another_are_not_lost(self):
+        """`create-next-app` makes one. Git then saves only a reference, without the files, or refuses to commit anything."""
+        for commit in (False, True):
+            with self.subTest(commit=commit):
+                self.nested(commit)
+                res = self.guard()
+                self.assertEqual((res["verdict"], [(i["rule"], i["file"]) for i in res["issues"]]), ("FAIL", [("guard.nested_repo", "web")]))
+                shutil.rmtree(self.repo / "web" / ".git")
+                git.run(self.repo, "reset", "-q")
+                self.assertEqual(self.guard()["verdict"], "PASS")
+                shutil.rmtree(self.repo / "web")
+                git.run(self.repo, "reset", "-q")
+
+    def test_a_submodule_is_not_a_mistake(self):
+        git.run(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(self.new("other")), "libs/other")
+        self.assertEqual(self.guard()["verdict"], "PASS")
