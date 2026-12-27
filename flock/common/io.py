@@ -1,6 +1,7 @@
 """Atomic file writes, JSON helpers and small text utilities. Standard library only."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import secrets
+import sqlite3
 import tempfile
 import time
 import unicodedata
@@ -67,6 +69,51 @@ def read_json(path: Path, default=None):
         return json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return default
+
+
+@contextmanager
+def locked(path: Path):
+    """Only one process at a time reads and rewrites this shared file. The system lets go of it if its owner dies."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "ab") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.02)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def database(path: Path, timeout: float) -> sqlite3.Connection:
+    """Open a file that several processes share. Two that create it at once collide when they choose WAL, and there SQLite does not wait."""
+    db = sqlite3.connect(path, timeout=timeout, check_same_thread=False, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            return db
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) or time.monotonic() > deadline:
+                db.close()
+                raise
+            time.sleep(0.02)
 
 
 def find_json_object(text: str) -> dict | None:

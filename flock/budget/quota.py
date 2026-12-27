@@ -40,9 +40,7 @@ class Quota:
         path = path or paths.user_home() / "quota.db"
         path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._db = sqlite3.connect(path, timeout=15, check_same_thread=False, isolation_level=None)
-        self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db = io.database(path, 15)
         self._db.executescript(_SCHEMA)
 
     def close(self) -> None:

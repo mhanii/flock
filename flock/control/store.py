@@ -70,11 +70,13 @@ class Store:
         folder = paths.state_dir(self.root)
         folder.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._db = sqlite3.connect(folder / "flock.db", timeout=20, check_same_thread=False, isolation_level=None)
-        self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db = io.database(folder / "flock.db", 20)
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(_SCHEMA)
+        with self.tx():  # Two commands at once must not add the same column twice.
+            self._add_columns()
+
+    def _add_columns(self) -> None:
         have = {r["name"] for r in self._db.execute("PRAGMA table_info(tasks)")}
         for column, default in (("kind", "general"), ("difficulty", "normal")):  # Projects started with 0.1.0.
             if column not in have:
