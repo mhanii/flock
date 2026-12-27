@@ -755,6 +755,10 @@ class Engine(Sizing, Directing):
                 escalated=bool(task["escalated"]), stop=job.stop, on_session=on_session,
                 on_start=lambda pid: self.store.update("tasks", task_id, pid=pid),
                 on_step=lambda step: self.store.update("tasks", task_id, step=step, step_at=time.time()))
+        except Exception:
+            if not sessions:
+                mail.put_back(self.store, inbox)
+            raise
         finally:
             self._release(route)
         self.store.update("tasks", task_id, pid=None)
