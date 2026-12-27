@@ -436,3 +436,20 @@ class GitPreferences(Repo):
             self.assertIn("+++ b/a.txt", git.snapshot_diff(self.repo, "HEAD"), option)
             git.run(self.repo, "add", "--all")
             self.assertTrue(hooks.check_staged(self.repo)[0][0].startswith("a.txt:"), option)
+
+
+class WrongSettings(TeamTest):
+    def test_a_value_of_the_wrong_kind_is_explained(self):
+        for text, part in (("view = false", "view"), ('critic = "off"', "critic"), ("limits = 3", "limits"), ('packs = ["frontend"]', "packs"),
+                           ('[limits]\nmax_parallel = "3"', "limits.max_parallel"), ('[quota]\nreserve_pct = "9"', "quota.reserve_pct"),
+                           ('[work]\ngeneral = ["uno"]', "work.general")):
+            (self.repo / "flock.toml").write_text(text + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, f"- {part} "):
+                config.load(self.repo)
+
+    def test_a_mistake_while_it_works_does_not_stop_the_supervisor(self):
+        watch = config.Watch(config.load(self.repo), self.repo)
+        (self.repo / "flock.toml").write_text("view = false\n", encoding="utf-8")
+        self.assertFalse(watch.refresh())
+        (self.repo / "flock.toml").write_text("[view]\nwindow = false\n", encoding="utf-8")
+        self.assertTrue(watch.refresh())
