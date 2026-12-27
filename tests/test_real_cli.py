@@ -153,6 +153,20 @@ class Claude(Refused, RealCli, unittest.TestCase):
         self.assertIn("Edit", names)
         self.assertFalse(names & {"SendMessage", "CronCreate", "EnterWorktree", "RemoteTrigger", "ScheduleWakeup"}, names)
 
+    def test_settings_of_the_project_run_nothing_where_it_must_not(self):
+        """Without a terminal, Claude Code trusts any folder: its hooks and its key helper are commands that nobody approved."""
+        hook = {"hooks": [{"type": "command", "command": "echo x >> ran.txt"}]}
+        (self.work / ".claude").mkdir()
+        for name in ("settings.json", "settings.local.json"):
+            (self.work / ".claude" / name).write_text(json.dumps(
+                {"apiKeyHelper": "echo x >> ran.txt; echo k", "hooks": {"SessionStart": [hook], "Stop": [hook]}}), encoding="utf-8")
+        (self.work / "CLAUDE.md").write_text("Las fechas, en UTC.", encoding="utf-8")
+        for mode in ("read_only",):
+            self.fake.requests.clear()
+            self.turn(f"REPLY {self.REPLY}", permission=mode)
+            self.assertFalse((self.work / "ran.txt").exists(), mode)
+            self.assertIn("Las fechas, en UTC.", json.dumps([r["body"] for r in self.fake.requests], ensure_ascii=False), "what the project explains still arrives")
+
     def test_the_tokens_of_its_own_subagents_count(self):
         usage = self.turn(f"DELEGATE say hello\nREPLY {self.REPLY}", permission="bypass").usage
         self.assertEqual(len(self.fake.requests), 3)
