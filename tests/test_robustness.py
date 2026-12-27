@@ -496,3 +496,8 @@ class OldEncodings(Repo):
         hooks.exclude_runtime_files(self.repo)
         self.assertTrue(path.read_bytes().startswith("contraseñas.txt\n".encode("cp1252")))
         self.assertIn(b".flock/", path.read_bytes())
+
+    def test_the_dependencies_of_a_package_json_with_a_mark_are_installed(self):
+        """Windows PowerShell 5.1 writes a byte order mark, and npm accepts it."""
+        (self.repo / "package.json").write_text('{"dependencies": {"a": "1"}}', encoding="utf-8-sig")
+        self.assertEqual((commands._install_command(self.repo) or [""])[0], "npm")
