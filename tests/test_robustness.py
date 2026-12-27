@@ -349,3 +349,16 @@ class Credentials(unittest.TestCase):
                      "AKIAIOSFODNN7" + "EXAMPLE"):
             self.assertIsNone(secrets.scan_line(f"KEY={text}"), text)
             self.assertEqual(secrets.scan_line(f"KEY={text} ghp_" + "a1B2" * 9)[0], "P0", "a real one next to it still counts")
+
+
+class AfterTheGuard(Repo):
+    def check(self, code: str) -> list[dict]:
+        (self.repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+        return gates.run(self.repo, "HEAD", {"scope": ["a.py"], "verify": [["python", "-c", code]]}, config.DEFAULTS, [], self.tmp / "logs")
+
+    def test_what_the_tests_write_does_not_reach_git_unseen(self):
+        """The commands are the agent's code, and everything in the folder is committed when they end."""
+        for code in ("open('docs/CONTRACT.md', 'w').write('otro')", "open('b.txt', 'w').write('ghp_' + 'a1B2' * 9)"):
+            self.assertEqual(self.check(code)[-1]["verdict"], "ABORT", code)
+            git.run(self.repo, "reset", "--hard", "-q")
+        self.assertEqual([r["verdict"] for r in self.check("open('informe.txt', 'w')")], ["PASS", "PASS"])

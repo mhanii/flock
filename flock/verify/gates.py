@@ -87,7 +87,9 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
             results.append(gate.waive(pack.run_gate(spec, worktree, values), ignored))
             if gate.blocks(results[-1]):
                 return results
-    return results
+    # Those commands are code of the agent, and all that is in the folder now goes to Git.
+    last = guard(worktree, base, task, git.changed_files(worktree, base))
+    return [*results, last] if last["verdict"] == "ABORT" else results
 
 
 def pack_values(task: dict, changed: list[str], logs: Path) -> dict:
