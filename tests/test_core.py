@@ -87,6 +87,74 @@ class Plans(unittest.TestCase):
         for blank in ([" "], ["sh", "-c", " "], [""]):
             self.assertIn("vacío", self.check(task("a", verify=[blank]))[1][0], blank)
 
+    def test_a_command_for_a_shell_is_found_also_when_it_comes_in_pieces(self):
+        for bad in (["cd", "web", "&&", "npm", "test"], ["npm", "test", "||", "true"], ["pytest", "2>&1"], ["cd", "web"], ["CI=1", "pytest"]):
+            self.assertIn("shell", self.check(task("a", verify=[bad]))[1][0], bad)
+        for good in (["pytest", "-k", "a or b"], ["python", "-c", "print(1 > 0); x = 2"], ["grep", "a|b", "x.py"], ["npm", "--prefix", "web", "test"]):
+            self.assertEqual(self.check(task("a", verify=[good]))[0]["tasks"][0]["verify"], [good])
+
+    def test_what_can_be_repaired_does_not_ask_the_planner_again(self):
+        raw = task(" ", what="Do it", after=["dos", "dos", " dos "], role="QA", packs=["Frontend", "frontend"])
+        lazy = {k: v for k, v in task("Dos").items() if k not in ("role", "packs", "preview", "difficulty")} | {"id": 2, "acceptance": ["", "ok"]}
+        fixed, errors, _ = plans.check({**plan({**raw, "title": ""}, lazy), "interfaces": [" "], "questions": [""], "notes": "x"}, roles={"qa"}, packs={"frontend"})
+        self.assertEqual(errors, [])
+        one, two = fixed["tasks"]
+        self.assertEqual((one["title"], one["depends_on"], one["role"], one["packs"]), ("Do it", ["dos"], "qa", ["frontend"]))
+        self.assertEqual((two["difficulty"], two["acceptance"]), ("normal", ["ok"]))
+        self.assertEqual((fixed["interfaces"], fixed["questions"]), ([], []), "a blank question would stop the job to ask nothing")
+        long = "la-misma-clave-larguisima-de-una-tarea-"
+        keys = [t["key"] for t in self.check(task(long + "uno", scope=["a"]), task(long + "dos", scope=["b"], after=[long + "uno"]))[0]["tasks"]]
+        self.assertEqual(len(set(keys)), 2)
+        self.assertLessEqual(max(map(len, keys)), 32)
+        self.assertIn("unique", self.check(task("a"), task("a"))[1][0])
+        self.assertIn("empty", self.check({**task("a"), "what": " ", "title": ""})[1][0])
+
+    def test_what_is_taken_from_the_plan_is_said(self):
+        notes = " ".join(self.check(task("a", role="chef", packs=["lean"]))[2])
+        self.assertIn("chef", notes)
+        self.assertIn("lean", notes)
+
+    def test_how_to_open_a_page_is_made_usable(self):
+        def opened(command, url):
+            fixed, errors, notes = self.check({**task("a"), "preview": {"command": command, "url": url, "routes": ["/"]}})
+            self.assertEqual(errors, [])
+            return fixed["tasks"][0]["preview"] and (fixed["tasks"][0]["preview"]["command"], fixed["tasks"][0]["preview"]["url"]), notes
+        npm = ["npm", "run", "dev", "--", "--port", "{port}"]
+        self.assertEqual(opened([" ".join(npm)], "http://localhost:{port}")[0], (npm, "http://localhost:{port}"))
+        self.assertEqual(opened(npm, "http://localhost:3000/app")[0], (npm, "http://localhost:{port}/app"))
+        self.assertEqual(opened(["python", "-m", "http.server", "8000"], "http://127.0.0.1:8000")[0],
+                         (["python", "-m", "http.server", "{port}"], "http://127.0.0.1:{port}"))
+        own = (["node", "server.js"], "http://localhost:3000")  # It may be the only port that it knows.
+        self.assertEqual(opened(*own)[0], own)
+        found, notes = opened(["cd web && npm run dev"], "http://localhost:{port}")
+        self.assertIsNone(found)
+        self.assertIn("shell", notes[0])
+
+    def test_who_only_reads_neither_waits_for_the_others_nor_makes_them_wait(self):
+        tasks = task("a", scope=["src"]), {**task("mira", role="qa", verify=[["pytest"]]), "scope": []}, task("b", scope=["docs"])
+        fixed, _, notes = plans.check(plan(*tasks), roles={"qa"}, packs=set(), readers={"qa"})
+        self.assertEqual([t["depends_on"] for t in fixed["tasks"]], [[], [], []])
+        self.assertEqual(fixed["tasks"][1]["verify"], [], "nobody would run it, and later it would fail as if it were of another task")
+        self.assertEqual(len(notes), 1)
+
+    def test_the_test_that_a_task_must_pass_is_in_its_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "old_test.py").write_text("")
+
+            def scopes(*tasks):
+                return [t["scope"] for t in plans.check(plan(*tasks), roles=set(), packs=set(), tree=Path(tmp))[0]["tasks"]]
+            self.assertEqual(scopes(task("a", scope=["src"], verify=[["pytest", "tests/test_a.py::test_x"], ["python", "-m", "unittest", "tests.test_b"]])),
+                             [["src", "tests/test_a.py", "tests/test_b.py"]])
+            self.assertEqual(scopes(task("a", scope=["src"], verify=[["pytest", "old_test.py"], ["python", "-m", "json.tool", "src/x.json"], ["node", "/tmp/x.js"]])), [["src"]])
+            self.assertEqual(scopes(task("a", scope=["src"], verify=[["pytest", "tests/test_a.py"]]), task("b", scope=["tests"]))[0], ["src"], "it is somebody else's")
+            self.assertEqual(scopes(task("a", verify=[["pytest", "tests/test_a.py"]])), [[]])
+
+    def test_a_program_that_is_not_here_goes_back_once(self):
+        one = plan(task("a", verify=[["no-such-program", "x"], ["python", "x.py"], ["./run.sh"]]))
+        self.assertIn("no-such-program", plans.check(one, roles=set(), packs=set(), here=True)[1][0])
+        self.assertIn("no-such-program", plans.check(one, roles=set(), packs=set(), here=True, insists=True)[2][0])
+        self.assertEqual(plans.check(one, roles=set(), packs=set())[1:], ([], []))
+
 
 class Guards(unittest.TestCase):
     def test_secrets(self):

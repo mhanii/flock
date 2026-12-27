@@ -70,9 +70,28 @@ class HappyPath(TeamTest):
         self.wait(lambda: len(self.store.tasks(self.store.last_run()["id"])) == 1)
         self.question("plan")
 
+    def test_each_new_plan_knows_everything_that_was_asked(self):
+        self.agents(
+            {"match": "changes:\nusa SQLite\n\nmenos", "reply": plan(task("tres"))},
+            {"match": "changes:\nusa SQLite", "reply": plan(task("dos"))},
+            {"match": "Goal:", "reply": plan(task("uno"))})
+        self.session.start("algo")
+        self.start_engine()
+        for said, key in (("usa SQLite", "dos"), ("menos tareas", "tres")):
+            self.question("plan")
+            self.session.answer(said)
+            self.wait(lambda: self.store.tasks(self.store.last_run()["id"])[0]["key"] == key, what=key)
+
+    def test_with_nobody_there_the_planner_does_not_ask(self):
+        self.agents({"match": "Goal:.*Nobody can answer", "reply": plan(task("solo"))}, {"match": "Task: solo", "write": {"a": "1"}, "reply": reply()})
+        self.session.start("algo", level="L3")
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(self.status("solo"), "done")
+
     def test_invalid_plan_gets_one_repair(self):
         self.agents(
-            {"match": "was rejected", "reply": plan(task("a"))},
+            {"match": "was rejected.*That plan:.*Do a", "reply": plan(task("a"))},
             {"match": "Goal:", "reply": plan(task("a", after=["b"]), task("b", after=["a"]))})
         self.session.start("algo", level="L2")
         self.start_engine()
