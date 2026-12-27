@@ -248,10 +248,10 @@ class Copilot(Stream):
         return None
 
     def usage_file(self, data: dict) -> None:
-        """The stream only has output tokens; the file it writes at the end has the rest, per model."""
+        """The stream only has output tokens; the file it writes at the end has the rest, per model, since the conversation began."""
         found = [m.get("usage") or {} for m in (data.get("modelMetrics") or {}).values() if isinstance(m, dict)]
         if found:
-            self.out.usage = Usage()
+            self.out.usage = Usage(whole=True)
             for u in found:
                 self.out.usage.add(u.get("inputTokens"), u.get("cacheReadTokens"), u.get("outputTokens"))
 

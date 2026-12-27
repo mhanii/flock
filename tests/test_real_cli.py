@@ -73,16 +73,6 @@ class RealCli:
         for mode in ("auto", "bypass"):
             self.turn(f"REPLY {self.REPLY}", permission=mode)
 
-
-class Codex(RealCli, unittest.TestCase):
-    tool = "codex"
-
-    def env(self):
-        (self.home / "config.toml").write_text(
-            f'model_provider = "fake"\n[analytics]\nenabled = false\n[model_providers.fake]\nname = "fake"\nbase_url = "{self.fake.url}/v1"\n'
-            'wire_api = "responses"\nenv_key = "FAKE_KEY"\nrequest_max_retries = 1\nstream_max_retries = 1\n')
-        return {"CODEX_HOME": str(self.home), "FAKE_KEY": KEY}
-
     def test_each_turn_of_a_conversation_counts_only_its_own_tokens(self):
         notes: dict[str, str] = {}
         engine = SimpleNamespace(store=SimpleNamespace(meta=lambda key, *value: notes.update({key: value[0]}) if value else notes.get(key)))
@@ -94,6 +84,16 @@ class Codex(RealCli, unittest.TestCase):
                 Engine._only_this_turn(engine, session, usage)
             spent.append((usage.input_tokens, usage.cached_tokens, usage.output_tokens))
         self.assertEqual(spent, [(200, 120, 20)] * 3, "two requests in each turn")
+
+
+class Codex(RealCli, unittest.TestCase):
+    tool = "codex"
+
+    def env(self):
+        (self.home / "config.toml").write_text(
+            f'model_provider = "fake"\n[analytics]\nenabled = false\n[model_providers.fake]\nname = "fake"\nbase_url = "{self.fake.url}/v1"\n'
+            'wire_api = "responses"\nenv_key = "FAKE_KEY"\nrequest_max_retries = 1\nstream_max_retries = 1\n')
+        return {"CODEX_HOME": str(self.home), "FAKE_KEY": KEY}
 
 
 class Grok(RealCli, unittest.TestCase):
