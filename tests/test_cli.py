@@ -51,6 +51,16 @@ class Cli(TeamTest):
         self.assertIn("Elige solo una", self.flk("run", "algo", "--small", "--full", code=1))
         self.assertEqual(json.loads(self.flk("status", "--json"))["run"]["status"], "merged")
 
+    def test_a_plan_that_cannot_be_read_is_said_in_words(self):
+        bad = {"roto.json": "{", "lista.json": "[]"}
+        for name, text in bad.items():
+            (self.tmp / name).write_text(text)
+        for name in ("no-existe.json", *bad):
+            said = self.flk("run", "--plan", str(self.tmp / name), code=1)
+            self.assertNotIn("Traceback", said)
+            self.assertIn(name, said)
+        self.assertIsNone(self.store.last_run())
+
     def test_a_worker_cannot_approve_its_own_work(self):
         self.assertIn("no puede", self.flk("merge", code=3, env={"FLOCK_WORKER": "1"}))
 

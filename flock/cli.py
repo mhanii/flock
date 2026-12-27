@@ -38,6 +38,16 @@ def _text(value: str) -> str:
     return sys.stdin.read() if value == "-" else value
 
 
+def _plan_file(name: str) -> dict:
+    try:
+        plan = json.loads(Path(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"No puedo leer el plan {name}: {exc}") from exc
+    if not isinstance(plan, dict):
+        raise ValueError(f"No puedo leer el plan {name}: debe ser un objeto JSON con summary y tasks")
+    return plan
+
+
 # ------------------------------------------------------------------ work
 def cmd_run(a) -> int:
     from flock.control import console
@@ -54,7 +64,7 @@ def cmd_run(a) -> int:
         raise ValueError("Di qué quieres construir: flk run \"...\"")
     if dirty := s.uncommitted():
         print(ui.paint(f"Aviso: {len(dirty)} archivo(s) sin confirmar en Git. Los agentes no los verán.", "yellow"))
-    plan = json.loads(Path(a.plan).read_text(encoding="utf-8")) if a.plan else None
+    plan = _plan_file(a.plan) if a.plan else None
     single = None
     if a.single:
         single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": [shlex.split(v) for v in a.verify],
