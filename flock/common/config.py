@@ -36,6 +36,7 @@ DEFAULTS: dict = {
     "verify": {"runner": "host", "image": "", "timeout_s": 300, "commands": [], "setup": []},
     "context": {"repo_map_chars": 6000, "log_lines": 60, "log_chars": 4000,
                 "fresh_above": 0,  # Tokens. A correction starts a new conversation when the old one is longer. 0: never.
+                "learn": True,  # Whether to propose rules from what the person corrected, when a job closes.
                 "skills": False},  # Whether Claude may use the skills installed on the computer and in the project.
     "view": {"window": True},  # One window per job, with a pane for each agent.
     "github": {"enabled": False, "poll_s": 45, "device": ""},
@@ -250,6 +251,8 @@ def validate(config: dict) -> list[str]:
         out.append("view.window debe ser true o false")
     if not isinstance(config["context"].get("skills"), bool):
         out.append("context.skills debe ser true o false")
+    if not isinstance(config["context"].get("learn"), bool):
+        out.append("context.learn debe ser true o false")
     if config["quota"].get("strategy") not in ("priority", "balance"):
         out.append("quota.strategy debe ser priority o balance")
     if config["verify"].get("runner") not in ("host", "docker"):

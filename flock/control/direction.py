@@ -15,7 +15,7 @@ import time
 
 from flock.adapters import invoke, registry
 from flock.common import gate, io
-from flock.control import mail, size as sizes
+from flock.control import lessons, mail, size as sizes
 from flock.control.answers import intent
 from flock.verify import compact, context, review
 
@@ -127,6 +127,8 @@ class Directing:
                 self._direction(run_id, {"status": "none"})  # The project already has what it needs.
             return
         dynamic = f"Brief, in the person's words:\n{run['goal']}\n\n{assignment['text']}"
+        if learned := lessons.text(self.store):
+            dynamic += f"\n\n{learned}"
         if state.get("notes"):
             before = io.read_json(values["answer_file"], {})
             dynamic += f"\n\nYour previous proposal:\n{json.dumps(before, ensure_ascii=False)[:9000]}\n\nThe person answered:\n{state['notes']}"
@@ -206,6 +208,7 @@ class Directing:
 
         What the check finds is repaired in the same conversation. If it repeats the same complaint after a correction it may be the check who
         is wrong: it stops blocking and the person is told. What is shown is the best version, not the last one."""
+        piece = {**piece, "prompt": "\n\n".join(filter(None, [piece["prompt"], lessons.text(self.store)]))}
         folder, file, aside = Path(piece["folder"]), Path(piece["folder"]) / piece["open"], tuple(piece.get("aside") or ())
         tries, before, began = folder / ".flock" / "tries", None, time.time()
         views = folder / ".flock" / "views.json"

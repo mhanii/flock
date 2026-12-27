@@ -67,7 +67,7 @@ que pedir con la cabecera y enseñar como `blob:`.
 `pause`, `resume`, `stop`, `first {run}`, `remove {run}`, `add {path}`, `forget`, `quota`.
 
 Estados de un trabajo: `planning, awaiting_plan, running, review, paused, merged, done, failed, cancelled`. De una tarea: `pending, ready, running, to_check, checking,
-approved, integrating, waiting_mail, waiting_human, done, failed, cancelled`. Preguntas: `plan, direction, merge, budget, worker, delivery, stalled, alert`.
+approved, integrating, waiting_mail, waiting_human, done, failed, cancelled`. Preguntas: `plan, direction, merge, budget, worker, delivery, stalled, alert, lesson`.
 Autonomía: `L0` apruebas el plan y cada entrega; `L1` el plan y la fusión; `L2` solo pregunta si algo se atasca; `L3` no pregunta hasta la fusión.
 
 ## Cómo verlo con datos
