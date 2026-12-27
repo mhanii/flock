@@ -221,10 +221,14 @@ def _validate_kinds(found) -> list[str]:
 
 def validate(config: dict) -> list[str]:
     out = _validate_kinds(config["kinds"])
+    out += [f"{name} es una tabla: escribe [{name}]" for name, default in DEFAULTS.items()
+            if name != "kinds" and isinstance(default, dict) and not isinstance(config[name], dict)]
     if out:
         return out  # The rest speaks of them.
-    if wrong := [name for name, usual in DEFAULTS.items() if isinstance(usual, dict) and not isinstance(config[name], dict)]:
-        return [f"{name} es una tabla: escribe [{name}]" for name in wrong]
+    out = [f"{name}.{key} debe ser un número" for name in ("quota", "limits") for key, default in DEFAULTS[name].items()
+           if type(default) in (int, float) and type(config[name][key]) not in (int, float)]
+    if out:
+        return out
     if not isinstance(config["instructions"], dict) or set(config["instructions"]) != set(DEFAULTS["instructions"]) or not all(
             isinstance(v, str) for v in config["instructions"].values()):
         out.append("instructions solo tiene worker, planner y reviewer, cada una con la ruta de un archivo")
