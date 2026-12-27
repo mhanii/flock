@@ -158,14 +158,14 @@ class Session:
         log = open(paths.state_dir(self.root) / "supervisor.log", "ab")
         argv = [sys.executable, "-m", "flock", "supervise"]
         try:
-            subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
+            child = subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
         except PermissionError:  # The caller's job does not allow children to leave it.
             options["creationflags"] &= ~0x01000000
-            subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
+            child = subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
         finally:
             log.close()
         deadline = time.time() + 15
-        while time.time() < deadline and not self.store.supervisor_alive():
+        while time.time() < deadline and child.poll() is None and not self.store.supervisor_alive():  # With a paused job it ends at once.
             time.sleep(0.1)
         return True
 

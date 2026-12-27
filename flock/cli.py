@@ -237,8 +237,15 @@ def cmd_answer(a) -> int:
     from flock.control import mail
     s = _session()
     words = list(a.words)
-    known = {q["id"] for q in mail.open_questions(s.store)}
+    opened = mail.open_questions(s.store)
+    known = {q["id"] for q in opened}
     ident = words.pop(0) if words and (words[0] in known or f"m-{words[0]}" in known) else None
+    if a.command == "ack":  # It must never approve a plan or a merge.
+        alerts = [q["id"] for q in opened if q["type"] == "blocker"]
+        if ident is None and len(alerts) == 1:
+            ident = alerts[0]
+        elif ident is None and not alerts or ident and not {ident, f"m-{ident}"} & set(alerts):
+            raise ValueError("No hay ninguna alerta que confirmar" if ident is None else f"{ident} no es una alerta")
     question = s.answer(_text(" ".join(words)) if words else a.default, ident)
     s.ensure_supervisor()
     print(f"Respondido a {question['sender']}: {question['answer']}")

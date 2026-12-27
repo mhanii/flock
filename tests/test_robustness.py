@@ -84,6 +84,13 @@ class Starting(TeamTest):
         self.assertEqual(seen, [None, None])
         self.assertIsNotNone(other.active_run())
 
+    def test_with_a_paused_job_nobody_waits_for_a_supervisor(self):
+        self.session.start("x", plan=plan(task("a")))
+        self.session.pause()
+        began = time.time()
+        self.session.ensure_supervisor()  # A real one: it sees the pause and ends.
+        self.assertLess(time.time() - began, 10)
+
     def test_a_reminder_without_an_open_job_arrives(self):
         mail.add_timer(self.store, run_id=None, to="human", text="mira el horno", delay_s=1)
         self.start_engine()

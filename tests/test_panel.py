@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from flock.common import git
-from flock.control import projects, web
+from flock.control import mail, projects, web
 from flock.control.session import Session
 from flock.guards import hooks
 from tests.helpers import TeamTest, plan, task
@@ -199,6 +199,151 @@ class Panel(TeamTest):
   await page.waitForSelector('#controls .level + .level');
   return page.evaluate(() => [document.documentElement.scrollWidth,
     [...document.querySelectorAll('#controls button')].filter((b) => b.getBoundingClientRect().right > innerWidth).map((b) => b.textContent)]);""", width=390), [390, []])
+
+    def test_a_postponed_merge_says_how_to_do_it(self):
+        run = self.finished()
+        mail.ask_human(self.store, run_id=run, kind="merge", text="Listo", options=["fusionar", "ahora no", ""])
+        got = self.browse("""
+  const options = await page.locator('.need .row button').count();
+  await page.click('.need button:text("Ahora no")');
+  await said('Respondido');
+  await page.waitForSelector('#work .result');
+  return [options, await page.innerText('#work')];""")
+        self.assertEqual(got[0], 2, "an empty option is not a button")
+        self.assertIn("flk merge", got[1])
+
+    def test_what_is_written_for_a_task_survives_and_goes_once(self):
+        run = self.job("Abierto")
+        self.store.update("tasks", self.store.find_task(run, "a")["id"], status="running", started_at=1, step="uno")
+        self.store.add_task(run, {**task("b"), "title": "Rota"})
+        self.store.update("tasks", self.store.find_task(run, "b")["id"], status="failed", reason="No pudo")
+        got = self.browse("""
+  await page.click('#task-b');
+  const forms = await page.locator('.detail form').count();
+  await page.click('#task-a');
+  await page.fill('#talk-a', 'cambia el título');
+  await page.check('#talk-a-urgent');
+  await page.click('#controls button:text("L3")');
+  await page.waitForSelector('#controls button[aria-pressed="true"]:text("L3")');
+  const kept = [await page.inputValue('#talk-a'), await page.isChecked('#talk-a-urgent')];
+  await page.dblclick('.talk button');
+  await said('Interrumpido');
+  await page.waitForFunction(() => !document.querySelector('#talk-a').value);
+  return [forms, ...kept, await page.inputValue('#talk-a'), await page.isChecked('#talk-a-urgent')];""")
+        self.assertEqual(got, [0, "cambia el título", True, "", False])
+        sent = self.store.all("SELECT text, urgent FROM messages WHERE recipient='a'")
+        self.assertEqual([(m["text"], m["urgent"]) for m in sent], [("cambia el título", 1)])
+
+    def test_a_double_click_does_one_thing(self):
+        self.job("Abierto")
+        for title in ("Uno", "Dos", "Tres"):
+            self.job(title)
+        self.assertTrue(self.store.claim_supervisor())
+        self.browse("""
+  await page.dblclick('.queue li:first-child button:last-of-type');
+  await page.waitForFunction(() => document.querySelectorAll('.queue li').length === 2);
+  await page.dblclick('#pause');
+  await said('En pausa');
+  await page.waitForTimeout(300);
+  await page.waitForSelector('#go');""")
+        self.assertEqual([r["title"] for r in self.store.queue()], ["Dos", "Tres"])
+        self.assertEqual(self.store.last_run()["status"], "paused")
+
+    def test_nothing_goes_from_one_project_to_another(self):
+        root = self.tmp / "otro"
+        git.run(self.tmp, "clone", "-q", str(self.repo), str(root))
+        other = Session(root)
+        self.addCleanup(other.close)
+        projects.register(root)
+        self.finished("Aquí")
+        other.start("Allí", plan=plan(task("a")))
+        got = self.browse("""
+  await page.click('#add-work');
+  await page.fill('#goal', 'para el primero');
+  await page.click('#stop');
+  await page.waitForSelector('#stop:text("Pulsa otra vez")');
+  await page.click('#rail a:has-text("otro")');
+  await page.waitForSelector('#work h1:text("Allí")');
+  await page.click('#stop');
+  await page.click('#add-work');
+  const there = await page.inputValue('#goal');
+  await page.goBack();
+  await page.waitForSelector('#work h1:text("Aquí")');
+  await page.click('#add-work');
+  return [there, await page.inputValue('#goal')];""")
+        self.assertEqual(got, ["", "para el primero"])
+        self.assertEqual((self.store.last_run()["status"], other.store.last_run()["status"]), ("review", "running"))
+
+    def test_a_lost_connection_is_said_while_it_lasts(self):
+        self.job("Abierto")
+        got = self.browse("""
+  await page.waitForSelector('#work .task');
+  await page.click('#add-work');
+  await page.fill('#goal', 'escrito antes');
+  await page.route('**/api/**', (route) => route.abort());
+  await page.waitForSelector('#notice:not([hidden])');
+  const lost = await page.innerText('#notice');
+  await page.click('.new button.ink');
+  await said('No se ha enviado nada');
+  await page.unroute('**/api/**');
+  await page.waitForSelector('#notice', { state: 'hidden' });
+  return [lost, await page.inputValue('#goal')];""")
+        self.assertIn("Sin conexión", got[0])
+        self.assertEqual(got[1], "escrito antes")
+
+    def test_the_panel_goes_on_after_it_is_started_again(self):
+        self.job("Abierto")
+        self.browse("""
+  await page.waitForSelector('#work .task');
+  let once = true;
+  await page.route('**/api/**', (route) => {
+    const mine = once;
+    once = false;
+    return route.continue(mine ? { headers: { ...route.request().headers(), 'x-flock-token': 'de-antes' } } : {});
+  });
+  await page.click('#controls button:text("L0")');
+  await page.waitForSelector('#controls button[aria-pressed="true"]:text("L0")');
+  if (await page.isVisible('#notice')) throw new Error(await page.innerText('#notice'));""")
+        self.assertEqual(self.store.last_run()["level"], "L0")
+
+    def test_the_keyboard_keeps_its_place(self):
+        run = self.job("Abierto")
+        mail.ask_human(self.store, run_id=run, kind="worker", text="¿Azul?", options=["sí", "no"], sender="a")
+        self.assertEqual(self.browse("""
+  await page.focus('#controls button:text("L3")');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#controls button[aria-pressed="true"]:text("L3")');
+  const level = await page.evaluate(() => document.activeElement.textContent);
+  await page.focus('.need .row button');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.need', { state: 'detached' });
+  return [level, await page.evaluate(() => document.activeElement.tagName)];"""), ["L3", "H1"])
+
+    def test_long_names_fit(self):
+        run = self.job("migraciondelsistemadefacturacion" * 8)
+        self.store.update("runs", run, title="migraciondelsistemadefacturacion" * 8)
+        mail.ask_human(self.store, run_id=run, kind="worker", text="x" * 400, options=["y" * 300, "no"], sender="a")
+        self.session.set_size("full")
+        for width in (360, 760, 1100, 1440):
+            with self.subTest(width=width):
+                self.assertEqual(self.browse("""
+  await page.waitForSelector('.need .row button');
+  await page.click('#task-a');
+  return page.evaluate(() => [document.documentElement.scrollWidth - innerWidth,
+    [...document.querySelectorAll('button')].filter((b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().right > innerWidth).map((b) => b.textContent.slice(0, 20))]);""",
+                    width=width), [0, []])
+
+    def test_the_form_only_promises_a_plan_when_it_will_ask(self):
+        for level, asks in (("L1", True), ("L3", False)):
+            self.hub.config["autonomy"]["level"] = level
+            with self.subTest(level=level):
+                self.assertEqual("verás el plan" in self.browse("return page.innerText('.new');"), asks)
+
+    def test_a_queue_without_anybody_can_be_started(self):
+        first = self.job("Hecho")
+        self.job("Espera")
+        self.store.update("runs", first, status="merged")
+        self.browse("await page.click('#go-queue'); await said('Empieza');")
 
 
 if __name__ == "__main__":
