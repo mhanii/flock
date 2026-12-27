@@ -355,4 +355,7 @@ vez los archivos. Según nuestros cálculos, compensa con correcciones largas, d
 | `sandbox` | Aislado por la CLI | Claude solo edita; Grok, aislado | Comandos aislados | Igual que `auto` |
 | `bypass` | Todo permitido | Todo permitido | Todo permitido | Todo permitido |
 
+En Claude Code, el planificador, los revisores y todos los agentes con `sandbox` no usan el `.claude/settings.json` del proyecto, porque sus hooks son órdenes
+que se ejecutarían sin preguntar. Con `sandbox` tampoco ven las skills del proyecto. Su `CLAUDE.md` y tus propios ajustes sí cuentan.
+
 Sin terminal interactiva, por ejemplo en un script: `flk config --yes` acepta lo que detecte.

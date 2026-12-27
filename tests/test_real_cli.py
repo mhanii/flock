@@ -161,7 +161,7 @@ class Claude(Refused, RealCli, unittest.TestCase):
             (self.work / ".claude" / name).write_text(json.dumps(
                 {"apiKeyHelper": "echo x >> ran.txt; echo k", "hooks": {"SessionStart": [hook], "Stop": [hook]}}), encoding="utf-8")
         (self.work / "CLAUDE.md").write_text("Las fechas, en UTC.", encoding="utf-8")
-        for mode in ("read_only",):
+        for mode in ("read_only", "sandbox"):
             self.fake.requests.clear()
             self.turn(f"REPLY {self.REPLY}", permission=mode)
             self.assertFalse((self.work / "ran.txt").exists(), mode)
