@@ -54,6 +54,17 @@ class Cli(TeamTest):
     def test_a_worker_cannot_approve_its_own_work(self):
         self.assertIn("no puede", self.flk("merge", code=3, env={"FLOCK_WORKER": "1"}))
 
+    def test_ack_only_confirms_alerts(self):
+        run = self.session.start("x", plan=plan(task("a")))
+        self.store.update("runs", run, status="paused")
+        ident = mail.ask_human(self.store, run_id=run, kind="merge", text="¿Fusionar?", options=["fusionar", "ahora no"])
+        self.assertIn("ninguna alerta", self.flk("ack", code=1))
+        self.assertIn("no es una alerta", self.flk("ack", ident, code=1))
+        alert = mail.alert(self.store, run_id=run, text="cuidado")
+        self.assertIn("visto", self.flk("ack"))
+        self.assertEqual([q["id"] for q in mail.open_questions(self.store)], [ident])
+        self.assertEqual(self.store.one("SELECT answer FROM messages WHERE id=?", alert)["answer"], "visto")
+
     def test_spawn_by_hand_then_talk_to_it(self):
         self.agents({"match": "Task: x \\(continued.*mas", "write": {"y.txt": "2"}, "reply": reply()},
                     {"match": "Task: x", "write": {"x.txt": "1"}, "reply": reply()})
@@ -72,6 +83,23 @@ class Cli(TeamTest):
         self.assertIn("No entiendo", self.flk("prefer", "general", "nadie/x", code=1))
         self.flk("accounts", "remove", "dos")
         self.assertEqual(config.load()["work"]["data"]["advanced"], [])
+
+    def test_models_and_queue_say_what_is_missing(self):
+        self.assertIn("No existe la cuenta 'nadie'", self.flk("models", "nadie", code=1))
+        self.flk("accounts", "disable", "uno")
+        self.assertIn("flk accounts enable uno", self.flk("models", "uno"))
+        self.flk("accounts", "disable", "dos")
+        self.assertIn("No hay cuentas activas", self.flk("models"))
+        self.assertIn("No hay nada en cola", self.flk("queue", "first"))
+        first = self.session.start("abierto", plan=plan(task("a")))
+        waits = self.session.start("espera", plan=plan(task("b")))
+        self.assertIn("flk queue first TRABAJO", self.flk("queue", "first", code=1))
+        self.flk("queue", "remove", waits)
+        self.session.stop()
+        self.assertEqual(self.store.last_run()["id"], first, "one that never began is not the last job")
+        self.flk("resume")
+        self.assertEqual(self.store.run(first)["status"], "running")
+        self.session.stop()
 
     def test_a_task_can_be_corrected_before_approving_the_plan(self):
         config.update(paths.user_config(), {"work": {"frontend": {"advanced": ["dos/mock@high"]}}})

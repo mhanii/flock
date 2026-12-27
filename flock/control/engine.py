@@ -1265,6 +1265,14 @@ def reopen_run(store: Store, root: Path, run: dict) -> None:
             store.update("tasks", task_id, status=status)
         for question in before["questions"]:
             store.execute("UPDATE messages SET closed_at=NULL, delivered_at=NULL, answer=NULL, kind=REPLACE(kind, '/handled', '') WHERE id=?", question)
+        # If the answer to a question was what cancelled it, that question is closed: nobody would ask it again.
+        asked = mail.open_questions(store, run["id"])
+        for t in store.tasks(run["id"]):
+            if t["status"] == "waiting_human" and not any(q["task_id"] == t["id"] for q in asked):
+                store.update("tasks", t["id"], status="ready", reason="", attempt=0, same_errors=0, fingerprint="", wake_at=0)
+        if before["status"] == "awaiting_plan" and not any(q["kind"] == "plan" for q in asked):
+            mail.ask_human(store, run_id=run["id"], kind="plan", text=store.meta(f"plan:{run['id']}") or run["title"] or run["goal"],
+                           options=["aprobar", "cancelar"])
         store.event("run", "Trabajo reabierto donde estaba", run["id"])
 
 

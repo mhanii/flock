@@ -134,7 +134,10 @@ def cmd_pause(a) -> int:
 def cmd_queue(a) -> int:
     s = _session()
     if a.action != "list":
-        s.queued(a.id or "", a.action)
+        if not a.id and s.store.queue():
+            raise ValueError(f"Falta decir cuál: flk queue {a.action} TRABAJO. Su nombre sale en la primera columna de: flk queue")
+        if a.id:
+            s.queued(a.id, a.action)
     rows = [[r["id"], io.clip(r["title"], 80)] for r in s.store.queue()]
     print(ui.table(rows, ["TRABAJO", "QUÉ"]) if rows else "No hay nada en cola")
     return exit_codes.PASS
@@ -234,8 +237,15 @@ def cmd_answer(a) -> int:
     from flock.control import mail
     s = _session()
     words = list(a.words)
-    known = {q["id"] for q in mail.open_questions(s.store)}
+    opened = mail.open_questions(s.store)
+    known = {q["id"] for q in opened}
     ident = words.pop(0) if words and (words[0] in known or f"m-{words[0]}" in known) else None
+    if a.command == "ack":  # It must never approve a plan or a merge.
+        alerts = [q["id"] for q in opened if q["type"] == "blocker"]
+        if ident is None and len(alerts) == 1:
+            ident = alerts[0]
+        elif ident is None and not alerts or ident and not {ident, f"m-{ident}"} & set(alerts):
+            raise ValueError("No hay ninguna alerta que confirmar" if ident is None else f"{ident} no es una alerta")
     question = s.answer(_text(" ".join(words)) if words else a.default, ident)
     s.ensure_supervisor()
     print(f"Respondido a {question['sender']}: {question['answer']}")
@@ -417,8 +427,13 @@ def cmd_models(a) -> int:
     q = _quota()
     try:
         probes.refresh(q, max_age_s=3600)
-        for e in q.snapshot():
-            if e["enabled"] and a.account in (None, e["account"]):
+        found = [e for e in q.snapshot() if a.account in (None, e["account"])]
+        if a.account and not found:
+            raise ValueError(f"No existe la cuenta '{a.account}'. Las que hay: flk accounts")
+        if not any(e["enabled"] for e in found):
+            print(f"{a.account} está desactivada. Actívala con: flk accounts enable {a.account}" if a.account else "No hay cuentas activas. Ejecuta: flk config")
+        for e in found:
+            if e["enabled"]:
                 print(f"{ui.paint(e['account'], 'bold')}: {', '.join(e['models']) or e['error'] or 'usa el modelo de la CLI'}")
     finally:
         q.close()

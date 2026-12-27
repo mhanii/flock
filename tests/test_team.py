@@ -690,6 +690,25 @@ class Recovery(TeamTest):
         self.question("merge")
         self.assertEqual((self.on_branch("a.txt"), self.on_branch("b.txt")), ("1", "2"))
 
+    def test_a_job_cancelled_by_an_answer_can_be_reopened(self):
+        """Its question was closed by that answer, and nobody would ask it again."""
+        run_id = self.session.start("x", plan=plan(task("a")))
+        self.store.meta(f"plan:{run_id}", "El plan")
+        a = self.store.find_task(run_id, "a")["id"]
+        for before, state in (("awaiting_plan", "pending"), ("running", "waiting_human")):
+            with self.subTest(before=before):
+                self.store.update("runs", run_id, status=before)
+                self.store.update("tasks", a, status=state, attempt=2)
+                engine.close_run(self.store, self.store.run(run_id), "cancelled", "Cancelado")
+                engine.reopen_run(self.store, self.repo, self.store.run(run_id))
+                self.assertEqual(self.store.run(run_id)["status"], before)
+                asked = [(q["kind"], q["text"]) for q in mail.open_questions(self.store, run_id)]
+                if before == "awaiting_plan":
+                    self.assertEqual(asked, [("plan", "El plan")])
+                    mail.cancel_questions(self.store, run_id)
+                else:
+                    self.assertEqual((asked, self.status("a"), self.store.task(a)["attempt"]), ([], "ready", 0))
+
 
 class Several(TeamTest):
     """More than one job: in the same project they take turns, and between projects they share the accounts."""

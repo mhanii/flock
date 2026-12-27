@@ -16,8 +16,15 @@
   <p id="project" class="project"></p>
   <div id="controls" class="controls"></div>
 </header>
+<p id="notice" class="notice" role="alert" hidden></p>
 <main>
-  <section id="work" class="work" aria-live="off"></section>
+  <nav id="rail" class="rail" aria-label="Proyectos"></nav>
+  <div class="work">
+    <section id="work" aria-live="off"></section>
+    <section id="results" class="part" aria-label="Resultados"></section>
+    <section id="next" class="part" aria-label="Siguiente trabajo"></section>
+    <section id="past" class="part" aria-label="Trabajos anteriores"></section>
+  </div>
   <aside class="side">
     <section aria-labelledby="quota-title">
       <div class="side-head"><h2 id="quota-title">Cuota disponible</h2><button type="button" id="refresh" class="quiet">Actualizar</button></div>
