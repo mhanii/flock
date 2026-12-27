@@ -477,3 +477,13 @@ class Submodules(Repo):
         git.run(inside, "worktree", "add", "-q", str(self.tmp / "linked"))
         self.assertEqual(git.toplevel(self.tmp / "linked"), inside)
         self.assertEqual(git.toplevel(self.repo / "docs"), self.repo)
+
+
+class BrokenPack(unittest.TestCase):
+    def test_a_checker_that_fails_does_not_blame_the_agent(self):
+        """docs/CONTRACT.md, section 5: that is ESCALATE."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = packs.Pack(Path(tmp), {"id": "x", "variants": {"a": {"gates": ["g"]}}, "gates": []}, "a")
+            res = pack.run_gate({"id": "g", "command": ["{python}", "-c", "raise SystemExit('boom')"]}, Path(tmp), {})
+        self.assertEqual(res["verdict"], "ESCALATE")
+        self.assertIn("boom", res["summary"])
