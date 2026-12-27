@@ -133,3 +133,24 @@ class NamesTest(TeamTest):
         (self.repo / "README.md").write_text("hola\n")
         self.merge(run)
         self.assertEqual((self.repo / "README.md").read_text(), "del agente\n")
+
+    def test_a_clash_is_seen_whatever_the_name_and_even_if_the_file_was_moved(self):
+        odd = 'año "1"\t[x].md' if os.name != "nt" else "año [x].md"
+        (self.repo / odd).write_text("uno\n")
+        git.commit_all(self.repo, "otro")
+        run = self.finished(lambda tree: ((tree / odd).write_text("dos\n"), (tree / "README.md").rename(tree / "LEEME.md")))
+        for name, was in ((odd, "uno\n"), ("README.md", "hola\n")):
+            (self.repo / name).write_text("mío\n")
+            with self.assertRaises(ValueError) as said:
+                self.merge(run)
+            self.assertEqual(str(said.exception), f"Tienes cambios sin guardar en archivos que se van a fusionar: {name}")
+            (self.repo / name).write_text(was)
+        self.merge(run)
+
+    def test_what_is_staged_is_named_before_git_refuses(self):
+        run = self.finished(lambda tree: (tree / "README.md").write_text("dos\n"))
+        (self.repo / "mío.txt").write_text("mío\n")
+        git.run(self.repo, "add", "mío.txt")
+        with self.assertRaisesRegex(ValueError, "preparados con git add y sin guardar: mío.txt"):
+            self.merge(run)
+        self.assertIn("A  mío.txt", git.out(self.repo, "status", "--short"))

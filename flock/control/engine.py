@@ -1411,11 +1411,14 @@ def merge_run(store: Store, root: Path, run: dict) -> str:
     if git.ok(root, "rev-parse", "-q", "--verify", "MERGE_HEAD"):  # Ours would fail, and undoing it would undo theirs.
         raise ValueError("Tienes otra fusión a medias en esta carpeta. Termínala con git commit, o déjala con git merge --abort, y repite: flk merge")
     dirty = set(git.changed_files(root, "HEAD"))
-    touched = set(git.out(root, "diff", "--name-only", f"{run['base_sha']}...{run['branch']}").splitlines())
+    touched = set(git.run(root, "diff", "--name-only", "--no-renames", "-z", f"{run['base_sha']}...{run['branch']}", "--").stdout.split("\0"))
     if clash := sorted(dirty & touched):
         raise ValueError(f"Tienes cambios sin guardar en archivos que se van a fusionar: {', '.join(clash[:5])}")
     if lost := worktrees.at_risk(root, run["base_sha"], run["branch"]):
         raise ValueError(f"Git no vigila estos archivos tuyos y la fusión los borraría: {', '.join(lost[:5])}. Muévelos a otro sitio y repite: flk merge")
+    if staged := [n for n in git.run(root, "diff", "--cached", "--name-only", "--no-renames", "-z").stdout.split("\0") if n]:  # Git would refuse, whatever they are.
+        raise ValueError(f"Tienes cambios preparados con git add y sin guardar: {', '.join(staged[:5])}. Guárdalos con git commit, o quítalos con git restore --staged ., "
+                         "y repite: flk merge")
     tip = git.out(root, "rev-parse", run["branch"])
     files = worktrees.merge(root, run["branch"], f"{io.clip(run['title'] or 'Flock', 72)}\n\nFlock-Run: {run['id']}")
     if files:
