@@ -27,12 +27,12 @@ MAX_DIFF = 30_000
 KIND = "lesson"
 SAVE, DISCARD = "guardar", "no guardar"
 
-RUBRIC = """A job of a team of coding agents has ended. You find out what the person had to correct, so that the next job does not make the same mistake.
+RUBRIC = """A job of a team of agents has ended. You find out what the person had to correct, so that the next job does not make the same mistake.
 You do not do any work. Do not run commands and do not open files.
 
 - Learn only from what the person said or changed by hand, never from your own taste.
 - A rule is for other jobs of this project. What only made sense in this one gives no rule: a typo, a piece of data, something new that they
-  thought of later, a change of mind. Code that they went on writing is not a correction. Most jobs teach nothing: then `rules` is empty.
+  thought of later, a change of mind. What they went on adding is not a correction. Most jobs teach nothing: then `rules` is empty.
 - At most 2 rules, and only one if they say the same. Do not repeat a rule that there already is.
 - rule: what to do or to avoid from now on, in the person's language, in one sentence of at most 200 characters. Concrete enough for
   somebody else to say whether it is met. No wider than what they corrected.
@@ -118,7 +118,7 @@ def _by_hand(root: Path, run: dict, end: str | None) -> tuple[str, list[str]]:
 
 
 def _diff(root: Path, *args: str) -> str:
-    return git.run(root, "diff", "--no-color", "--no-ext-diff", "--no-renames", *args, check=False).stdout
+    return git.run(root, "diff", "--no-color", "--no-ext-diff", *git.PREFIXES, "--no-renames", *args, check=False).stdout
 
 
 def _merged_before(store, run: dict) -> dict | None:
@@ -145,7 +145,7 @@ def _history(store, run: dict) -> tuple[str, str]:
         return "", ""
     span = f"{run['base_sha']}..{tip}"
     aside = [f":(exclude,icase)*{end}" for end in review._NOISE]
-    steps = git.run(store.root, "log", "--reverse", "--no-merges", "-p", "--no-color", "--no-ext-diff", "--no-renames", "--format=commit: %s", span, "--", ".", *aside,
+    steps = git.run(store.root, "log", "--reverse", "--no-merges", "-p", "--no-color", "--no-ext-diff", *git.PREFIXES, "--no-renames", "--format=commit: %s", span, "--", ".", *aside,
                     check=False).stdout
     return steps, _diff(store.root, span, "--", ".", *aside)
 
