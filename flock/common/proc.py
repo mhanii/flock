@@ -116,7 +116,9 @@ class Child:
         else:
             options["start_new_session"] = True
             self._mark = f"{_MARK}={secrets.token_hex(8)}"
-            env = {**(os.environ if env is None else env), _MARK: self._mark.partition("=")[2]}
+            env = dict(os.environ if env is None else env)
+            # After those of the commands it is part of: a check that starts a server is stopped with everything it started.
+            env[_MARK] = ".".join(filter(None, (env.get(_MARK) or os.environ.get(_MARK), self._mark.partition("=")[2])))
         self.popen = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=stdin, stdout=stdout,
                                       stderr=stderr, **options)
         if WINDOWS:
@@ -155,10 +157,10 @@ class Child:
 
 def _marked(mark: str) -> list[int]:
     """Linux only: elsewhere there is no /proc."""
-    found = []
+    found, name = [], mark.partition("=")[2].encode()
     for path in Path("/proc").glob("[0-9]*/environ"):
         try:
-            if mark.encode() in path.read_bytes().split(b"\0"):
+            if any(e.startswith(f"{_MARK}=".encode()) and name in e.partition(b"=")[2].split(b".") for e in path.read_bytes().split(b"\0")):
                 found.append(int(path.parent.name))
         except OSError:
             continue  # It has ended, or it is somebody else's.
@@ -171,7 +173,7 @@ def mark_of(pid: int) -> str:
         env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
     except OSError:
         return ""
-    return next((e.decode() for e in env if e.startswith(f"{_MARK}=".encode())), "")
+    return next((f"{_MARK}={e.decode().rpartition('.')[2].removeprefix(f'{_MARK}=')}" for e in env if e.startswith(f"{_MARK}=".encode())), "")
 
 
 def kill_marked(mark: str, grace: float = 0.5) -> None:
