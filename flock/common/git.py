@@ -1,9 +1,13 @@
 """Thin wrapper over the git CLI. No shell, no interactive prompts, stable output."""
 from __future__ import annotations
 
+import filecmp
+import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
+import tempfile
 
 from flock.common import paths
 
@@ -69,11 +73,32 @@ def head(cwd: Path) -> str | None:
     return proc.stdout.strip() or None
 
 
+def untouched(cwd: Path, base: str | None = None) -> set[str]:
+    """Files that Git calls modified and nobody has touched: they were saved with line endings that .gitattributes would not
+    save today. They are just as they were saved, or as Git writes them. With a base, only if what is staged is what was there."""
+    raw = run(cwd, "diff", "--raw", "--no-abbrev", "--no-renames", "-z").stdout.split("\0")  # ":100644 100644 <sha> <sha> M", name, ...
+    rows = [(info.split(), name) for info, name in zip(raw[::2], raw[1::2])]
+    saved = {name: row[2] for row, name in rows if row[4] == "M" and row[0] == f":{row[1]}" and row[1].startswith("100") and (cwd / name).is_file()}
+    if not saved:
+        return set()
+    same = {name for name, sha in saved.items() if _blob((cwd / name).read_bytes(), sha) == sha}
+    if rest := [name for name in saved if name not in same]:
+        with tempfile.TemporaryDirectory(prefix="flock-", ignore_cleanup_errors=True) as tmp:
+            run(cwd, "checkout-index", "-q", "-z", "--stdin", f"--prefix={Path(tmp).as_posix()}/", check=False, input="\0".join([*rest, ""]))
+            same |= {n for n in rest if (Path(tmp) / n).is_file() and filecmp.cmp(Path(tmp) / n, cwd / n, shallow=False)}
+    return same - set(run(cwd, "diff", "--cached", "--name-only", "--no-renames", "-z", base).stdout.split("\0")) if same and base else same
+
+
+def _blob(data: bytes, like: str) -> str:
+    """The name that Git gives to these bytes, without filters, in a repository that uses names like this one."""
+    return hashlib.new("sha1" if len(like) == 40 else "sha256", b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
 def changed_files(cwd: Path, base: str) -> list[str]:
     """Every path that differs from base, committed or not, including untracked files."""
     tracked = run(cwd, "diff", "--name-only", "--no-renames", "-z", base).stdout.split("\0")
     untracked = run(cwd, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
-    return sorted({p for p in (*tracked, *untracked) if p})
+    return sorted({p for p in (*tracked, *untracked) if p} - untouched(cwd, base))
 
 
 def buried(cwd: Path, base: str) -> list[str]:
@@ -99,7 +124,10 @@ def snapshot_diff(cwd: Path, base: str, *paths: str, context: int = 3) -> str:
     others = run(cwd, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
     inner = [f":(exclude,literal){name}" for name in others if name.endswith("/")]
     run(cwd, "add", "--intent-to-add", "--all", "--", ".", *inner, check=False)
-    return run(cwd, "diff", f"-U{context}", "--no-color", "--no-ext-diff", *PREFIXES, base, "--", *(paths or (".",)), *inner).stdout
+    text = run(cwd, "diff", f"-U{context}", "--no-color", "--no-ext-diff", *PREFIXES, base, "--", *(paths or (".",)), *inner).stdout
+    if skip := {f"diff --git a/{name} b/{name}" for name in untouched(cwd, base)}:  # They may be too many to name them in an order.
+        text = "".join(part for part in re.split(r"(?m)^(?=diff --git )", text) if part.partition("\n")[0] not in skip)
+    return text
 
 
 def conflicts(cwd: Path) -> list[str]:
@@ -122,9 +150,16 @@ def signing(cwd: Path, *args: str, input: str | None = None, hooks: bool = False
     return done
 
 
+def stage(cwd: Path) -> None:
+    """Everything that somebody has changed in the worktree."""
+    names = "\0".join([".", *(f":(exclude,literal){name}" for name in untouched(cwd))])
+    # core.safecrlf warns a person who can still think it over. Here it would only stop the work.
+    run(cwd, "-c", "core.safecrlf=false", "add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul", input=names)
+
+
 def commit_all(cwd: Path, message: str) -> str | None:
     """Commit everything in the worktree. Returns the new sha, or None if there was nothing to commit."""
-    run(cwd, "add", "--all")
+    stage(cwd)
     merging = ok(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")
     if not merging and ok(cwd, "diff", "--cached", "--quiet"):
         return None

@@ -1047,7 +1047,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
     def _commit(self, task: dict, tree: Path) -> None:
         """One clean commit per task, whatever the number of attempts and even if the agent committed on its own."""
         base, merging = task["base_sha"], git.ok(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD")
-        git.run(tree, "add", "--all")  # Git does not reset while a file is marked as in conflict, even if it is resolved.
+        git.stage(tree)  # Git does not reset while a file is marked as in conflict, even if it is resolved.
         if not merging and git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD") \
                 and not git.out(tree, "rev-list", "--merges", f"{base}..HEAD"):
             git.run(tree, "reset", "--soft", base)

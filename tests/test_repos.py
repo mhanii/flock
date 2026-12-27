@@ -125,14 +125,19 @@ class NamesTest(TeamTest):
 
     def test_nor_over_a_change_that_git_was_told_not_to_look_at(self):
         run = self.finished(lambda tree: (tree / "README.md").write_text("del agente\n"))
-        git.run(self.repo, "update-index", "--assume-unchanged", "README.md")
+        for flag in ("--skip-worktree", "--assume-unchanged"):
+            self.hidden(run, flag)
+        self.merge(run)
+        self.assertEqual((self.repo / "README.md").read_text(), "del agente\n")
+
+    def hidden(self, run: dict, flag: str) -> None:
+        git.run(self.repo, "update-index", flag, "README.md")
         (self.repo / "README.md").write_text("mío\n")
         with self.assertRaisesRegex(ValueError, "la fusión los borraría: README.md"):
             self.merge(run)
         self.assertEqual((self.repo / "README.md").read_text(), "mío\n")
         (self.repo / "README.md").write_text("hola\n")
-        self.merge(run)
-        self.assertEqual((self.repo / "README.md").read_text(), "del agente\n")
+        git.run(self.repo, "update-index", flag.replace("--", "--no-"), "README.md")
 
     def test_a_clash_is_seen_whatever_the_name_and_even_if_the_file_was_moved(self):
         odd = 'año "1"\t[x].md' if os.name != "nt" else "año [x].md"
@@ -242,3 +247,54 @@ class RepositoryLayouts(TeamTest):
         self.assertEqual(self.rules(self.repo), ["guard.submodule"])
         git.run(inner, "update-ref", "refs/remotes/origin/main", "HEAD")  # As a push does.
         self.assertEqual(self.rules(self.repo), [])
+
+
+class LineEndings(TeamTest):
+    """Text saved with CRLF before somebody wrote `*.txt text`. Git calls those files modified, and nobody has touched them."""
+
+    def setUp(self):
+        super().setUp()
+        hooks.exclude_runtime_files(self.repo)
+        for name in ("a.txt", "b.txt"):
+            (self.repo / name).write_bytes(b"uno\r\ndos\r\n")
+        git.commit_all(self.repo, "crlf")
+        (self.repo / ".gitattributes").write_text("*.txt text\n", encoding="utf-8")
+        git.run(self.repo, "add", ".gitattributes")
+        git.run(self.repo, "commit", "-qm", "atributos")
+
+    def noisy(self, tree: Path) -> None:
+        for name in ("a.txt", "b.txt"):  # What an editor, a copy or an install does to the date of a file is enough.
+            os.utime(tree / name, (1, 1))
+        self.assertIn("a.txt", git.out(tree, "diff", "--name-only"), "Git calls it modified")
+
+    def test_what_nobody_touched_is_not_a_change(self):
+        self.noisy(self.repo)
+        self.assertEqual(git.changed_files(self.repo, "HEAD"), [])
+        self.assertEqual(git.snapshot_diff(self.repo, "HEAD"), "")
+        (self.repo / "a.txt").write_bytes(b"uno\r\ntres\r\n")
+        self.assertEqual(git.changed_files(self.repo, "HEAD"), ["a.txt"])
+        git.commit_all(self.repo, "solo a")
+        self.assertEqual(git.out(self.repo, "show", "--name-only", "--format=", "HEAD"), "a.txt")
+
+    def test_nor_does_it_stop_the_merge_of_the_person(self):
+        self.agents({"match": "Task: a", "write": {"a.txt": "nuevo\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a", scope=["a.txt"])))
+        self.start_engine()
+        self.question("merge")
+        self.noisy(self.repo)
+        (self.repo / "a.txt").write_bytes(b"mio\r\n")
+        with self.assertRaisesRegex(ValueError, "cambios sin guardar.*: a.txt$"):
+            self.session.merge()
+        self.assertEqual((self.repo / "a.txt").read_bytes(), b"mio\r\n")
+        (self.repo / "a.txt").write_bytes(b"uno\r\ndos\r\n")
+        self.noisy(self.repo)
+        self.session.merge()
+        self.assertEqual((self.repo / "a.txt").read_text(encoding="utf-8"), "nuevo\n")
+        self.assertEqual((self.repo / "b.txt").read_bytes(), b"uno\r\ndos\r\n")
+        self.assertEqual(git.out(self.repo, "diff", "--name-only", f"{self.store.last_run()['base_sha']}", "HEAD"), "a.txt")
+
+    def test_a_warning_about_line_endings_does_not_stop_a_commit(self):
+        git.run(self.repo, "config", "core.safecrlf", "true")
+        git.run(self.repo, "config", "core.autocrlf", "input")
+        (self.repo / "c.txt").write_bytes(b"uno\r\ndos\n")
+        self.assertTrue(git.commit_all(self.repo, "c"))

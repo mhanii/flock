@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import stat
 import sys
+import tempfile
 
 from flock.common import git, paths
 
@@ -40,11 +41,29 @@ def remove(root: Path, path: str | None, branch: str | None = None) -> None:
         git.run(root, "branch", "-D", branch, check=False)
 
 
+def _merge(tree: Path, *args: str, hooks: bool = False):
+    """Git refuses to write over a file that it calls modified, even if nobody has touched it. Out of the way, it does not count."""
+    merged = git.signing(tree, "merge", *args, hooks=hooks)
+    if merged.returncode and not git.ok(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
+        incoming = git.run(tree, "diff", "--name-only", "--no-renames", "-z", f"HEAD...{args[-1]}", check=False).stdout.split("\0")
+        if aside := sorted(git.untouched(tree, "HEAD") & set(incoming)):
+            with tempfile.TemporaryDirectory(prefix="flock-", ignore_cleanup_errors=True) as tmp:
+                for n, name in enumerate(aside):
+                    shutil.copy2(tree / name, Path(tmp) / str(n))
+                    (tree / name).unlink()
+                merged = git.signing(tree, "merge", *args, hooks=hooks)
+                if merged.returncode and not git.ok(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD"):  # It did not begin: all as it was.
+                    for n, name in enumerate(aside):
+                        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(Path(tmp) / str(n), tree / name)
+    return merged
+
+
 def sync(worktree: Path, target: str) -> list[str]:
     """Merge `target` into a worker's branch. Returns the files in conflict, left for the worker to resolve."""
     if git.ok(worktree, "merge-base", "--is-ancestor", target, "HEAD"):
         return []
-    merged = git.signing(worktree, "merge", "--no-edit", "-q", target)
+    merged = _merge(worktree, "--no-edit", "-q", target)
     if merged.returncode == 0:
         return []
     files = git.conflicts(worktree)
@@ -55,7 +74,7 @@ def sync(worktree: Path, target: str) -> list[str]:
 
 def merge(into: Path, branch: str, message: str, *, hooks: bool = False) -> list[str]:
     """Merge a finished branch. On conflict nothing changes, and the conflicting files are returned."""
-    merged = git.signing(into, "merge", "--no-ff", "-q", "-m", message, branch, hooks=hooks)
+    merged = _merge(into, "--no-ff", "-q", "-m", message, branch, hooks=hooks)
     if merged.returncode == 0:
         return []
     files = git.conflicts(into)
@@ -81,8 +100,8 @@ def at_risk(root: Path, base: str, branch: str) -> list[str]:
     for i in range(0, len(places), 100):  # Windows limits the length of a command.
         found += git.run(root, "ls-files", "--others", "-z", "--", *(f":(literal){p}" for p in places[i:i + 100]), errors="surrogateescape").stdout.split("\0")
     for row in git.run(root, "ls-files", "-v", "-z", errors="surrogateescape").stdout.split("\0"):
-        name = row[2:]  # A small letter before it: git update-index --assume-unchanged.
-        if row[:1].islower() and name in touched and (root / name).is_file() \
+        name = row[2:]  # A small letter before it is --assume-unchanged, and an S is --skip-worktree.
+        if (row[:1].islower() or row[:1] == "S") and name in touched and (root / name).is_file() \
                 and git.out(root, "hash-object", "--", name) != git.run(root, "rev-parse", "-q", "--verify", f"HEAD:{name}", check=False).stdout.strip():
             found.append(name)
     return sorted({n.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for n in found if n})
