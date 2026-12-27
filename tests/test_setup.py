@@ -105,6 +105,13 @@ class Config(TeamTest):
             menu.automatic(level="L3", permission=None, chosen_packs={}, only=None)
         self.assertEqual(config.read(paths.user_config())["autonomy"], {"level": "L3", "size": "full"})
 
+    def test_automatic_setup_gives_work_to_a_new_account(self):
+        config.save(paths.user_config(), {"accounts": {"uno": {"tool": "mock"}, "fuera": {"tool": "mock"}}, "work": {"general": {"normal": ["uno/mock"]}}})
+        with mock.patch.object(detect, "accounts", lambda: {"dos": {"tool": "mock"}}), redirect_stdout(stdio.StringIO()):
+            menu.automatic(level=None, permission=None, chosen_packs={}, only=None)
+        order = [r.partition("/")[0] for r in config.read(paths.user_config())["work"]["general"]["normal"]]
+        self.assertEqual(order, ["uno", "dos"], "and who was left out on purpose stays out")
+
     def test_the_table_says_who_reviews_when_nobody_was_chosen(self):
         row = next(line for line in menu.work_table(config.DEFAULTS).splitlines() if line.startswith("Revisar"))
         self.assertIn("otro proveedor", row)
