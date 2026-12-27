@@ -1,11 +1,11 @@
 """Check a plan with code, and repair what does not need another model call."""
 from __future__ import annotations
 
-from flock.common import config as cfg, io, schema
+from pathlib import Path
+
+from flock.common import config as cfg, io, paths, schema
 from flock.control import mail
 from flock.verify import commands, scope
-
-MAX_TASKS = 8
 
 
 def safe_key(text: str) -> str:
@@ -34,22 +34,31 @@ def ancestors(tasks: list[dict], key: str) -> set[str]:
     return seen
 
 
-def check(plan: dict | None, *, roles: set[str], packs: set[str]) -> tuple[dict | None, list[str], list[str]]:
-    """Returns (plan, errors for the planner, notes for the human)."""
+def form(config: dict, root: Path) -> str:
+    """The schema of a plan in this project."""
+    return schema.adapted("plan", paths.state_dir(root) / "schemas", list(cfg.kinds(config)), config["limits"]["max_tasks"])
+
+
+def check(plan: dict | None, *, roles: set[str], packs: set[str], form: str = "plan", most: int = cfg.DEFAULTS["limits"]["max_tasks"],
+          done: set[str] = frozenset(), taken: set[str] = frozenset()) -> tuple[dict | None, list[str], list[str]]:
+    """Returns (plan, errors for the planner, notes for the human).
+    When the plan is made again halfway, `done` are the finished tasks and `taken` the keys that cannot be used either."""
     if not plan:
         return None, ["The answer was not a JSON object."], []
-    problems = schema.check(plan, "plan")
+    problems = schema.check(plan, form)
     if problems:
         return None, problems[:5], []
     errors, notes, tasks = [], [], []
-    if len(plan["tasks"]) > MAX_TASKS:
-        errors.append(f"Too many tasks: at most {MAX_TASKS}.")
+    if len(plan["tasks"]) > most:
+        errors.append(f"Too many tasks: at most {most}.")
     renamed = {t["key"]: safe_key(t["key"]) for t in plan["tasks"]}
     if len(set(renamed.values())) < len(plan["tasks"]):
         errors.append("Task keys must be unique.")
+    if used := sorted(set(renamed.values()) & (done | taken)):
+        errors.append(f"These tasks are closed. Leave them out, or use a new key for new work: {', '.join(used)}")
     for raw in plan["tasks"]:
         task = {**raw, "key": renamed[raw["key"]], "depends_on": [renamed.get(d, d) for d in raw["depends_on"]]}
-        missing = [d for d in task["depends_on"] if d not in renamed.values() or d == task["key"]]
+        missing = [d for d in task["depends_on"] if d not in {*renamed.values(), *done} or d == task["key"]]
         if missing:
             errors.append(f"{task['key']}: depends_on has unknown keys: {', '.join(missing)}")
         for pattern in task["scope"]:
@@ -93,7 +102,7 @@ def complete(plan: dict) -> dict:
     return {"summary": "", "interfaces": [], "questions": [], **plan, "tasks": tasks}
 
 
-def render(plan: dict, notes: list[str], who=lambda task: "") -> str:
+def render(plan: dict, notes: list[str], config: dict, who=lambda task: "") -> str:
     """The plan as a person reads it before approving. `who` tells which model would do each task."""
     lines = [plan["summary"], ""]
     for number, t in enumerate(plan["tasks"], 1):
@@ -101,7 +110,7 @@ def render(plan: dict, notes: list[str], who=lambda task: "") -> str:
         extras = [x for x in (t["role"] and f"rol {t['role']}", t["packs"] and f"pack {', '.join(t['packs'])}") if x]
         lines.append(f"{number}. {t['key']}: {t['title']}{after}" + (f" · {' · '.join(extras)}" if extras else ""))
         level = " avanzado" if t["difficulty"] == "advanced" else ""
-        lines.append(f"   {cfg.WORK[t['kind']].lower()}{level}" + (f" → {w}" if (w := who(t)) else ""))
+        lines.append(f"   {cfg.kind_title(config, t['kind']).lower()}{level}" + (f" → {w}" if (w := who(t)) else ""))
         if t["scope"]:
             lines.append(f"   archivos: {', '.join(t['scope'])}")
         for argv in t["verify"]:

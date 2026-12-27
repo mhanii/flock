@@ -50,6 +50,8 @@ def default_reply(prompt: str, schema: str) -> tuple[dict, dict]:
         return {}, {"size": "full", "title": "", "why": "", "kind": "general", "touches": [], "ignore": []}
     if "review" in schema:
         return {}, {"verdict": "PASS", "summary": "Sin problemas", "issues": []}
+    if "lessons" in schema:
+        return {}, {"rules": []}
     found = re.search(r"^Task: ([a-z0-9-]+)", prompt, re.M)
     key = found[1] if found else "resultado"
     return {f"{key}.txt": f"Contenido de {key}\n"}, {

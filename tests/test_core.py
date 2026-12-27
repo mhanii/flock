@@ -436,7 +436,7 @@ class Contracts(unittest.TestCase):
             elif isinstance(node, list):
                 for child in node:
                     walk(child)
-        for name in ("plan", "worker_reply", "review"):
+        for name in ("plan", "worker_reply", "review", "lessons"):
             walk(schema.load(name))
 
     def test_verify_commands_never_use_a_shell(self):

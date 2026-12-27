@@ -93,6 +93,7 @@ class Web(TeamTest):
         self.assertEqual(self.act("answer", question=question["id"], text="aprobar")[0], 200)
         self.question("merge")
         state = self.call(f"/api/flow?id={self.id}")[1]
+        self.assertEqual(state["kinds"]["docs"], "Documentación")
         self.assertEqual({s["kind"] for s in state["tasks"][0]["lane"]}, {"turn", "check"})
         self.assertEqual(self.act("level", level="L9")[0], 400)
         found = self.call(f"/api/results?id={self.id}")[1]

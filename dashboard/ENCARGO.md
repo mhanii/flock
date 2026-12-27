@@ -53,7 +53,7 @@ La marca es `dashboard/mark.svg` y se conserva. El diseño actual no es una refe
 questions: [{id, kind, type, sender, text, options, created_at}], last: {ts, kind, text}, spent, run: {id, title, status, level, created_at, finished_at, base_branch} | null}`.
 `here` es falso si la carpeta no está. `quota` es común: una entrada por cuenta con `account, enabled, windows: [{pool, window, used_pct, resets_at, stale}], breakers, error, max_parallel`.
 
-`GET /api/flow?id=ID[&run=RUN]`: el trabajo entero. `run, tasks, questions, queue, history, trials, events, spent, supervisor, now`. Cada tarea trae
+`GET /api/flow?id=ID[&run=RUN]`: el trabajo entero. `run, tasks, questions, queue, history, trials, events, spent, supervisor, now` y `kinds`, los tipos de trabajo del proyecto: `{nombre: título}`. Cada tarea trae
 `key, title, what, kind, difficulty, status, reason, step, summary, account, model, attempt, scope, depends_on, verify, usage, gates, started_at` y `lane`, sus tramos:
 `[{kind: "turn" | "check", start, end, outcome}]`. `trials` son los prototipos que se pueden probar: `{choice, name, chosen, url}`; se abren en otra pestaña o en un `iframe`.
 
@@ -67,7 +67,7 @@ que pedir con la cabecera y enseñar como `blob:`.
 `pause`, `resume`, `stop`, `first {run}`, `remove {run}`, `add {path}`, `forget`, `quota`.
 
 Estados de un trabajo: `planning, awaiting_plan, running, review, paused, merged, done, failed, cancelled`. De una tarea: `pending, ready, running, to_check, checking,
-approved, integrating, waiting_mail, waiting_human, done, failed, cancelled`. Preguntas: `plan, direction, merge, budget, worker, delivery, stalled, alert`.
+approved, integrating, waiting_mail, waiting_human, done, failed, cancelled`. Preguntas: `plan, direction, merge, budget, worker, delivery, stalled, alert, lesson`.
 Autonomía: `L0` apruebas el plan y cada entrega; `L1` el plan y la fusión; `L2` solo pregunta si algo se atasca; `L3` no pregunta hasta la fusión.
 
 ## Cómo verlo con datos

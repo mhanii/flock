@@ -59,7 +59,7 @@ class Docs(unittest.TestCase):
                 self.assertEqual(config.validate(config.merge(config.DEFAULTS, data)), [], page.name)
                 for section, value in data.items():
                     self.assertIn(section, config.DEFAULTS, page.name)
-                    if section not in ("accounts", "work", "packs", "pricing") and isinstance(value, dict):
+                    if section not in ("accounts", "work", "packs", "pricing", "kinds") and isinstance(value, dict):
                         self.assertLessEqual(set(value), set(config.DEFAULTS[section]), f"{page.name}: [{section}]")
 
     def test_every_link_goes_somewhere(self):

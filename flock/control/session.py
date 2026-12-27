@@ -11,8 +11,8 @@ import time
 from flock.budget import routing
 from flock.budget.quota import Quota
 from flock.common import config as cfg, git, io, paths, proc
-from flock.control import direction, effort, engine, mail, plan as plans, projects, size as sizes
-from flock.control.store import ACTIVE_RUN, Store
+from flock.control import direction, effort, engine, lessons, mail, plan as plans, projects, size as sizes
+from flock.control.store import ACTIVE_RUN, CLOSED, Store
 from flock.guards import hooks
 from flock.verify import packs
 
@@ -82,7 +82,8 @@ class Session:
         if plan is not None:
             from flock.verify import context
             known = {p.id for p in packs.enabled(self.config, self.root)}
-            plan, errors, notes = plans.check(plans.complete(plan), roles=set(context.list_roles(self.root)), packs=known)
+            plan, errors, notes = plans.check(plans.complete(plan), roles=set(context.list_roles(self.root)), packs=known,
+                                              form=plans.form(self.config, self.root), most=self.config["limits"]["max_tasks"])
             if errors:
                 raise ValueError("El plan no es válido:\n- " + "\n- ".join(errors))
         with self.store.tx():  # A supervisor that is still alive must see the job whole, or it looks finished.
@@ -95,7 +96,7 @@ class Session:
             if plan is not None:
                 for spec in plan["tasks"]:
                     self.store.add_task(run_id, spec)
-                self.store.meta(f"plan:{run_id}", plans.render(plan, notes))
+                self.store.meta(f"plan:{run_id}", plans.render(plan, notes, self.config))
                 self.store.interfaces(run_id, plan["interfaces"])
             elif single is not None:
                 self.store.add_task(run_id, single)
@@ -110,8 +111,8 @@ class Session:
         if task["status"] not in ("pending", "ready") or task["started_at"]:
             raise ValueError(f"'{key}' ya ha empezado. Escríbele con: flk send {key} \"...\"")
         changes = {k: v for k, v in changes.items() if v is not None}
-        if changes.get("kind", "general") not in cfg.TASK_KINDS or changes.get("difficulty", "normal") not in cfg.DIFFICULTY:
-            raise ValueError(f"Tipos: {', '.join(cfg.TASK_KINDS)}. Dificultad: normal o advanced")
+        if changes.get("kind", "general") not in cfg.kinds(self.config) or changes.get("difficulty", "normal") not in cfg.DIFFICULTY:
+            raise ValueError(f"Tipos: {', '.join(cfg.kinds(self.config))}. Dificultad: normal o advanced")
         if "route" in changes:
             routing.parse(changes["route"], self.config)
         with self.store.tx():
@@ -120,8 +121,8 @@ class Session:
             if question:
                 quota = Quota(self.config)
                 try:
-                    plan = {"summary": question["text"].split("\n", 1)[0], "tasks": self.store.tasks(run["id"]), "questions": [], "interfaces": self.store.interfaces(run["id"])}
-                    text = plans.render(plan, [], routing.Router(self.config, quota).preview)
+                    plan = {"summary": question["text"].split("\n", 1)[0], "tasks": [t for t in self.store.tasks(run["id"]) if t["status"] not in CLOSED], "questions": [], "interfaces": self.store.interfaces(run["id"])}
+                    text = plans.render(plan, [], self.config, routing.Router(self.config, quota).preview)
                 finally:
                     quota.close()
                 self.store.update("messages", question["id"], text=text)
@@ -201,6 +202,8 @@ class Session:
         run = self.store.active_run()
         if self.store.has_timers():
             return True
+        if self.learning():
+            return True
         if not run:
             return bool(self.store.queue())
         if run["status"] == "paused":
@@ -209,6 +212,16 @@ class Session:
             return True
         return run["status"] != "review" or any(
             mail.pending(self.store, run["id"], t["key"], waking_only=True) for t in self.store.tasks(run["id"]))
+
+    def learning(self) -> bool:
+        """Whether a closed job is still to be looked at for what the person corrected in it."""
+        return self.config["context"]["learn"] and lessons.due(self.store) is not None
+
+    def learn_now(self) -> None:
+        """Look again at the last closed job, with what the person has changed by hand since then."""
+        if not lessons.ask_now(self.store):
+            raise ValueError("No veo ninguna corrección en el último trabajo, ni cambios tuyos en sus archivos")
+        self.ensure_supervisor()
 
     # ---------------------------------------------------------------- talking
     def send(self, to: str, text: str, *, urgent: bool = False, sender: str = "human", type: str = "feedback") -> list[str]:
@@ -224,10 +237,14 @@ class Session:
     def answer(self, text: str, message_id: str | None = None) -> dict:
         questions = mail.open_questions(self.store)
         if message_id is None:
-            if not questions:
+            # A proposed rule can wait: it must not get in the way of what the open job asks.
+            asked = [q for q in questions if q["kind"] != lessons.KIND]
+            if not asked:
                 if direction.hear(self.store, self.store.active_run(), text):
                     return {"sender": "flock", "answer": "lo tendrá en cuenta ahora mismo"}
-                raise ValueError("No hay nada pendiente de respuesta")
+                if not questions:
+                    raise ValueError("No hay nada pendiente de respuesta")
+            questions = asked or questions
             if len(questions) > 1:
                 listed = "\n".join(f"  {q['id']}  {io.clip(q['text'], 80)}" for q in questions)
                 raise ValueError(f"Hay varias preguntas abiertas. Indica cuál:\n{listed}")
@@ -237,7 +254,11 @@ class Session:
             own = next((o for o in question["options"] if o.startswith(f"{int(text)}. ")), None)
             numbered = any(re.match(r"\d+\. ", o) for o in question["options"])
             text = own or (question["options"][int(text) - 1] if not numbered and 1 <= int(text) <= len(question["options"]) else text)
-        return mail.close(self.store, message_id, text)
+        with self.store.tx():
+            done = mail.close(self.store, message_id, text)
+            if done["kind"] == lessons.KIND:
+                lessons.answered(self.store, done, text)
+        return done
 
     def set_level(self, level: str) -> None:
         run = self.store.active_run()
@@ -319,7 +340,7 @@ class Session:
         return text or ("Supervisor en marcha." if started else "El supervisor ya estaba en marcha.")
 
     def _go_on(self) -> None:
-        if self.store.queue():
+        if self.store.queue() or self.learning():
             self.ensure_supervisor()
 
     def queued(self, run_id: str, action: str) -> None:

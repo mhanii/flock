@@ -175,6 +175,8 @@ def cmd_merge(a) -> int:
     run = s.store.active_run()
     sha = s.merge()
     print(f"Fusionado en {run['base_branch']} ({sha[:8]}).")
+    if s.learning():
+        print("Miro si hay algo que aprender de tus correcciones. Lo verás en: flk learn")
     return exit_codes.PASS
 
 
@@ -273,6 +275,27 @@ def cmd_timer(a) -> int:
     ident = mail.add_timer(s.store, run_id=run["id"] if run else None, to=a.to, text=a.text, delay_s=io.parse_duration(a.when), urgent=a.urgent)
     s.ensure_supervisor()
     print(f"Temporizador {ident} en {a.when} para {a.to}")
+    return exit_codes.PASS
+
+
+def cmd_learn(a) -> int:
+    from flock.control import lessons, mail
+    s = _session()
+    if a.action == "now":
+        s.learn_now()
+        print("Miro tus correcciones. Si hay algo que aprender, te lo propongo aquí: flk learn")
+        return exit_codes.PASS
+    if a.action == "remove":
+        if a.number is None:
+            raise ValueError("Falta el número: flk learn remove 2")
+        print(f"Quitada: {lessons.remove(s.store, a.number)['rule']}")
+        return exit_codes.PASS
+    rows = [[str(r["id"]), r["rule"], "código" if r["check"] else "aviso", r["why"]] for r in lessons.read(s.store)]
+    print(ui.table(rows, ["N", "REGLA", "CÓMO", "POR QUÉ"]) if rows else "Todavía no hay reglas aprendidas en este proyecto")
+    from flock.control import console
+    for q in mail.open_questions(s.store):
+        if q["kind"] == lessons.KIND:
+            print("\n" + console.render_question(q))
     return exit_codes.PASS
 
 
@@ -454,12 +477,12 @@ def cmd_prefer(a) -> int:
     if not a.kind:
         print(menu.work_table(cfg.load(_root())))
         return exit_codes.PASS
-    kind = menu.kind_named(a.kind)
     config = cfg.load(_root())
+    kind = menu.kind_named(a.kind, config)
     if not a.route and a.only is None and not a.clear:
         raise ValueError(f"Di quién, en orden: flk prefer {a.kind} cuenta/modelo cuenta/modelo. Para elegir de una lista: flk config preferencias")
-    if a.advanced and kind in ("plan", "review"):
-        raise ValueError(f"'{cfg.WORK[kind]}' no distingue entre normal y avanzado")
+    if a.advanced and kind in cfg.OWN_WORK:
+        raise ValueError(f"'{cfg.OWN_WORK[kind]}' no distingue entre normal y avanzado")
     for route in a.route:
         routing.parse(route, config)
     level = "advanced" if a.advanced else "normal"
@@ -487,7 +510,7 @@ def _warn_missing_models(routes: list) -> None:
 def cmd_change(a) -> int:
     s = _session()
     task = s.change_task(a.key, kind=_kind(a.kind), difficulty=a.difficulty and {"avanzado": "advanced"}.get(a.difficulty, a.difficulty), route=a.route)
-    print(f"{task['key']}: {cfg.WORK[task['kind']].lower()}" + (" avanzado" if task["difficulty"] == "advanced" else "")
+    print(f"{task['key']}: {cfg.kind_title(s.config, task['kind']).lower()}" + (" avanzado" if task["difficulty"] == "advanced" else "")
           + (f", con {task['route']}" if task["route"] else ""))
     return exit_codes.PASS
 
@@ -496,9 +519,10 @@ def _kind(text: str | None) -> str | None:
     if text is None:
         return None
     from flock.setup import menu
-    kind = menu.kind_named(text)
-    if kind not in cfg.TASK_KINDS:
-        raise ValueError(f"Una tarea puede ser: {', '.join(cfg.WORK[k].lower() for k in cfg.TASK_KINDS)}")
+    config = cfg.load(_root())
+    kind = menu.kind_named(text, config)
+    if kind in cfg.OWN_WORK:
+        raise ValueError(f"Una tarea puede ser: {', '.join(t.lower() for t in cfg.kinds(config).values())}")
     return kind
 
 
@@ -557,6 +581,31 @@ def cmd_pack(a) -> int:
             print(f"{a.name} desactivado para ti, pero sigue activo en este proyecto por su flock.toml. Para quitarlo aquí: flk pack disable {a.name} --project")
         else:
             print(f"{a.name} desactivado")
+    return exit_codes.PASS
+
+
+def cmd_profile(a) -> int:
+    root, found = _root(), cfg.profiles()
+    if not a.name:
+        now = cfg.load(root)["profile"]
+        for name, (_, data) in found.items():
+            print(f"{ui.paint(name, 'bold')}{ui.paint('  activo', 'green') if name == now else ''}  {data.get('description', '')}")
+        return exit_codes.PASS
+    if a.name not in found:
+        raise ValueError(f"El perfil '{a.name}' no existe. Hay: {', '.join(found)}")
+    if a.project and root is None:
+        raise ValueError("Esta carpeta no es un proyecto. Ejecuta: flk init")
+    file = paths.project_config(root) if a.project else paths.user_config()
+    before = file.read_bytes() if file.is_file() else None
+    cfg.update(file, {"profile": a.name}, "" if a.project else cfg.HEADER)
+    try:
+        now = cfg.load(root)["profile"]
+    except ValueError:  # It does not go with the rest of the settings: leave them as they were.
+        file.unlink() if before is None else file.write_bytes(before)
+        raise
+    print(f"Perfil {a.name} activado {'en este proyecto' if a.project else 'para todo'}")
+    if now != a.name:
+        print(f"Este proyecto tiene el suyo, {now}, y aquí sigue ese")
     return exit_codes.PASS
 
 
@@ -637,6 +686,9 @@ def parser() -> argparse.ArgumentParser:
     add("ack", cmd_answer, "confirma una alerta", arg("words", nargs="*", metavar="[id]"), default="visto")
     add("level", cmd_level, "cambia la autonomía del trabajo abierto", arg("level", choices=cfg.LEVELS))
     add("size", cmd_size, "corrige si el trabajo abierto es un cambio pequeño o no", arg("size", choices=("small", "full")))
+    add("learn", cmd_learn, "reglas aprendidas de tus correcciones",
+        arg("action", nargs="?", choices=("list", "now", "remove"), default="list", help="now: mira otra vez el último trabajo y lo que has cambiado a mano"),
+        arg("number", nargs="?", type=int, help="la regla que quieres quitar"))
     add("diff", cmd_diff, "cambios del trabajo o de un agente", arg("key", nargs="?"))
     add("logs", cmd_logs, "último registro de un agente", arg("key"), arg("--checks", action="store_true", help="el de las comprobaciones"))
     add("merge", cmd_merge, "fusiona el resultado en tu rama")
@@ -659,7 +711,7 @@ def parser() -> argparse.ArgumentParser:
         arg("--tool"), arg("--api", action="store_true", help="de pago por uso: cuenta para el presupuesto en USD"))
     add("models", cmd_models, "modelos disponibles", arg("account", nargs="?"))
     add("prefer", cmd_prefer, "quién hace cada tipo de trabajo, por orden",
-        arg("kind", nargs="?", help="general, frontend, backend, datos, pruebas, documentación, planificar o revisar"),
+        arg("kind", nargs="?", help="general, frontend, backend, datos, pruebas, documentación, planificar, revisar o los tuyos"),
         arg("route", nargs="*", help="cuenta/modelo@esfuerzo, de más a menos preferido"),
         arg("--advanced", action="store_true", help="para el trabajo difícil de ese tipo"),
         arg("--only", action="store_true", default=None, help="solo estos: si no pueden, espera"),
@@ -669,6 +721,8 @@ def parser() -> argparse.ArgumentParser:
         arg("--difficulty", choices=("normal", "avanzado", "advanced")), arg("--route", help="cuenta/modelo@esfuerzo, solo para esta tarea"))
     add("pack", cmd_pack, "packs opcionales", arg("action", nargs="?", choices=("list", "install", "enable", "disable"), default="list"),
         arg("name", nargs="?"), arg("--variant"), arg("--project", action="store_true", help="solo en este proyecto"))
+    add("profile", cmd_profile, "perfil: tipos de trabajo e instrucciones para otra clase de equipo", arg("name", nargs="?"),
+        arg("--project", action="store_true", help="solo en este proyecto"))
     auto = [arg("--yes", action="store_true", help="sin preguntas, con lo que detecte"), level, arg("--permissions", choices=cfg.PERMISSIONS),
             arg("--pack", **many, help="NOMBRE=VARIANTE"), arg("--accounts", help="solo estas, con comas")]
     add("config", cmd_config, "configura cuentas, preferencias y autonomía con un menú",
