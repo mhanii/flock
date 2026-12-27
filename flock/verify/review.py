@@ -33,7 +33,7 @@ with your own tools. Finish with the JSON object of the review and nothing else.
 def diff(worktree: Path, base: str) -> tuple[str, list[str]]:
     changed = git.changed_files(worktree, base)
     names = [n for n in changed if not n.lower().endswith(_NOISE)]
-    text = git.snapshot_diff(worktree, base, *names) if names else ""
+    text = git.snapshot_diff(worktree, base, ".", *(f":(exclude,icase)*{n}" for n in _NOISE)) if names else ""
     if len(text) > MAX_DIFF:
         text = text[:MAX_DIFF] + "\n(diff truncated: read the remaining files in this folder)"
     return text, names
@@ -96,11 +96,13 @@ def witness_prompt(rubric: str) -> str:
 def to_gate(name: str, data: dict | None, *, duration_s: float, cost_usd: float) -> dict:
     """An unreadable review never approves anything, but it does not blame the worker either."""
     problems = schema.check(data, "review") if data else ["respuesta vacía"]
+    if not problems and data["verdict"] == "REVISE" and not data["issues"]:
+        problems = ["pide cambios y no dice cuáles"]
     if problems:
         return gate.result(name, "ESCALATE", f"La revisión no es válida: {problems[0]}", duration_s=duration_s,
                            cost_usd=cost_usd)
     issues = [gate.issue(i["rule"] or "review", i["message"], severity=i["severity"], file=i["file"], line=i["line"],
-                         fix_hint=i["fix_hint"]) for i in data["issues"][:6]]
+                         fix_hint=i["fix_hint"]) for i in sorted(data["issues"], key=lambda i: i["severity"])[:6]]
     serious = any(i["severity"] in ("P0", "P1") for i in issues)
     return gate.result(name, "FAIL" if data["verdict"] == "REVISE" and serious else "PASS", data["summary"],
                        issues=issues, duration_s=duration_s, cost_usd=cost_usd)

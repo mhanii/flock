@@ -74,6 +74,8 @@ async function main() {
     // Many people scroll as soon as a page opens, before they move the pointer. One notch of the wheel must not leave them with nothing to read,
     // either because it was waiting for the pointer or because it goes out too soon.
     const hasty = await browser.newPage({ viewport: SIZE });
+    // Chromium invents a movement at the corner when a page loads, and whoever has not touched the mouse yet does not make it.
+    await hasty.addInitScript(() => { for (const type of ["pointermove", "mousemove", "pointerover", "mouseover"]) addEventListener(type, e => { if (!e.clientX && !e.clientY) e.stopImmediatePropagation(); }, true); });
     await hasty.goto(url, { waitUntil: "load", timeout: 30000 });
     await hasty.waitForTimeout(500);
     await hasty.mouse.wheel(0, 120);

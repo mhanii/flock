@@ -20,7 +20,7 @@ def guard(worktree: Path, base: str, task: dict, changed: list[str]) -> dict:
         verdict = "FAIL"
         issues.append(gate.issue("guard.encoding", "Accents were saved with the wrong encoding", file=name, line=line, fix_hint=(
             "Rewrite the damaged text as UTF-8. In PowerShell pass -Encoding utf8 when reading and writing.")))
-    for hit in secrets.scan_diff(diff):
+    for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(worktree, base)]:
         if hit["severity"] == "P0":
             verdict = "ABORT"
         issues.append(gate.issue("guard.secret", f"posible {hit['label']}", severity=hit["severity"],
@@ -34,6 +34,10 @@ def guard(worktree: Path, base: str, task: dict, changed: list[str]) -> dict:
             verdict = verdict if verdict == "ABORT" else "FAIL"
             issues.append(gate.issue("guard.large_file", f"{path.stat().st_size / 1e6:.0f} MB: no pertenece al repo",
                                      file=name, fix_hint="Delete it or add it to .gitignore."))
+        if (path / ".git").exists() and not _submodule(worktree, base, name.rstrip("/")):
+            verdict = verdict if verdict == "ABORT" else "FAIL"
+            issues.append(gate.issue("guard.nested_repo", "Es otro repositorio de Git: sus archivos no se guardarían", file=name.rstrip("/"),
+                                     fix_hint="Delete the .git folder inside it and keep its files."))
     outside = [f for f in changed if not scope.allowed(f, task.get("scope") or [])]
     if outside:
         verdict = verdict if verdict == "ABORT" else "FAIL"
@@ -42,6 +46,12 @@ def guard(worktree: Path, base: str, task: dict, changed: list[str]) -> dict:
                                        "request message, or explain it in a question.") for f in outside]
     return gate.result("guard", verdict, f"{len(changed)} archivo(s) cambiados", issues=issues,
                        duration_s=time.monotonic() - start)
+
+
+def _submodule(worktree: Path, base: str, name: str) -> bool:
+    """The project already had it, or it was added as one."""
+    known = git.run(worktree, "config", "-f", ".gitmodules", "--get-regexp", r"\.path$", check=False).stdout.splitlines()
+    return any(k.partition(" ")[2] == name for k in known) or git.out(worktree, "ls-tree", base, "--", name).startswith("160000 ")
 
 
 def restore_protected(worktree: Path, base: str, task: dict, changed: list[str], packs: list[Pack]) -> None:
@@ -87,7 +97,9 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
             results.append(gate.waive(pack.run_gate(spec, worktree, values), ignored))
             if gate.blocks(results[-1]):
                 return results
-    return results
+    # Those commands are code of the agent, and all that is in the folder now goes to Git.
+    last = guard(worktree, base, task, git.changed_files(worktree, base))
+    return [*results, last] if last["verdict"] == "ABORT" else results
 
 
 def pack_values(task: dict, changed: list[str], logs: Path) -> dict:

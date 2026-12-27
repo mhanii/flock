@@ -21,12 +21,12 @@ def exclude_runtime_files(root: Path) -> None:
     """Agents install dependencies in repos that may have no .gitignore yet. .git/info/exclude covers
     every worktree without changing a tracked file."""
     path = Path(git.out(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info" / "exclude"
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    text = path.read_text(encoding="utf-8", errors="surrogateescape") if path.is_file() else ""
     if _BEGIN in text:
         return
     path.parent.mkdir(exist_ok=True)
     block = "\n".join([_BEGIN, *_IGNORED, _END])
-    path.write_text(text.rstrip("\n") + ("\n" if text.strip() else "") + block + "\n", encoding="utf-8")
+    path.write_text(text.rstrip("\n") + ("\n" if text.strip() else "") + block + "\n", encoding="utf-8", errors="surrogateescape")
 
 
 def install(root: Path) -> str:
@@ -44,9 +44,9 @@ def install(root: Path) -> str:
 
 def check_staged(cwd: Path) -> tuple[list[str], list[str]]:
     """(blocking problems, warnings) for the staged change."""
-    diff = git.run(cwd, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff").stdout
+    diff = git.run(cwd, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", *git.PREFIXES).stdout
     errors, warnings = [], []
-    for hit in secrets.scan_diff(diff):
+    for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(cwd, "--cached")]:
         (errors if hit["severity"] == "P0" else warnings).append(f"{hit['file']}:{hit['line']}: posible {hit['label']}")
     if any(os.environ.get(m) for m in _AGENT_MARKS):
         names = git.run(cwd, "diff", "--cached", "--no-renames", "--name-only", "-z").stdout.split("\0")
