@@ -1114,6 +1114,9 @@ class Engine(Sizing, Directing):
                                   "is now in your folder.\n" + res["summary"])
                 self._gate_failed(self.store.task(task_id), res)
                 return
+            if self.store.task(task_id)["status"] != "integrating":  # Cancelled meanwhile: its work must not be delivered.
+                git.run(tree, "reset", "--hard", "-q", before)
+                return
             tip = git.head(tree)
             self.store.meta(f"good:{run['id']}", tip)
             self.store.meta(f"merged:{task_id}", "1")

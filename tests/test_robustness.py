@@ -318,6 +318,23 @@ class Stopped(TeamTest):
             self.cancelled()
 
 
+class CancelledTask(TeamTest):
+    def test_what_is_cancelled_while_it_is_being_integrated_is_not_delivered(self):
+        merge = worktrees.merge
+
+        def slow(into, branch, message):
+            files = merge(into, branch, message)
+            if branch.endswith("/b"):  # The checks of the whole run now, and the person does not want it any more.
+                self.session.cancel_task("b")
+            return files
+        self.session.start("x", plan=plan(task("a"), task("b", after=["a"])))
+        with mock.patch.object(worktrees, "merge", slow):
+            self.start_engine()
+            text = self.question("merge")["text"]
+        self.assertIn("b: SIN TERMINAR", text)
+        self.assertEqual(git.out(self.repo, "ls-tree", "--name-only", self.store.last_run()["branch"]).split(), ["README.md", "a.txt"])
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 
