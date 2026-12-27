@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import threading
 import time
@@ -14,8 +15,8 @@ from flock.budget.quota import Quota
 from flock.common import config, git, paths
 from flock.control import handoff, mail
 from flock.control.store import Store
-from flock.guards import secrets
-from flock.verify import context, repo_map
+from flock.guards import hooks, secrets
+from flock.verify import commands, context, gates, packs, repo_map, review
 from tests.helpers import TeamTest, plan, reply, task
 
 
@@ -295,3 +296,40 @@ class Identity(unittest.TestCase):
             (Path(tmp) / "a").write_text("1", encoding="utf-8")
             self.assertTrue(git.commit_all(Path(tmp), "a"))
             self.assertEqual(git.out(Path(tmp), "log", "-1", "--format=%an %ae"), "Flock ana@" + "example.com")
+
+
+class Repo(unittest.TestCase):
+    """A small project with a contract, and what an agent may leave in it."""
+    KEY = "ghp_" + "a1B2" * 9
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="flock-test-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = self.new("repo")
+
+    def new(self, name: str) -> Path:
+        root = self.tmp / name
+        (root / "docs").mkdir(parents=True)
+        git.run(root, "init", "-q", "-b", "main")
+        git.run(root, "config", "user.email", "test@example.com")
+        git.run(root, "config", "user.name", "Test")
+        (root / "docs" / "CONTRACT.md").write_text("acuerdo\n", encoding="utf-8")
+        git.commit_all(root, "inicio")
+        return root
+
+    def guard(self) -> dict:
+        return gates.guard(self.repo, "HEAD", {"scope": []}, git.changed_files(self.repo, "HEAD"))
+
+
+class HiddenFiles(Repo):
+    def test_a_credential_in_a_file_that_git_does_not_show_as_text(self):
+        """PowerShell 5.1 writes UTF-16 with `>`, and many projects mark their notebooks with -diff."""
+        (self.repo / ".gitattributes").write_text("*.ipynb -diff\n", encoding="utf-8")
+        (self.repo / "año 1.env").write_bytes(f"A=1\r\nTOKEN={self.KEY}\r\n".encode("utf-16"))
+        (self.repo / "a.ipynb").write_text(f"{{\n{self.KEY}\n}}\n", encoding="utf-8")
+        (self.repo / "logo.png").write_bytes(b"\x89PNG\r\n\0\xff\xc3\x28 ana@" + b"gmail.com\n")
+        res = self.guard()
+        self.assertEqual((res["verdict"], [(i["rule"], i["file"], i["line"]) for i in res["issues"]]),
+                         ("ABORT", [("guard.secret", "a.ipynb", 2), ("guard.secret", "año 1.env", 2)]))
+        git.run(self.repo, "add", "--all")
+        self.assertEqual(len(hooks.check_staged(self.repo / "docs")[0]), 2)

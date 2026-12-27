@@ -46,7 +46,7 @@ def check_staged(cwd: Path) -> tuple[list[str], list[str]]:
     """(blocking problems, warnings) for the staged change."""
     diff = git.run(cwd, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff").stdout
     errors, warnings = [], []
-    for hit in secrets.scan_diff(diff):
+    for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(cwd, "--cached")]:
         (errors if hit["severity"] == "P0" else warnings).append(f"{hit['file']}:{hit['line']}: posible {hit['label']}")
     if any(os.environ.get(m) for m in _AGENT_MARKS):
         names = git.run(cwd, "diff", "--cached", "--no-renames", "--name-only", "-z").stdout.split("\0")

@@ -1,8 +1,12 @@
 """Look for credentials and personal data in the lines a change adds. Patterns from teamwork (MIT, M Hani)."""
 from __future__ import annotations
 
+from pathlib import Path
 import re
 
+from flock.common import git
+
+MAX_BYTES = 5_000_000
 SECRETS = [
     # Without a known prefix, a long run without hyphens: `sk-` also starts the class names of loading placeholders.
     ("clave sk-", re.compile(r"(?<![\w-])sk-(?:(?:proj|ant|live|test|svcacct|admin)-[A-Za-z0-9_-]{20,}|(?:[\w-]*-)?[A-Za-z0-9]{20,})")),
@@ -70,7 +74,19 @@ def scan_diff(diff: str) -> list[dict]:
     """Findings never include the matched text, so a secret does not travel into logs or prompts."""
     out = []
     for name, number, text in added_lines(diff):
-        hit = scan_line(text)
+        hit = scan_line(text.replace("\0", ""))  # UTF-16 puts one after each letter.
         if hit:
             out.append({"severity": hit[0], "label": hit[1], "file": name, "line": number})
+    return out
+
+
+def scan_binary(cwd: Path, *change: str) -> list[dict]:
+    """Credentials in the files that a diff leaves out as binary: UTF-16 text, or marked with -diff in .gitattributes."""
+    top, out = Path(git.out(cwd, "rev-parse", "--show-toplevel")), []
+    stat = git.run(top, "diff", *change, "--no-renames", "--numstat", "-z").stdout.split("\0")
+    names = [s[4:] for s in stat if s.startswith("-\t-\t")]
+    names = [n for n in names if (top / n).is_file() and (top / n).stat().st_size <= MAX_BYTES]
+    for i in range(0, len(names), 100):  # Windows limits the length of a command.
+        diff = git.run(top, "diff", *change, "--text", "-U0", "--no-color", "--no-ext-diff", "--", *(f":(literal){n}" for n in names[i:i + 100])).stdout
+        out += [hit for hit in scan_diff(diff) if hit["severity"] == "P0"]
     return out
