@@ -55,7 +55,7 @@ class Panel(TeamTest):
         self.port, self.id = server.server_port, projects.ident(self.repo)
 
     def browse(self, script: str, *, width: int = 1440):
-        code = PAGE.replace("WIDTH", str(width)).replace("URL", json.dumps(f"http://127.0.0.1:{self.port}/#/{self.id}")).replace("SCRIPT", script)
+        code = PAGE.replace("WIDTH", str(width)).replace("URL", json.dumps(f"http://127.0.0.1:{self.port}/#k={self.hub.ticket()}/{self.id}")).replace("SCRIPT", script)
         done = subprocess.run(["node", "-e", code], capture_output=True, text=True, encoding="utf-8", timeout=90)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)

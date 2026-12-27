@@ -1,11 +1,14 @@
 """The local panel: one for every Flock of this computer.
 
 It listens on 127.0.0.1 only. Other websites cannot use it: the Host header must be local (DNS rebinding) and every API call needs a
-token that only this page receives (CSRF). The prototypes that agents make are pages with their own code, so they are served from
-another port: for the browser that is another site, which can neither read the token nor give orders.
+token (CSRF). Nor can the other users of this computer, or an agent that may only reach the network: they can connect too, so the page does
+not carry the token. `flk dashboard` opens it with a ticket that works once, which the browser changes for the token and keeps. The prototypes
+that agents make are pages with their own code, so they are served from another port: for the browser that is another site, which can neither
+read the token nor give orders.
 """
 from __future__ import annotations
 
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -15,7 +18,7 @@ import socket
 import threading
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 import webbrowser
 
 from flock import __version__
@@ -30,6 +33,7 @@ _FILES = {"/app.css": "text/css", "/app.js": "text/javascript", "/mark.svg": "im
 _PAGE = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png",
          ".jpg": "image/jpeg", ".webp": "image/webp", ".woff2": "font/woff2"}
 MAX_BODY = 200_000
+_open = build_opener(ProxyHandler({})).open  # Never through the proxy of the person: it is this computer, and the token goes in the request.
 _READS = {f"/api/{name}" for name in ("overview", "flow", "results", "diff", "file", "log", "picture")}
 
 
@@ -39,6 +43,7 @@ class Hub:
     def __init__(self, home: Session | None = None):
         self.sessions: dict[str, Session] = {}
         self.lock, self.token, self.secret = threading.RLock(), secrets.token_urlsafe(24), secrets.token_urlsafe(16)
+        self.tickets: set[str] = set()
         self.config = cfg.load()
         self.watch, self.quota, self.trial = cfg.Watch(self.config, None), Quota(self.config), 0
         if home:
@@ -46,6 +51,19 @@ class Hub:
 
     def close(self) -> None:
         self.quota.close()
+
+    def ticket(self) -> str:
+        """For one address that opens the panel. The arguments of a browser can be seen by every user, so it is worth nothing once used."""
+        with self.lock:
+            self.tickets.add(ticket := secrets.token_urlsafe(16))
+        return ticket
+
+    def enter(self, ticket: str) -> dict | None:
+        with self.lock:
+            if ticket not in self.tickets:
+                return None
+            self.tickets.remove(ticket)
+        return {"token": self.token}
 
     def session(self, key: str) -> Session:
         with self.lock:
@@ -160,6 +178,8 @@ class Hub:
     # ---------------------------------------------------------------- doing
     def act(self, body: dict) -> dict:
         action = body.get("action")
+        if action == "ticket":  # Another `flk dashboard` of the same person.
+            return {"ticket": self.ticket()}
         if action == "quota":
             probes.refresh(self.quota)
             return {}
@@ -262,7 +282,7 @@ def handler(hub: Hub):
 
         def allowed(self) -> bool:
             if not self.local() or not secrets.compare_digest((self.headers.get("X-Flock-Token") or "").encode(), hub.token.encode()):
-                self.json(403, {"error": "Recarga la página: el panel se ha reiniciado"})
+                self.json(403, {"error": "Ábrelo desde una terminal con: flk dashboard"})
                 return False
             return True
 
@@ -281,8 +301,7 @@ def handler(hub: Hub):
             if not self.local():
                 self.json(403, {"error": "Solo desde este equipo"})
             elif url.path == "/":
-                page = (paths.DATA / "dashboard" / "index.html").read_text(encoding="utf-8").replace("{{token}}", hub.token)
-                self.reply(200, page.encode(), "text/html")
+                self.reply(200, (paths.DATA / "dashboard" / "index.html").read_bytes(), "text/html")
             elif url.path in _FILES:
                 self.reply(200, (paths.DATA / "dashboard" / url.path[1:]).read_bytes(), _FILES[url.path], "max-age=3600" if "font" in url.path else "no-cache")
             elif url.path == "/ping":
@@ -301,8 +320,11 @@ def handler(hub: Hub):
                 self.close_connection = True
                 self.json(413, {"error": "El mensaje es demasiado largo"})
                 return
-            raw = self.rfile.read(size)
-            if urlsplit(self.path).path != "/api/action":
+            raw, path = self.rfile.read(size), urlsplit(self.path).path
+            if path == "/api/enter":
+                got = hub.enter(self.headers.get("X-Flock-Ticket") or "") if self.local() else None
+                self.json(200 if got else 403, got or {"error": "Esta dirección ya se ha usado. Pide otra con: flk dashboard"})
+            elif path != "/api/action":
                 self.json(404, {"error": "No existe"})
             elif self.allowed():
                 def work():
@@ -347,18 +369,33 @@ def running() -> str | None:
     if not proc.alive(saved.get("pid")):
         return None
     try:
-        with urlopen(f"{saved['url']}/ping", timeout=2) as answer:
+        with _open(f"{saved['url']}/ping", timeout=2) as answer:
             return saved["url"] if "flock" in json.loads(answer.read()) else None
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, HTTPException):
         return None
 
 
+def _another_ticket() -> str:
+    """Ask the panel that is already open for one. Only this person can read the token in panel.json."""
+    saved = io.read_json(paths.user_home() / "panel.json", {}) or {}
+    try:
+        with _open(Request(f"{saved['url']}/api/action", b'{"action": "ticket"}', {"X-Flock-Token": saved["token"]}), timeout=5) as answer:
+            return json.loads(answer.read())["ticket"]
+    except (OSError, ValueError, KeyError, HTTPException):
+        return ""  # A panel from before there were tickets: its page needs none.
+
+
+def _address(url: str, ticket: str, project: str) -> str:
+    """After the #, so that it is never sent nor written in a log."""
+    return f"{url}/#{f'k={ticket}' if ticket else ''}/{project}"
+
+
 def serve(session: Session | None, *, port: int = 8765, open_browser: bool = True) -> int:
-    where = f"/#/{projects.register(session.root)}" if session else "/"
+    project = projects.register(session.root) if session else ""
     if url := running():
-        print(f"El panel ya está abierto: {url}{where}")
+        print(f"El panel ya está abierto: {_address(url, _another_ticket(), project)}")
         if open_browser:
-            webbrowser.open(url + where)
+            webbrowser.open(_address(url, _another_ticket(), project))
         return exit_codes.PASS
     hub = Hub(session)
     server = _listen(port, handler(hub))
@@ -370,10 +407,10 @@ def serve(session: Session | None, *, port: int = 8765, open_browser: bool = Tru
         threading.Thread(target=trials.serve_forever, daemon=True).start()
     threading.Thread(target=hub.keep_quota_fresh, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
-    io.write_json(paths.user_home() / "panel.json", {"url": url, "pid": os.getpid()})
-    print(f"Panel de Flock: {url}{where}\nCiérralo con Ctrl+C. Los equipos siguen trabajando.", flush=True)
+    io.write_json(paths.user_home() / "panel.json", {"url": url, "pid": os.getpid(), "token": hub.token})  # Written with 0600.
+    print(f"Panel de Flock: {_address(url, hub.ticket(), project)}\nEsa dirección sirve una vez. Para otro navegador: flk dashboard\nCiérralo con Ctrl+C. Los equipos siguen trabajando.", flush=True)
     if open_browser:
-        webbrowser.open(url + where)
+        webbrowser.open(_address(url, hub.ticket(), project))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

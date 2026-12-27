@@ -99,6 +99,9 @@ flk watch       # en directo
 
 En el panel también puedes empezar o poner en cola otro trabajo, pausar, continuar, ver los resultados y los trabajos anteriores, y cambiar de proyecto.
 
+La dirección que abre `flk dashboard` sirve una vez y para un navegador, que se queda con el permiso hasta que cierres el panel. Así otra persona con cuenta en
+tu ordenador no puede dar órdenes a tus agentes. Si la página te pide permiso, ejecuta `flk dashboard` otra vez.
+
 Cerrar la terminal no para el trabajo. Si Flock te necesita, la pregunta te espera sin gastar nada.
 
 Para hablar con un agente mientras trabaja:

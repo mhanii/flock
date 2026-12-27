@@ -41,7 +41,8 @@ La marca es `dashboard/mark.svg` y se conserva. El diseño actual no es una refe
 - Solo `dashboard/index.html`, `dashboard/app.css` y `dashboard/app.js`: HTML, CSS y JavaScript sin dependencias, sin compilar y sin nada de internet.
 - La seguridad no se toca. El servidor (`flock/control/web.py`) no cambia. La política de contenido prohíbe estilos y scripts en línea: los estilos dinámicos se
   ponen con `element.style` desde JavaScript. Todo texto que venga de los datos se inserta como texto, nunca como HTML.
-- `{{token}}` del `<meta name="flock-token">` se envía en la cabecera `X-Flock-Token` de cada petición a `/api/`.
+- `flk dashboard` abre `/#k=TICKET/PROYECTO`. `POST /api/enter` con la cabecera `X-Flock-Ticket` cambia el ticket, que sirve una vez, por el token. El token
+  se guarda en el navegador y va en la cabecera `X-Flock-Token` de las demás peticiones a `/api/`. La página nunca lo lleva escrito.
 - Fuentes disponibles sin internet: `/fonts/schibsted-grotesk-latin-wght-normal.woff2` y `/fonts/jetbrains-mono-latin-wght-normal.woff2`. No se pueden añadir otras.
 - Se actualiza cada segundo y pico sin parpadeos, sin perder lo que la persona está escribiendo, el foco ni la posición. Con la pestaña oculta no pregunta.
 - Teclado completo, 390 px de ancho, contraste, y zonas `aria-live` solo para lo que la persona necesita saber.

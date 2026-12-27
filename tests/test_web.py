@@ -74,6 +74,43 @@ class Web(TeamTest):
         self.assertEqual(self.call("/../flock/cli.py")[0], 404)
         self.assertEqual(self.call("/api/nada")[0], 404)
 
+    def test_the_page_gives_nothing_to_who_only_connects(self):
+        """Another user of the computer, or an agent with network, can connect to the port too."""
+        self.assertNotIn(self.hub.token.encode(), self.call("/", token=False, raw=True)[1])
+        self.assertEqual(self.enter("inventado")[0], 403)
+        self.assertEqual(self.call("/api/action", {"action": "ticket"}, token=False)[0], 403)
+        ticket = self.call("/api/action", {"action": "ticket"})[1]["ticket"]
+        self.assertEqual(self.enter(ticket, host="evil.example")[0], 403)
+        self.assertEqual(self.enter(ticket), (200, {"token": self.hub.token}))
+        self.assertEqual(self.enter(ticket)[0], 403, "it works once")
+
+    def enter(self, ticket: str, host: str = "127.0.0.1"):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn.request("POST", "/api/enter", b"", {"X-Flock-Ticket": ticket, "Host": host})
+        response = conn.getresponse()
+        self.addCleanup(conn.close)
+        return response.status, json.loads(response.read())
+
+    def test_opening_it_again_asks_the_open_panel_for_a_ticket(self):
+        opened, port = [], []
+        with mock.patch.object(web.webbrowser, "open", opened.append), mock.patch.object(web.Server, "serve_forever", lambda s: port.append(s.server_port) or time.sleep(3)), \
+                mock.patch.object(web.Hub, "keep_quota_fresh", lambda s: None), mock.patch("builtins.print"):
+            first = threading.Thread(target=web.serve, args=(self.session,), kwargs={"port": 9390})
+            first.start()
+            file = paths.user_home() / "panel.json"
+            self.wait(lambda: file.is_file() and opened, what="panel.json")
+            saved = json.loads(file.read_text(encoding="utf-8"))
+            if os.name != "nt":
+                self.assertEqual(file.stat().st_mode & 0o077, 0, "nobody else reads the token")
+            first.join()
+        self.assertRegex(opened[0], f"/#k=[\\w-]+/{self.id}$")
+        self.assertNotIn(saved["token"], opened[0], "every user can see the arguments of the browser")
+        file.write_text(json.dumps({"url": f"http://127.0.0.1:{self.port}", "pid": os.getpid(), "token": self.hub.token}), encoding="utf-8")
+        with mock.patch.object(web.webbrowser, "open", opened.append), mock.patch("builtins.print"), \
+                mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9", "no_proxy": ""}):  # The token never goes through a proxy.
+            web.serve(self.session)
+        self.assertEqual(self.enter(opened[1].partition("#k=")[2].partition("/")[0])[0], 200)
+
     def test_every_request_gets_an_answer(self):
         """A POST to a wrong address used to hang until the browser gave up."""
         self.assertEqual(self.call("/otra", {"action": "stop"})[0], 404)
@@ -82,7 +119,6 @@ class Web(TeamTest):
             self.assertEqual(self.call("/api/action", body)[0], 400, body)
 
     def test_state_and_actions(self):
-        self.assertIn(self.hub.token.encode(), self.call("/", raw=True)[1])
         self.agents({"match": "Goal:", "reply": plan(task("a", scope=["a.md"]))}, {"match": "Task: a", "write": {"a.md": "# Hola"}, "reply": reply()})
         self.start_engine()
         self.assertEqual(self.act("start", goal="algo")[0], 200)
@@ -176,14 +212,14 @@ class Web(TeamTest):
         code = """const { chromium } = require('playwright');
 (async () => {
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: WIDTH, height: 800 } });
+  const page = await (await browser.newContext({ viewport: { width: WIDTH, height: 800 } })).newPage();
   page.setDefaultTimeout(10000);
   await page.goto(URL);
   const got = await (async () => { SCRIPT })();
   await browser.close();
   console.log(JSON.stringify(got));
 })().catch((error) => { console.error(error); process.exit(1); });"""
-        for name, value in {"WIDTH": str(width), "URL": json.dumps(f"http://127.0.0.1:{self.port}/#/{self.id}"), "SCRIPT": script}.items():
+        for name, value in {"WIDTH": str(width), "URL": json.dumps(f"http://127.0.0.1:{self.port}/#k={self.hub.ticket()}/{self.id}"), "SCRIPT": script}.items():
             code = code.replace(name, value)
         done = subprocess.run(["node", "-e", code], capture_output=True, text=True, encoding="utf-8", timeout=90)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -234,6 +270,27 @@ class Web(TeamTest):
         self.assertEqual(self.browse("""
   await page.waitForSelector('#controls button');
   return page.$$eval('button', (all) => all.filter((b) => b.getBoundingClientRect().right > innerWidth).map((b) => b.textContent));""", width=390), [])
+
+    @unittest.skipUnless(has_browser(), "Playwright is not installed")
+    def test_a_browser_keeps_its_permission(self):
+        got = self.browse("""
+  const named = (p) => p.waitForFunction(() => document.querySelector('#project').textContent === 'repo');
+  await named(page);
+  const clean = !page.url().includes('k=');
+  await page.reload();
+  await named(page);
+  const tab = await page.context().newPage();
+  await tab.goto(new URL('/', page.url()).href);
+  await named(tab);
+  const stranger = await (await browser.newContext()).newPage();
+  await stranger.goto(page.url());
+  await stranger.waitForSelector('#work h1');
+  const refused = await stranger.innerText('#work');
+  await stranger.goto(FRESH);
+  await named(stranger);
+  return { clean, refused };""".replace("FRESH", json.dumps(f"http://127.0.0.1:{self.port}/#k={self.hub.ticket()}/{self.id}")))
+        self.assertTrue(got["clean"], "the ticket does not stay in the address nor in the history")
+        self.assertIn("flk dashboard", got["refused"])
 
     @unittest.skipUnless(has_browser(), "Playwright is not installed")
     def test_another_address_shows_another_project(self):

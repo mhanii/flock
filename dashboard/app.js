@@ -1,7 +1,20 @@
 "use strict";
 // Everything from agents is inserted as text, never as HTML.
 
-const token = document.querySelector('meta[name="flock-token"]').content;
+// The token is kept per browser, so that reloads, bookmarks and other tabs work while this panel is open.
+let kept = "";
+const token = () => { try { return localStorage.getItem("flock-token") || kept; } catch { return kept; } };
+/** `flk dashboard` opens #k=TICKET/PROJECT. The ticket works once and is not left in the address. */
+async function enter() {
+  const [, ticket, rest] = location.hash.match(/^#k=([\w-]+)(.*)$/) || [];
+  if (!ticket) return;
+  history.replaceState(null, "", `#${rest || "/"}`);
+  const response = await fetch("/api/enter", { method: "POST", headers: { "X-Flock-Ticket": ticket } });
+  if (!response.ok) return;  // Already used: this browser may have the token from then.
+  kept = (await response.json()).token;
+  try { localStorage.setItem("flock-token", kept); } catch { /* Storage is off: it lasts until they reload. */ }
+}
+const entered = enter().catch(() => {});  // Before anything reads the address.
 const $ = (id) => document.getElementById(id);
 const DOING = {
   pending: "Espera a otra tarea", ready: "En cola", running: "Trabajando", to_check: "Por comprobar", checking: "Comprobando",
@@ -68,11 +81,15 @@ function toast(text) {
 async function api(path, body) {
   const response = await fetch(path, {
     method: body ? "POST" : "GET",
-    headers: { "X-Flock-Token": token, "Content-Type": "application/json" },
+    headers: { "X-Flock-Token": token(), "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "No se pudo completar");
+  if (response.status === 403) {  // Not a toast: without this the page would be empty.
+    drawn.clear();
+    $("work").replaceChildren(h("h1", {}, "Abre el panel desde tu terminal"), h("p", { class: "state" }, "Este navegador no tiene permiso, o el panel se ha reiniciado. Ejecuta: flk dashboard"));
+  }
+  if (!response.ok) throw Object.assign(new Error(data.error || "No se pudo completar"), { status: response.status });
   return data;
 }
 
@@ -324,7 +341,7 @@ async function fetchResults() {
     found.data = data;
     render();
     const pictures = (await Promise.all(data.pictures.map(async (p) => {
-      const response = await fetch(`/api/picture?${ask}&path=${encodeURIComponent(p.path)}`, { headers: { "X-Flock-Token": token } });
+      const response = await fetch(`/api/picture?${ask}&path=${encodeURIComponent(p.path)}`, { headers: { "X-Flock-Token": token() } });
       return response.ok ? { ...p, url: URL.createObjectURL(await response.blob()) } : null;
     }))).filter(Boolean);
     if (found.key !== key) { pictures.forEach((p) => URL.revokeObjectURL(p.url)); return; }
@@ -534,15 +551,17 @@ $("refresh").addEventListener("click", async (event) => {
 let offline = false;
 (async function loop() {
   try {
+    await entered;
     if (!document.hidden) await refresh();
     offline = false;
-  } catch {
-    if (!offline) toast("El panel ha perdido la conexión. Vuelve a abrirlo con: flk dashboard");
+  } catch (error) {
+    if (!offline && error.status !== 403) toast("El panel ha perdido la conexión. Vuelve a abrirlo con: flk dashboard");
     offline = true;
   }
   setTimeout(loop, offline ? 4000 : 1200);
 })();
 window.addEventListener("hashchange", () => {
+  if (location.hash.startsWith("#k=")) { location.reload(); return; }  // A new address pasted in an open tab.
   flow = location.hash.replace("#/", "");
   selected = null;
   drafts.clear();  // What was written for one project must not be sent to another.
