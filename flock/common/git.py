@@ -5,16 +5,32 @@ import os
 from pathlib import Path
 import subprocess
 
+from flock.common import paths
 
 PREFIXES = ("--src-prefix=a/", "--dst-prefix=b/")  # The person may have chosen others.
+# What Git tells the programs it starts (an alias, a hook, `rebase --exec`) about its own repository. Flock works in other folders.
+_PLACE = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+          "GIT_IMPLICIT_WORK_TREE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_QUARANTINE_PATH", "GIT_NAMESPACE", "GIT_CONFIG",
+          "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE", "GIT_REFLOG_ACTION"}
+# How the person wants to see things. Flock reads the answers and needs them as they always are.
+_STYLE = ("GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_TRACE")
+in_hook = False  # Only `flk guard`: there Git names the index of the commit being made, which is not always the usual one.
 
 
 class GitError(RuntimeError):
     pass
 
 
+def clean_env() -> dict:
+    """For what works in a folder of its own: Git looks for the repository there, and never above the folders of Flock."""
+    env = {k: v for k, v in os.environ.items() if k.upper() not in _PLACE}
+    ceilings = (str(paths.user_home() / "worktrees"), os.environ.get("GIT_CEILING_DIRECTORIES"))
+    return {**env, "GIT_CEILING_DIRECTORIES": os.pathsep.join(filter(None, ceilings))}
+
+
 def run(cwd: Path, *args: str, check: bool = True, input: str | None = None) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "GIT_EDITOR": "true"}
+    env = {k: v for k, v in (os.environ if in_hook else clean_env()).items() if not k.upper().startswith(_STYLE)}
+    env.update(GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_EDITOR="true")
     proc = subprocess.run(["git", "-c", "core.quotepath=off", "-c", "core.longpaths=true", *args],
                           cwd=str(cwd), env=env, capture_output=True, input=(input or "").encode(),
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
