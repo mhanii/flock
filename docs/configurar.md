@@ -251,6 +251,7 @@ mode = "final"              # off, final o task
 rounds = 2                  # correcciones como máximo tras las revisiones de cada tarea. Para un solo trabajo: flk run --rounds 4
 
 [context]
+learn = true                # al cerrar un trabajo, propone reglas a partir de lo que corregiste
 fresh_above = 0             # tokens. Si la conversación es más larga, la corrección empieza otra con un resumen. 0: nunca
 
 [packs]

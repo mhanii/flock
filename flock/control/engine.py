@@ -23,9 +23,10 @@ from flock.budget import pricing, probes
 from flock.budget.quota import Quota
 from flock.budget.routing import Choice, Route, Router
 from flock.common import config as cfg, gate, git, io, paths, proc, schema
-from flock.control import handoff, mail, plan as plans, size as sizes, worktrees
+from flock.control import handoff, lessons, mail, plan as plans, size as sizes, worktrees
 from flock.control.answers import intent
 from flock.control.direction import Directing
+from flock.control.lessons import Learning
 from flock.control.size import Sizing
 from flock.control.store import CLOSED, Store
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
@@ -42,7 +43,7 @@ class Job:
     why: str = ""
 
 
-class Engine(Sizing, Directing):
+class Engine(Sizing, Directing, Learning):
     def __init__(self, root: Path, config: dict, store: Store, quota: Quota):
         self.root, self.config, self.store, self.quota = Path(root), config, store, quota
         self.router = Router(config, quota)
@@ -101,14 +102,15 @@ class Engine(Sizing, Directing):
             return any(key != "quota" for key in self.jobs)
         mail.fire_due(self.store)
         self._apply_answers()
+        self._learn_from_closed()
         run = self.store.active_run()
         if run is None:
-            self._stop_jobs(lambda key: key != "quota", "cancel")
-            if any(key != "quota" for key in self.jobs):
+            self._stop_jobs(lambda key: not key.startswith(("quota", "learn:")), "cancel")
+            if any(not key.startswith(("quota", "learn:")) for key in self.jobs):
                 return True
             return start_next(self.store, self.root) or bool(self.jobs) or self.store.has_timers()
         if run["status"] == "paused":
-            self._stop_jobs(lambda key: not key.startswith(("quota", "final:")), "pause")
+            self._stop_jobs(lambda key: not key.startswith(("quota", "final:", "learn:")), "pause")
             return bool(self.jobs) or self.store.has_timers()
         if run["status"] == "planning" and any(k.startswith("task:") for k in self.jobs):  # It was a small change and it no longer is.
             self._stop_jobs(lambda key: key.startswith("task:"), "cancel")
@@ -571,7 +573,8 @@ class Engine(Sizing, Directing):
             extra = f"Your previous plan:\n{old}\n\nThe human asked for these changes:\n{notes}"
         prompt = context.planner(
             run["goal"], repo_map=repo_map.build(tree, max_chars=int(self.config["context"]["repo_map_chars"])),
-            env=self._environment(), roles=roles, packs=self.packs, always=self.config["verify"]["commands"], notes=extra)
+            env=self._environment(), roles=roles, packs=self.packs, always=self.config["verify"]["commands"],
+            notes="\n\n".join(filter(None, [lessons.text(self.store), extra])))
         self.store.event("plan", "Preparando el plan", run_id)
         for attempt in range(2):
             result, problem = self._ask_model(run_id, None, "plan", lambda r: invoke.Turn(
@@ -706,7 +709,7 @@ class Engine(Sizing, Directing):
                   + (f" [{', '.join(t['scope'][:4])}]" if t["scope"] else "") for t in others],
             done=[f"{t['key']}: {t['summary']}" for t in others if t["status"] == "done" and t["summary"]],
             repo_map=repo_map.build(tree, scope=task["scope"], max_chars=int(self.config["context"]["repo_map_chars"])),
-            extra=[p.hook("context", tree, values) for p in used])
+            extra=[*(p.hook("context", tree, values) for p in used), lessons.text(self.store)])
         return context.join(context.worker_static(role, used), dynamic)
 
     def _work(self, task_id: str, route: Route, why: str = "") -> None:
@@ -881,9 +884,10 @@ class Engine(Sizing, Directing):
         logs = self._logs(run["id"], task["key"])
         results = gates.run(tree, base, task, self.config, self.packs, logs, delegated=self._delegated(task),
                             on_gate=lambda name: self.store.update("tasks", task_id, step=f"comprobando {name}", step_at=time.time()),
-                            ignored=sizes.ignored(self.store, run["id"]))
+                            ignored=sizes.ignored(self.store, run["id"]) | self._excused(task), rules=lessons.read(self.store))
         for res in results:
             self._record(task, res)
+        self._tell_excused(task, results)
         if gate.blocks(results[-1]):
             self._gate_failed(task, results[-1])
             return
@@ -1130,7 +1134,7 @@ class Engine(Sizing, Directing):
                 self.store.update("runs", run_id, reviewed=1)
             else:
                 self.store.event("review", "Revisión final del conjunto" + (", otra vez tras las correcciones" if past["looks"] else ""), run_id)
-                prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]] + self.store.interfaces(run_id),
+                prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]] + self.store.interfaces(run_id) + lessons.lines(self.store),
                                                    notes=[t["summary"] for t in done],
                                                    guides=[g for p in self.packs if any(p.applies(t) for t in done) or p.applies({}, git.changed_files(tree, run["base_sha"]))
                                                            for g in p.code_guides])
@@ -1248,6 +1252,7 @@ def close_run(store: Store, run: dict, status: str, summary: str) -> None:
             if t["status"] not in CLOSED:
                 store.update("tasks", t["id"], status="cancelled")
         store.event("run", f"{ {'merged': 'Fusionado', 'cancelled': 'Cancelado', 'failed': 'No se pudo terminar', 'done': 'Terminado'}.get(status, status)}. {summary}", run["id"])
+    lessons.note(store, run["id"])
 
 
 def reopen_run(store: Store, root: Path, run: dict) -> None:

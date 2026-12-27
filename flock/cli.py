@@ -162,6 +162,8 @@ def cmd_merge(a) -> int:
     run = s.store.active_run()
     sha = s.merge()
     print(f"Fusionado en {run['base_branch']} ({sha[:8]}).")
+    if s.learning():
+        print("Miro si hay algo que aprender de tus correcciones. Lo verás en: flk learn")
     return exit_codes.PASS
 
 
@@ -260,6 +262,27 @@ def cmd_timer(a) -> int:
     ident = mail.add_timer(s.store, run_id=run["id"] if run else None, to=a.to, text=a.text, delay_s=io.parse_duration(a.when), urgent=a.urgent)
     s.ensure_supervisor()
     print(f"Temporizador {ident} en {a.when} para {a.to}")
+    return exit_codes.PASS
+
+
+def cmd_learn(a) -> int:
+    from flock.control import lessons, mail
+    s = _session()
+    if a.action == "now":
+        s.learn_now()
+        print("Miro tus correcciones. Si hay algo que aprender, te lo propongo aquí: flk learn")
+        return exit_codes.PASS
+    if a.action == "remove":
+        if a.number is None:
+            raise ValueError("Falta el número: flk learn remove 2")
+        print(f"Quitada: {lessons.remove(s.store, a.number)['rule']}")
+        return exit_codes.PASS
+    rows = [[str(r["id"]), r["rule"], "código" if r["check"] else "aviso", r["why"]] for r in lessons.read(s.store)]
+    print(ui.table(rows, ["N", "REGLA", "CÓMO", "POR QUÉ"]) if rows else "Todavía no hay reglas aprendidas en este proyecto")
+    from flock.control import console
+    for q in mail.open_questions(s.store):
+        if q["kind"] == lessons.KIND:
+            print("\n" + console.render_question(q))
     return exit_codes.PASS
 
 
@@ -612,6 +635,9 @@ def parser() -> argparse.ArgumentParser:
     add("ack", cmd_answer, "confirma una alerta", arg("words", nargs="*", metavar="[id]"), default="visto")
     add("level", cmd_level, "cambia la autonomía del trabajo abierto", arg("level", choices=cfg.LEVELS))
     add("size", cmd_size, "corrige si el trabajo abierto es un cambio pequeño o no", arg("size", choices=("small", "full")))
+    add("learn", cmd_learn, "reglas aprendidas de tus correcciones",
+        arg("action", nargs="?", choices=("list", "now", "remove"), default="list", help="now: mira otra vez el último trabajo y lo que has cambiado a mano"),
+        arg("number", nargs="?", type=int, help="la regla que quieres quitar"))
     add("diff", cmd_diff, "cambios del trabajo o de un agente", arg("key", nargs="?"))
     add("logs", cmd_logs, "último registro de un agente", arg("key"), arg("--checks", action="store_true", help="el de las comprobaciones"))
     add("merge", cmd_merge, "fusiona el resultado en tu rama")

@@ -73,6 +73,7 @@ def follow(session: Session, *, since: int | None = None) -> int:
         raise ValueError("No hay ningún trabajo que seguir")
     last = since if since is not None else (store.one("SELECT MAX(id) n FROM events")["n"] or 0)
     seen: set[str] = set()
+    learned = False
     try:
         while True:
             for e in store.all("SELECT * FROM events WHERE id>? AND (run_id=? OR run_id IS NULL) ORDER BY id", last, run["id"]):
@@ -108,6 +109,12 @@ def follow(session: Session, *, since: int | None = None) -> int:
                 print("\nEn pausa. Continúa con: flk resume")
                 return exit_codes.PASS
             if run["status"] not in ACTIVE_RUN:
+                if ui.interactive() and (session.learning() or learned):  # Once more when it ends: what it proposes has just been written.
+                    learned = session.learning()
+                    if learned and not store.supervisor_alive():
+                        session.ensure_supervisor()
+                    time.sleep(0.3)
+                    continue
                 print("\n" + ui.paint(f"{RUN_STATUS[run['status']].capitalize()}.", "bold"), spending(store.spent(run["id"])))
                 return {"merged": exit_codes.PASS, "done": exit_codes.PASS, "cancelled": exit_codes.ABORTED}.get(run["status"], exit_codes.FAIL)
             if run["status"] in ("planning", "running") and not store.supervisor_alive():

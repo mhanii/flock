@@ -6,7 +6,7 @@ import time
 
 from flock.common import gate, git, io
 from flock.guards import hooks, secrets
-from flock.verify import commands, scope
+from flock.verify import commands, lessons, scope
 from flock.verify.packs import Pack
 
 MAX_FILE_BYTES = 5_000_000
@@ -54,7 +54,8 @@ def restore_protected(worktree: Path, base: str, task: dict, changed: list[str],
 
 
 def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], logs: Path,
-        on_gate=lambda name: None, delegated: frozenset[str] = frozenset(), ignored: frozenset[str] = frozenset()) -> list[dict]:
+        on_gate=lambda name: None, delegated: frozenset[str] = frozenset(), ignored: frozenset[str] = frozenset(),
+        rules: list[dict] = ()) -> list[dict]:
     """Stops at the first gate that blocks. One that could not run (ESCALATE) is recorded and does not."""
     limits, results = config["context"], []
     changed = git.changed_files(worktree, base)
@@ -64,6 +65,11 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
     results.append(guard(worktree, base, task, changed))
     if not gate.passed(results[-1]):
         return results
+    if any(r["check"] for r in rules):
+        on_gate(lessons.NAME)
+        results.append(gate.waive(lessons.check(rules, worktree, base), ignored))
+        if gate.blocks(results[-1]):
+            return results
     on_gate("setup")
     error = commands.setup(worktree, config["verify"], logs)
     if error:

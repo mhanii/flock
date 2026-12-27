@@ -19,10 +19,10 @@ from flock.verify import context
 
 POLL = 0.25
 BACKLOG = 300  # Lines of what happened before the pane was opened.
-WHO = {"plan": "Planificador", "size": "Planificador", "direction": "Dirección visual", "prototype": "Prototipos", "review": "Revisor"}
+WHO = {"plan": "Planificador", "size": "Planificador", "direction": "Dirección visual", "prototype": "Prototipos", "review": "Revisor", "learn": "Aprendizaje"}
 _END = {"quota": "La cuenta ha llegado a su límite", "auth": "La cuenta no tiene la sesión iniciada", "timeout": "Se acabó su tiempo",
         "interrupted": "Turno interrumpido", "cli_missing": "Su programa no está instalado", "unknown": "El turno falló"}
-_SHOWN = ("gate", "done", "failed", "error", "nudge", "quota", "account", "conflict", "skipped", "review", "cancel", "plan", "direction", "size", "retry", "echo", "fresh")
+_SHOWN = ("gate", "done", "failed", "error", "nudge", "quota", "account", "conflict", "skipped", "review", "cancel", "plan", "direction", "size", "retry", "echo", "fresh", "learn")
 _REPLY = {"done": ("Terminado", "green"), "question": ("Pregunta", "yellow"), "waiting": ("Espera a otro agente", "yellow"), "blocked": ("No puede seguir", "red")}
 
 

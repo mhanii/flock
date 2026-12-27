@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LessonsV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rules"],
+  "properties": {
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rule", "why", "check", "replaces"],
+        "properties": {
+          "rule": {"type": "string"},
+          "why": {"type": "string"},
+          "check": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["pattern", "files"],
+            "properties": {
+              "pattern": {"type": "string"},
+              "files": {"type": "string"}
+            }
+          },
+          "replaces": {"type": ["integer", "null"]}
+        }
+      }
+    }
+  }
+}
