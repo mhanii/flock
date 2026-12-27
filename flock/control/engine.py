@@ -27,6 +27,7 @@ from flock.control import effort, handoff, lessons, mail, plan as plans, size as
 from flock.control.answers import intent
 from flock.control.direction import Directing
 from flock.control.lessons import Learning
+from flock.control.replan import DROPPED, Replanning, asked_planner, to_planner
 from flock.control.size import Sizing
 from flock.control.store import CLOSED, Store
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
@@ -47,7 +48,7 @@ class Stopped(Exception):
     """The work of this thread is no longer wanted, or will be done again later."""
 
 
-class Engine(Sizing, Directing, Learning):
+class Engine(Sizing, Directing, Learning, Replanning):
     def __init__(self, root: Path, config: dict, store: Store, quota: Quota):
         self.root, self.config, self.store, self.quota = Path(root), config, store, quota
         self.router = Router(config, quota)
@@ -123,10 +124,11 @@ class Engine(Sizing, Directing, Learning):
         if run["status"] == "paused":
             self._stop_jobs(lambda key: not key.startswith(("quota", "final:", "learn:")), "pause")
             return bool(self.jobs) or self.store.has_timers()
-        if run["status"] == "planning" and any(k.startswith("task:") for k in self.jobs):  # It was a small change and it no longer is.
+        if run["status"] == "planning" and any(k.startswith("task:") for k in self.jobs):  # It was a small change and it no longer is, or the plan is made again.
             self._stop_jobs(lambda key: key.startswith("task:"), "cancel")
         elif run["status"] == "planning" and f"plan:{run['id']}" not in self.jobs:
-            self._spawn(f"plan:{run['id']}", self._plan, run["id"])
+            if self._ready_to_plan(run):
+                self._spawn(f"plan:{run['id']}", self._plan, run["id"])
         elif run["status"] in ("running", "review"):
             self._schedule(run)
             run = self.store.run(run["id"])
@@ -205,7 +207,7 @@ class Engine(Sizing, Directing, Learning):
         run = self.store.active_run()
         if not run:
             return
-        if run["worktree"] and Path(run["worktree"]).is_dir() and run["status"] in ("running", "review"):
+        if run["worktree"] and Path(run["worktree"]).is_dir() and run["status"] in ("planning", "running", "review"):
             git.run(Path(run["worktree"]), "merge", "--abort", check=False)
             if good := self.store.meta(f"good:{run['id']}"):
                 git.run(Path(run["worktree"]), "reset", "--hard", "-q", good)
@@ -263,7 +265,7 @@ class Engine(Sizing, Directing, Learning):
         if what == "yes":
             self.store.update("runs", run["id"], status="running")
         elif what == "no":
-            self._close_run(run, "cancelled", "Cancelado antes de empezar")
+            self._close_run(run, "cancelled", "Cancelado al rehacer el plan" if self._again(run["id"])["open"] else "Cancelado antes de empezar")
         else:
             self.store.meta(f"notes:{run['id']}", answer)
             self.store.update("runs", run["id"], status="planning")
@@ -348,6 +350,8 @@ class Engine(Sizing, Directing, Learning):
 
     # ================================================================ scheduling
     def _schedule(self, run: dict) -> None:
+        if self._replan_due(run):
+            return
         tasks = self.store.tasks(run["id"])
         by_key = {t["key"]: t for t in tasks}
         for t in tasks:
@@ -608,20 +612,23 @@ class Engine(Sizing, Directing, Learning):
         roles = {k: v + (", read-only" if context.load_role(k, self.root)["read_only"] else "")
                  for k, v in context.list_roles(self.root).items() if k in self.config["roles"]}
         notes = self.store.meta(f"notes:{run_id}") or ""
-        extra = ""
-        if not notes and self._measured_small(run, tree, stop):
+        extra, again = "", self._again(run_id)["open"]
+        if not notes and not again and self._measured_small(run, tree, stop):
             return
         if stop.is_set():
             return
         if notes:
             old = self.store.meta(f"plan:{run_id}") or ""
             extra = f"Your previous plan:\n{old}\n\nThe human asked for these changes:\n{notes}"
+        done, taken = self._closed_keys(run_id) if again else (set(), set())
+        if again:
+            extra = f"{self._replan_notes(run_id)}\n\n{extra}".strip()
         form, most = plans.form(self.config, self.root), self.config["limits"]["max_tasks"]
         prompt = context.planner(
             run["goal"], repo_map=repo_map.build(tree, max_chars=int(self.config["context"]["repo_map_chars"])),
             env=self._environment(), roles=roles, packs=self.packs, always=self.config["verify"]["commands"], notes=extra,
             rules=context.planner_rules(context.own(self.config, "planner"), cfg.kinds(self.config), most))
-        self.store.event("plan", "Preparando el plan", run_id)
+        self.store.event("plan", "Rehaciendo el plan de lo que queda" if again else "Preparando el plan", run_id)
         if learned := lessons.text(self.store):
             prompt += f"\n{learned}\n"
         for attempt in range(2):
@@ -631,21 +638,26 @@ class Engine(Sizing, Directing, Learning):
             if result is None or result.error_kind == "interrupted":
                 if stop.is_set():
                     return
-                self._close_run(run, "failed", f"No se pudo planificar: {problem}")
-                mail.tell_human(self.store, run_id=run_id, text=f"No se pudo planificar: {problem}")
+                self._no_plan(run, f"No se pudo planificar: {problem}", again)
                 return
-            plan, errors, remarks = plans.check(result.data, roles=set(roles), packs={p.id for p in self.packs}, form=form, most=most)
+            plan, errors, remarks = plans.check(result.data, roles=set(roles), packs={p.id for p in self.packs}, form=form, most=most, done=done, taken=taken)
             if plan:
                 break
             prompt += "\n\nYour previous plan was rejected. Fix this and answer with the whole plan again:\n" + "\n".join(
                 f"- {e}" for e in errors)
         else:
-            self._close_run(run, "failed", f"El plan no es válido: {'; '.join(errors[:3])}")
-            mail.tell_human(self.store, run_id=run_id, text=f"El plan no es válido: {'; '.join(errors[:3])}")
+            self._no_plan(run, f"El plan no es válido: {'; '.join(errors[:3])}", again)
             return
         git.run(tree, "reset", "--hard", "-q")
         git.run(tree, "clean", "-fdq")
         self.accept_plan(run, plan, remarks)
+
+    def _no_plan(self, run: dict, text: str, again: bool) -> None:
+        if again:
+            self._no_new_plan(run, text)
+            return
+        self._close_run(run, "failed", text)
+        mail.tell_human(self.store, run_id=run["id"], text=text)
 
     def _measured_small(self, run: dict, tree: Path, stop: threading.Event) -> bool:
         """A small change goes straight to one agent. The person approves the result, not a plan."""
@@ -668,19 +680,22 @@ class Engine(Sizing, Directing, Learning):
         return True
 
     def accept_plan(self, run: dict, plan: dict, remarks: list[str]) -> None:
-        text = plans.render(plan, remarks, self.config, self.router.preview)
         with self.store.tx():
             if self.store.run(run["id"])["status"] != "planning":
                 return  # The person stopped it meanwhile.
-            self.store.execute("DELETE FROM tasks WHERE run_id=?", run["id"])
-            for spec in plan["tasks"]:
-                self.store.add_task(run["id"], spec)
+            if again := self._again(run["id"])["open"]:
+                remarks = [*self._rework(run, plan), *remarks]
+            else:
+                self.store.execute("DELETE FROM tasks WHERE run_id=?", run["id"])
+                for spec in plan["tasks"]:
+                    self.store.add_task(run["id"], spec)
+            text = plans.render(plan, remarks, self.config, self.router.preview)
             self.store.meta(f"plan:{run['id']}", text)
             self.store.interfaces(run["id"], plan["interfaces"])
             level = self.store.run(run["id"])["level"]
             ask = level in ("L0", "L1") or level == "L2" and bool(plan["questions"])
-            self.store.update("runs", run["id"], status="awaiting_plan" if ask else "running", title=io.clip(plan["summary"], 120))
-            self.store.event("plan", f"Plan listo: {len(plan['tasks'])} tarea(s). " + ", ".join(t["key"] for t in plan["tasks"]), run["id"])
+            self.store.update("runs", run["id"], status="awaiting_plan" if ask else "running", title=run["title"] if again else io.clip(plan["summary"], 120))
+            self.store.event("plan", f"{'Plan rehecho' if again else 'Plan listo'}: {len(plan['tasks'])} tarea(s). " + ", ".join(t["key"] for t in plan["tasks"]), run["id"])
             if ask:
                 mail.ask_human(self.store, run_id=run["id"], kind="plan", text=text, options=["aprobar", "cancelar"])
 
@@ -737,6 +752,8 @@ class Engine(Sizing, Directing, Learning):
                 branch = f"flock/{run['id']}/{task['key']}"
                 path = worktrees.create(self.root, f"{run['id']}-{task['key']}", branch, run["branch"])
                 self.store.update("tasks", task["id"], worktree=str(path), branch=branch, base_sha=tip, head_sha=git.head(path))
+            elif self.store.meta(f"stale:{task['id']}") == "1":
+                self._catch_up(task, tip)
             elif task["summary"] and task["base_sha"] != tip and not git.changed_files(Path(task["worktree"]), "HEAD"):
                 # Reopened after being merged: start from what the team has now.
                 if not worktrees.sync(Path(task["worktree"]), run["branch"]):
@@ -867,11 +884,17 @@ class Engine(Sizing, Directing, Learning):
         if preview := reply.get("preview"):
             if isinstance(preview, dict) and preview.get("command"):
                 self._set(task, preview=preview)
-        for m in reply.get("messages") or []:
-            if isinstance(m, dict) and str(m.get("text") or "").strip():
+        letters = reply.get("messages") or []
+        for m in letters:
+            if isinstance(m, dict) and str(m.get("text") or "").strip() and not to_planner(m):
                 self._deliver(run, task, m)
         status, level = reply["status"], self.store.run(run["id"])["level"]
-        if status == "question" and isinstance(reply.get("question"), dict) and reply["question"].get("text"):
+        why = asked_planner(letters)
+        if why and status not in ("waiting", "blocked"):  # It found a way, so the plan stays. The person may want to know.
+            mail.tell_human(self.store, run_id=run["id"], sender=task["key"], text=why)
+        if why and status in ("waiting", "blocked"):
+            self._ask_replan(task, why)
+        elif status == "question" and isinstance(reply.get("question"), dict) and reply["question"].get("text"):
             question = reply["question"]
             if level == "L3":
                 mail.send(self.store, run_id=run["id"], sender="flock", to=task["key"], type="decision",
@@ -1024,6 +1047,7 @@ class Engine(Sizing, Directing, Learning):
     def _commit(self, task: dict, tree: Path) -> None:
         """One clean commit per task, whatever the number of attempts and even if the agent committed on its own."""
         base, merging = task["base_sha"], git.ok(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+        git.run(tree, "add", "--all")  # Git does not reset while a file is marked as in conflict, even if it is resolved.
         if not merging and git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD") \
                 and not git.out(tree, "rev-list", "--merges", f"{base}..HEAD"):
             git.run(tree, "reset", "--soft", base)
@@ -1238,7 +1262,7 @@ class Engine(Sizing, Directing, Learning):
                     verdict += "\nNo quedan vueltas y aún pide:\n" + "\n".join(gate.issue_line(i) for i in res["issues"])
         if self.store.run(run_id)["status"] != "running":
             return  # The person stopped it during the checks.
-        missing = [t for t in tasks if t["status"] != "done"]
+        missing = [t for t in tasks if t["status"] != "done" and t["reason"] != DROPPED]
         lines = [f"- {t['key']}: {t['summary']}" for t in done] + [f"- {t['key']}: SIN TERMINAR. {t['reason']}" for t in missing]
         summary = "\n".join(lines) + (f"\n{stat}" if stat else "\nSin cambios en los archivos.") + verdict + self._effort(run)
         self.store.update("runs", run_id, summary=summary)

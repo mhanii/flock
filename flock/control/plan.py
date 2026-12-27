@@ -39,9 +39,10 @@ def form(config: dict, root: Path) -> str:
     return schema.adapted("plan", paths.state_dir(root) / "schemas", list(cfg.kinds(config)), config["limits"]["max_tasks"])
 
 
-def check(plan: dict | None, *, roles: set[str], packs: set[str], form: str = "plan",
-          most: int = cfg.DEFAULTS["limits"]["max_tasks"]) -> tuple[dict | None, list[str], list[str]]:
-    """Returns (plan, errors for the planner, notes for the human)."""
+def check(plan: dict | None, *, roles: set[str], packs: set[str], form: str = "plan", most: int = cfg.DEFAULTS["limits"]["max_tasks"],
+          done: set[str] = frozenset(), taken: set[str] = frozenset()) -> tuple[dict | None, list[str], list[str]]:
+    """Returns (plan, errors for the planner, notes for the human).
+    When the plan is made again halfway, `done` are the finished tasks and `taken` the keys that cannot be used either."""
     if not plan:
         return None, ["The answer was not a JSON object."], []
     problems = schema.check(plan, form)
@@ -53,9 +54,11 @@ def check(plan: dict | None, *, roles: set[str], packs: set[str], form: str = "p
     renamed = {t["key"]: safe_key(t["key"]) for t in plan["tasks"]}
     if len(set(renamed.values())) < len(plan["tasks"]):
         errors.append("Task keys must be unique.")
+    if used := sorted(set(renamed.values()) & (done | taken)):
+        errors.append(f"These tasks are closed. Leave them out, or use a new key for new work: {', '.join(used)}")
     for raw in plan["tasks"]:
         task = {**raw, "key": renamed[raw["key"]], "depends_on": [renamed.get(d, d) for d in raw["depends_on"]]}
-        missing = [d for d in task["depends_on"] if d not in renamed.values() or d == task["key"]]
+        missing = [d for d in task["depends_on"] if d not in {*renamed.values(), *done} or d == task["key"]]
         if missing:
             errors.append(f"{task['key']}: depends_on has unknown keys: {', '.join(missing)}")
         for pattern in task["scope"]:

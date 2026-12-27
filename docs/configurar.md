@@ -307,6 +307,7 @@ max_budget_usd = 10         # por trabajo; solo cuentan las cuentas de API
 max_tasks = 8               # tareas de un plan, como máximo
 max_file_mb = 5             # un archivo mayor no entra en Git
 max_diff_chars = 60000      # lo que un revisor lee de los cambios; el resto lo abre como archivos
+max_replans = 3             # veces que se rehace el plan si algo de él resulta imposible. 0: nunca, decides tú
 
 [critic]
 mode = "final"              # off, final o task

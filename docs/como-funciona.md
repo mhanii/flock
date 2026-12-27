@@ -40,6 +40,11 @@ todos los agentes y la revisión final comprueba que se cumplen.
 El código lo revisa antes de enseñártelo. Rechaza dependencias en círculo y comandos imposibles, y si dos tareas en paralelo
 tocarían el mismo archivo, pone una detrás de la otra.
 
+**Si un acuerdo resulta imposible**, el agente que lo descubre se lo dice al planificador, en vez de arreglarlo cada uno a su manera. Los demás
+paran, lo que ya estaba terminado se comprueba y se une, y el planificador rehace solo lo que queda. Quien estaba a medias conserva sus archivos
+y su conversación. En los niveles en los que apruebas el plan, apruebas también el cambio: ves por qué se rehace, qué se conserva y qué cambia.
+Se rehace tres veces como mucho por trabajo (`max_replans`). Después decides tú, o en `L3` esa tarea se da por fallida.
+
 **Por qué así.** Planificar bien una vez evita que los agentes se pregunten cosas. Si el formato de la API está en el plan, quien
 hace la web y quien hace el servidor pueden trabajar a la vez.
 
