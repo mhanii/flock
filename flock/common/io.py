@@ -135,6 +135,11 @@ def human_duration(seconds: float) -> str:
     return f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
 
 
+def human_tokens(n: int | None) -> str:
+    n = n or 0
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1000 else str(n)
+
+
 def tree(folder: Path, aside: tuple[str, ...] = ()) -> list[Path]:
     """The files of a piece of work, relative to its folder: not those of Flock, which start with a dot, nor those left `aside`."""
     return sorted(p.relative_to(folder) for p in folder.rglob("*") if p.is_file() and not p.relative_to(folder).parts[0].startswith(".")

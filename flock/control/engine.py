@@ -23,7 +23,7 @@ from flock.budget import pricing, probes
 from flock.budget.quota import Quota
 from flock.budget.routing import Choice, Route, Router
 from flock.common import config as cfg, gate, git, io, paths, proc, schema
-from flock.control import handoff, mail, plan as plans, size as sizes, worktrees
+from flock.control import effort, handoff, mail, plan as plans, size as sizes, worktrees
 from flock.control.answers import intent
 from flock.control.direction import Directing
 from flock.control.size import Sizing
@@ -601,6 +601,10 @@ class Engine(Sizing, Directing):
         if self.config["autonomy"]["size"] == "full" and not sizes.read(self.store, run["id"]):
             return False
         now = self._measure(run["id"], run["goal"], repo_map.build(tree, max_chars=int(self.config["context"]["repo_map_chars"])), stop)
+        if now["measured"] and not stop.is_set():
+            effort.begin(self.store, run["id"], now["size"], now["kind"])
+            if usual := effort.forecast(self.store, now["size"], now["kind"]):
+                self.store.event("size", usual, run["id"])
         if now["size"] != "small" or stop.is_set():
             return False
         used = [p.id for p in self.packs if now["touches"] and p.applies({"packs": []}, now["touches"])]
@@ -1154,6 +1158,8 @@ class Engine(Sizing, Directing):
         lines = [f"- {t['key']}: {t['summary']}" for t in done] + [f"- {t['key']}: SIN TERMINAR. {t['reason']}" for t in missing]
         summary = "\n".join(lines) + (f"\n{stat}" if stat else "\nSin cambios en los archivos.") + verdict + self._effort(run)
         self.store.update("runs", run_id, summary=summary)
+        if not missing:
+            effort.finish(self.store, run_id)
         if not stat:
             self._close_run(run, "done", summary)
         else:
