@@ -2,6 +2,7 @@
 # Post to the other laptop through GitHub Issues. Receiving is router.py's job.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
+credentials='(^|[^A-Za-z0-9_-])(sk-(proj|ant|live|test|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20,}|xai-[A-Za-z0-9_-]{20,})|(^|[^A-Za-z0-9_])(gh[opusr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{35}|A(KIA|SIA)[0-9A-Z]{16})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----' # as flock/guards/secrets.py
 usage() {
   cat <<'USAGE'
 gh_bus.sh post <@target> "<message>" --label <fyi|request|answer|decision|handoff|blocker>
@@ -55,6 +56,10 @@ case "$label:$target" in
 esac
 
 device="${TEAM_DEVICE:-$(git config teamwork.device || gh api user --jq .login)}"
+# Checked before anything leaves this computer. It never prints the match.
+if printf '%s\n' "$title" "$text" "$verify" "$artifact" | LC_ALL=C grep -Eq -- "$credentials"; then
+  echo "gh_bus: the message seems to carry a credential, nothing posted" >&2; exit 1
+fi
 # The other laptop only sees what is pushed: publish the worker's branch under our own name.
 artifact="$(printf '%s' "$artifact" | sed -E 's#^(agent/[a-z0-9_-]+)/#\1:#')"
 branch="${artifact%%:*}"
