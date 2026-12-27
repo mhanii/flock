@@ -153,6 +153,12 @@ class Claude(Refused, RealCli, unittest.TestCase):
         self.assertIn("Edit", names)
         self.assertFalse(names & {"SendMessage", "CronCreate", "EnterWorktree", "RemoteTrigger", "ScheduleWakeup"}, names)
 
+    def test_the_tokens_of_its_own_subagents_count(self):
+        usage = self.turn(f"DELEGATE say hello\nREPLY {self.REPLY}", permission="bypass").usage
+        self.assertEqual(len(self.fake.requests), 3)
+        self.assertEqual((usage.input_tokens, usage.cached_tokens, usage.output_tokens), (300, 180, 30))
+        self.assertEqual(usage.context_tokens, 100, "but they are not part of the conversation")
+
     def limited(self, claim, wait):
         """A subscription that has no quota left, as the provider tells Claude Code."""
         reset = int(time.time() + wait)

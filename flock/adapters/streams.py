@@ -22,7 +22,8 @@ class Usage:
     cost_usd: float | None = None
     context_tokens: int = 0  # What the last call had to read: how long the conversation is. 0 if the CLI does not say.
     whole: bool = False  # The CLI gave the total since the conversation began, earlier turns included.
-    whole_cost: bool = False  # The same, but only for cost_usd.
+    whole_cost: bool = False  # The same, but only for cost_usd and with_helpers.
+    with_helpers: tuple[int, int, int] | None = None  # Input, cached and output with those of its own subagents, if the CLI counts them apart.
 
     def add(self, input_tokens=0, cached_tokens=0, output_tokens=0) -> None:
         self.input_tokens += int(input_tokens or 0)
@@ -210,6 +211,10 @@ class Claude(Stream):
             if e.get("total_cost_usd"):  # Grok says 0 when it does not know.
                 self.out.usage.cost_usd = float(e["total_cost_usd"])
                 self.out.usage.whole_cost = "modelUsage" in e  # Claude Code: seen with 2.1.358. Its usage is only that of this turn.
+            if models := [m for m in (e.get("modelUsage") or {}).values() if isinstance(m, dict)]:
+                fresh, read, wrote, output = (sum(m.get(k) or 0 for m in models) for k in (
+                    "inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens"))
+                self.out.usage.with_helpers = fresh + read + wrote, read, output
             if e.get("is_error"):
                 self.out.error = str(e.get("errors") or e.get("result") or e.get("subtype") or "turn failed")
                 self.out.status = e.get("api_error_status") or 0

@@ -1,8 +1,8 @@
 """A pretend model server that speaks the OpenAI (chat and responses) and Anthropic protocols.
 
 The vendors' real CLIs connect to it, so their flags, streams, tools and sessions are tested without an
-account or a token. It does what the prompt says: "WRITE name TEXT text" and "RUN command" use the CLI's own tools, and
-"REPLY {json}" is the final answer.
+account or a token. It does what the prompt says: "WRITE name TEXT text" and "RUN command" use the CLI's own tools,
+"DELEGATE text" starts one of its own subagents, and "REPLY {json}" is the final answer.
 """
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ class Fake(ThreadingHTTPServer):
             if f.get("name"):
                 tools[f["name"]] = f.get("parameters") or f.get("input_schema") or {}
         everything = "\n".join(_text(m.get("content")) for m in turns if m["role"] == "user")
-        start = max((i for i, m in enumerate(turns) if m["role"] == "user" and re.search(r"(?m)WRITE|^RUN |REPLY", _text(m.get("content")))), default=0)
+        start = max((i for i, m in enumerate(turns) if m["role"] == "user" and re.search(r"(?m)WRITE|^RUN |^DELEGATE |REPLY", _text(m.get("content")))), default=0)
         used = any(m["role"] == "tool" or m.get("tool_calls") or (isinstance(m.get("content"), list) and any(
             p.get("type") in ("tool_use", "tool_result") for p in m["content"])) for m in turns[start + 1:])
         current = _text(turns[start].get("content")) if turns else ""
@@ -91,6 +91,9 @@ class Fake(ThreadingHTTPServer):
         if command and shell and not used:
             return {"tool": shell, "arguments": {k: command[1] if k in ("command", "cmd") else v
                                                  for k, v in _arguments(shell, tools[shell], "", "").items()}}
+        helper = re.search(r"(?m)^DELEGATE (.+)", current)
+        if helper and "Agent" in tools and not used:
+            return {"tool": "Agent", "arguments": {"description": "help", "prompt": helper[1], "run_in_background": False}}
         reply = re.findall(r"REPLY (\{.*\})", current) or re.findall(r"REPLY (\{.*\})", everything)
         text = reply[-1] if reply else "ok"
         structured = next((n for n in tools if "structured" in n.lower()), None)
