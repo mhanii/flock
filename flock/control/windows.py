@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 
 from flock.common import proc
 
@@ -63,9 +62,8 @@ def divide(lanes: list[str], opened: int = 0) -> list[tuple]:
 
 def command(run_id: str, lane: str) -> list[str]:
     """What runs in a pane. The terminal may already be open with another environment, so everything goes in the arguments."""
-    script = Path(__file__).resolve().parents[2] / "flk.py"
     home = ["--home", os.environ["FLOCK_HOME"]] if os.environ.get("FLOCK_HOME") else []
-    return [sys.executable, *([str(script)] if script.is_file() else ["-m", "flock"]), "view", lane, "--run", run_id, *home]
+    return proc.own_command("view", lane, "--run", run_id, *home)
 
 
 def _name(run_id: str) -> str:

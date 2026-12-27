@@ -52,8 +52,9 @@ class Pack:
                  "workspace": str(cwd), **values}
         for key, value in table.items():
             argv = [a.replace("{" + key + "}", str(value)) for a in argv]
-        root = str(Path(__file__).resolve().parents[2])
-        env = proc.clean_env({**(env or {}), "PYTHONPATH": os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH")))),
+        # An empty or relative folder would be one of the project where it runs.
+        more = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(p)]
+        env = proc.clean_env({**(env or {}), "PYTHONPATH": os.pathsep.join([str(Path(__file__).resolve().parents[2]), *more]),
                               "PYTHONDONTWRITEBYTECODE": "1", "FLOCK_HOME": str(paths.user_home())})
         return proc.run(argv, cwd=cwd, timeout=timeout, env=env)
 

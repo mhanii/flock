@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import sys
+import shlex
 
-from flock.common import git
+from flock.common import git, proc
 from flock.guards import secrets
 
 CONTRACT = "docs/contract.md"
@@ -38,8 +38,8 @@ def install(root: Path) -> str:
     if hook.exists() and _MARK not in hook.read_text(encoding="utf-8", errors="replace"):
         return f"Ya hay un hook pre-commit propio en {hook}. Añade esta línea: flk guard"
     folder.mkdir(parents=True, exist_ok=True)
-    python, home = Path(sys.executable).as_posix(), Path(__file__).resolve().parents[2].as_posix()
-    hook.write_text(f'#!/bin/sh\n{_MARK}\nPYTHONPATH="{home}" exec "{python}" -m flock guard\n', encoding="utf-8", newline="\n")
+    command = shlex.join(word.replace("\\", "/") if os.name == "nt" else word for word in proc.own_command("guard"))
+    hook.write_text(f"#!/bin/sh\n{_MARK}\nexec {command}\n", encoding="utf-8", newline="\n")
     if os.name != "nt":
         hook.chmod(0o755)
     return "Hook pre-commit instalado: bloquea credenciales y protege docs/CONTRACT.md de los agentes."

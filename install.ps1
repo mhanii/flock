@@ -23,11 +23,11 @@ if (Get-Command uv -ErrorAction SilentlyContinue) {
     if (-not $python) { throw "Falta Python 3.11 o posterior. Instalalo con: winget install Python.Python.3.12" }
     $venv = Join-Path $env:USERPROFILE ".flock\venv"
     $exe = $python[0]; $rest = @($python | Select-Object -Skip 1)
-    & $exe @rest -m venv --clear $venv
-    & "$venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check $source
+    & $exe @rest -I -m venv --clear $venv
+    & "$venv\Scripts\python.exe" -I -m pip install --quiet --disable-pip-version-check $source
     if ($LASTEXITCODE) { throw "pip no pudo instalar Flock" }
     New-Item -ItemType Directory $bin -Force | Out-Null
-    Set-Content (Join-Path $bin "flk.cmd") "@`"$venv\Scripts\flk.exe`" %*" -Encoding ascii
+    Set-Content (Join-Path $bin "flk.cmd") "@`"$venv\Scripts\python.exe`" -I -m flock %*" -Encoding ascii
 }
 
 if (($env:PATH -split ";") -notcontains $bin) {

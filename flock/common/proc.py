@@ -19,6 +19,8 @@ import tempfile
 import time
 
 WINDOWS = os.name == "nt"
+if WINDOWS:  # The programs that are started by their name alone, such as git, are not looked for in the project either.
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 
 # Variables that would make a child believe it is part of the session that launched Flock.
 _SESSION_VARS = {
@@ -44,7 +46,23 @@ def usable_path(path: str) -> str:
 
 
 def which(name: str, path: str | None = None) -> str | None:
-    return shutil.which(name, path=usable_path(path if path is not None else os.environ.get("PATH", "")))
+    path = usable_path(path if path is not None else os.environ.get("PATH", ""))
+    if WINDOWS and not os.path.dirname(name):
+        return _in_path(name, path, os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD"))
+    return shutil.which(name, path=path)
+
+
+def _in_path(name: str, path: str, extensions: str) -> str | None:
+    """Windows looks first in the current folder, where a project may have its own git.exe or npm.cmd. This only looks in PATH."""
+    endings = [e for e in extensions.split(";") if e]
+    names = [name] if any(name.lower().endswith(e.lower()) for e in endings) else [name + e for e in endings]
+    return next((file for folder in path.split(os.pathsep) if folder.strip('"') for each in names
+                 if os.path.isfile(file := os.path.join(folder.strip('"'), each))), None)
+
+
+def own_command(*args: str) -> list[str]:
+    """Flock itself, from any folder. `python -m flock` would import the flock/, json.py... of the project where it runs."""
+    return [sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve().parents[1] / "__main__.py"), *args]
 
 
 def clean_env(extra: dict | None = None, *, drop_store_aliases: bool = False) -> dict:

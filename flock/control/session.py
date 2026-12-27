@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import time
 
 from flock.budget import routing
@@ -154,10 +153,9 @@ class Session:
         if proc.WINDOWS:
             # Outside the caller's job, so closing the terminal does not end the team.
             options = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP | 0x01000000}
-        env = {**proc.clean_env(), "PYTHONPATH": os.pathsep.join(filter(None, (
-            str(Path(__file__).resolve().parents[2]), os.environ.get("PYTHONPATH"))))}
+        env = proc.clean_env()
         log = open(paths.state_dir(self.root) / "supervisor.log", "ab")
-        argv = [sys.executable, "-m", "flock", "supervise"]
+        argv = proc.own_command("supervise")
         try:
             subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
         except PermissionError:  # The caller's job does not allow children to leave it.
