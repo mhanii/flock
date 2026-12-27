@@ -166,6 +166,7 @@ class Claude(Stream):
         super().__init__()
         self.messages: dict[str, dict] = {}  # Usage by message: one message arrives as several events.
         self.totalled = False
+        self.limit = None  # The kind of limit that refused a request.
 
     def _count(self, u: dict) -> None:
         read, wrote = u.get("cache_read_input_tokens") or 0, u.get("cache_creation_input_tokens") or 0
@@ -201,7 +202,10 @@ class Claude(Stream):
                     return f"{name.removesuffix('ToolCall')}: {_detail(call.get('args'))}"
         if kind == "rate_limit_event":
             limit = e.get("rate_limit_info") or {}
-            self.out.resets_at = limit.get("resetsAt") if limit.get("status") == "rejected" else None
+            if limit.get("status") == "rejected":
+                self.limit, self.out.resets_at = limit.get("rateLimitType"), limit.get("resetsAt")
+            elif limit.get("rateLimitType") == self.limit:  # Another kind says nothing of this one: a subagent may use another model.
+                self.out.resets_at = None
         if kind == "result":
             if isinstance(e.get("result"), str) and e["result"]:
                 self.out.text = e["result"]
