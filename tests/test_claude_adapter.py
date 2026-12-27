@@ -5,6 +5,7 @@ import json
 import unittest
 
 from flock.adapters import streams
+from flock.budget import probes
 from flock.common import io
 
 
@@ -56,3 +57,13 @@ class Stream(unittest.TestCase):
 
     def test_the_words_of_a_subagent_are_not_the_answer(self):
         self.assertEqual(parse(said("mine"), said("found it", inside="toolu_1"), ended("")).text, "mine")
+
+
+class UsageScreen(unittest.TestCase):
+    def test_a_reset_next_year_says_its_year(self):
+        """In the last days of December the weekly limit had no date: used up, it was tried every 15 minutes and never emptied."""
+        now = io.parse_iso("2026-12-27T16:00:00Z")
+        text = ("Current session: 69% used · resets Dec 27, 11:50pm (UTC)\n"
+                "Current week (all models): 72% used · resets Jan 1, 2027, 1am (UTC)\n")
+        self.assertEqual([w["resets_at"] for w in probes._claude_windows(text, now)],
+                         [io.parse_iso("2026-12-27T23:50:00Z"), io.parse_iso("2027-01-01T01:00:00Z")])

@@ -103,23 +103,24 @@ def agy_usage(command: str, env: dict) -> tuple[list[dict], list[str]]:
 
 
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-_CLAUDE_RESET = re.compile(r"\bresets ([A-Z][a-z]{2}) (\d{1,2}),? (?:at )?(\d{1,2})(?::(\d{2}))?([ap]m)(?: \(([^)]+)\))?")
+_CLAUDE_RESET = re.compile(r"\bresets ([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))?,? (?:at )?(\d{1,2})(?::(\d{2}))?([ap]m)(?: \(([^)]+)\))?")
 
 
 def _claude_reset(text: str, now: float) -> float | None:
-    """'resets Dec 25, 3:50am (Europe/Madrid)' -> timestamp. It has no year: take the one closest to now."""
+    """'resets Dec 25, 3:50am (Europe/Madrid)' -> timestamp. It only says the year if it is another one: without it, take the closest to now."""
     match = _CLAUDE_RESET.search(text)
     if not match or match[1].lower() not in _MONTHS:
         return None
     try:
-        zone = ZoneInfo(match[6]) if match[6] else None
+        zone = ZoneInfo(match[7]) if match[7] else None
     except (ValueError, OSError, KeyError):  # Windows has no zone database, and the CLI prints the local zone.
         zone = None
     found = []
-    for year in range(datetime.fromtimestamp(now).year - 1, datetime.fromtimestamp(now).year + 2):
+    this = datetime.fromtimestamp(now).year
+    for year in [int(match[3])] if match[3] else range(this - 1, this + 2):
         try:
             found.append(datetime(year, _MONTHS.index(match[1].lower()) + 1, int(match[2]),
-                                  int(match[3]) % 12 + 12 * (match[5] == "pm"), int(match[4] or 0), tzinfo=zone).timestamp())
+                                  int(match[4]) % 12 + 12 * (match[6] == "pm"), int(match[5] or 0), tzinfo=zone).timestamp())
         except ValueError:  # 29 February, or a format we do not know.
             continue
     return min(found, key=lambda at: abs(at - now), default=None)
