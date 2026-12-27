@@ -237,7 +237,8 @@ class Engine(Sizing, Directing):
         elif what == "no":
             self._close_run(run, "cancelled", "Cancelado antes de empezar")
         else:
-            self.store.meta(f"notes:{run['id']}", answer)
+            told = self.store.meta(f"notes:{run['id']}")  # The plan that is made again does not carry all that the first ones said.
+            self.store.meta(f"notes:{run['id']}", f"{told}\n\n{answer}" if told else answer)
             self.store.update("runs", run["id"], status="planning")
 
     def _answer_merge(self, run: dict, answer: str) -> None:
@@ -574,6 +575,8 @@ class Engine(Sizing, Directing):
             run["goal"], repo_map=repo_map.build(tree, max_chars=int(self.config["context"]["repo_map_chars"])),
             env=self._environment(), roles=roles, packs=self.packs, always=self.config["verify"]["commands"], notes=extra,
             rules=context.planner_rules(context.own(self.config, "planner"), cfg.kinds(self.config), most))
+        if run["level"] == "L3":
+            prompt += "\n\nNobody can answer questions: leave them empty, decide, and say in summary what you decided."
         self.store.event("plan", "Preparando el plan", run_id)
         for attempt in range(2):
             result, problem = self._ask_model(run_id, None, "plan", lambda r: invoke.Turn(
@@ -585,11 +588,15 @@ class Engine(Sizing, Directing):
                 self._close_run(run, "failed", f"No se pudo planificar: {problem}")
                 mail.tell_human(self.store, run_id=run_id, text=f"No se pudo planificar: {problem}")
                 return
-            plan, errors, remarks = plans.check(result.data, roles=set(roles), packs={p.id for p in self.packs}, form=form, most=most)
+            plan, errors, remarks = plans.check(result.data, roles=set(roles), packs={p.id for p in self.packs}, form=form, most=most,
+                                                 readers=context.readers(roles, self.root), tree=tree, here=self.config["verify"]["runner"] != "docker",
+                                                 insists=attempt > 0)
             if plan:
                 break
             prompt += "\n\nYour previous plan was rejected. Fix this and answer with the whole plan again:\n" + "\n".join(
                 f"- {e}" for e in errors)
+            if result.data:  # It is a new conversation: without it, it would read the project and think everything again.
+                prompt += "\n\nThat plan:\n" + json.dumps(result.data, ensure_ascii=False, separators=(",", ":"))[:30_000]
         else:
             self._close_run(run, "failed", f"El plan no es válido: {'; '.join(errors[:3])}")
             mail.tell_human(self.store, run_id=run_id, text=f"El plan no es válido: {'; '.join(errors[:3])}")

@@ -72,6 +72,7 @@ class Sizing:
             "What can be ignored:\n" + ("\n".join(f"- {rule}: {text}" for rule, text in optional.items()) or "(nothing)"),
             f"What there is now:\n{about}",
             "\n\n".join(["Earlier messages of the person, only to know what they want ignored:", *before]) if before else "",
+            f"Kinds of work: {', '.join(context.kind_names(kinds))}" if (kinds := cfg.kinds(self.config)) != cfg.DEFAULTS["kinds"] else "",
             f"The request:\n{request}"]))
         form = schema.adapted("size", paths.state_dir(self.root) / "schemas", list(cfg.kinds(self.config)))
         with review.workspace(self.root, []) as folder:
