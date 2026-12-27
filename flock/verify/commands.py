@@ -17,6 +17,8 @@ from flock.verify import compact
 
 _SHELLS = {"sh", "bash", "zsh", "cmd", "cmd.exe", "powershell", "pwsh"}
 _META = re.compile(r"[|&;<>`$(){}\n]")
+_JOINS = re.compile(r"\|\|?|&&?|;|\d?(?:>>?|<)(?:&\d)?")
+_BUILTINS = {"cd", "export", "set", "source", ".", "unset", "alias", "pushd", "popd"}
 _MANIFESTS = ("package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "requirements.txt",
               "pyproject.toml", "uv.lock")
 
@@ -35,6 +37,11 @@ def normalize(argv: list[str]) -> list[str]:
         raise ValueError(f"'{' '.join(argv)}' necesita un shell: usa un script del proyecto o varios comandos")
     if not argv:  # It was only blanks.
         raise ValueError("comando vacío")
+    if (first := argv[0].lower()) in _BUILTINS or re.match(r"[a-z_]\w*=", first):
+        raise ValueError(f"'{shlex.join(argv)}': no hay shell y cada comando empieza en la raíz del proyecto. "
+                         "Usa la opción del programa (npm --prefix web test) o un script del proyecto")
+    if any(_JOINS.fullmatch(a) for a in argv):  # A program would get them as one more argument.
+        raise ValueError(f"'{' '.join(argv)}' necesita un shell: usa un script del proyecto o varios comandos")
     return argv
 
 
@@ -42,6 +49,12 @@ def _split(text: str) -> list[str]:
     if _META.search(text):
         raise ValueError(f"'{text}' necesita un shell: usa un script del proyecto o varios comandos")
     return shlex.split(text)
+
+
+def missing(argv: list[str]) -> str:
+    """The program that this computer does not have, or ''. One with a path may come with the work."""
+    name = argv[0]
+    return "" if re.search(r"[\\/]", name) or proc.which(_fallback([name], proc.clean_env())[0]) or name in ("python", "python3") else name
 
 
 def _fallback(argv: list[str], env: dict) -> list[str]:

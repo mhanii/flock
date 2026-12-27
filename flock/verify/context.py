@@ -48,9 +48,9 @@ PLANNER_CRAFT = """- Use the fewest tasks that make sense. A small goal is one t
 
 _PLANNER_END = """- key: short kebab-case. what: precise instructions, in English and without padding. Words quoted from the human stay in their language. If the product has texts, say which language they are in.
 - interfaces: whatever two or more tasks must agree on, so that parallel workers fit together without talking: exact names, signatures, routes, data shapes, errors and units, and which task builds each one. In English, one per line. Every worker reads them. [] with a single task.
-- scope: folders or files the task may touch. Tasks that run in parallel must not overlap. If two tasks need the same file, make one depend on the other.
+- scope: folders or files the task may touch, its tests included. Tasks that run in parallel must not overlap. If two tasks need the same file, make one depend on the other.
 - depends_on: keys whose finished code is needed. Leave it empty whenever a clear interface is enough.
-- verify: commands that prove it works, each one a list of arguments. There is no shell: no pipes, &&, redirections or variables. Use tools listed in Environment. They must exit by themselves and fail when the work is wrong.
+- verify: commands that prove it works, each one a list of arguments. Each one starts at the root of the repo, without a shell: no cd, pipes, &&, redirections, variables or wildcards. Use tools listed in Environment. They must exit by themselves and fail when the work is wrong.
 - acceptance: 2 to 5 checks a user would care about.
 - kind: what the task is mostly about: {kinds} difficulty: "advanced" only when a cheaper model would probably get it wrong (subtle logic, concurrency, security, rich interaction, a visual design that matters). Most tasks are "normal". The human has chosen a model for each combination, so do not name models.
 - role: the available role that fits the task, or null if none does. The human sees it as the name of the agent. A read-only one changes no files: only for a question that must be answered before building. packs: the available packs that apply, otherwise [].
@@ -77,9 +77,14 @@ def worker_rules(craft: str = "") -> str:
     return _WORKER_START.replace("{agents}", _agents(craft)) + (craft or WORKER_CRAFT) + "\n" + _WORKER_END
 
 
+def kind_names(kinds: dict[str, str]) -> list[str]:
+    """Those of the person with their title, because their name alone may say little."""
+    return [k if cfg.DEFAULTS["kinds"].get(k) == title else f"{k} ({title})" for k, title in kinds.items() if k != "general"]
+
+
 def planner_rules(craft: str = "", kinds: dict[str, str] | None = None, most: int = cfg.DEFAULTS["limits"]["max_tasks"]) -> str:
     usual = cfg.DEFAULTS["kinds"]
-    names = [k if usual.get(k) == title else f"{k} ({title})" for k, title in (kinds or usual).items() if k != "general"]
+    names = kind_names(kinds or usual)
     said = f"{', '.join(names)}, or general when none fits." if names else "always general."
     split = f"{craft}\n- Never more than {most} tasks." if craft else PLANNER_CRAFT.replace("{most}", str(most))
     return _PLANNER_START.replace("{agents}", _agents(craft)) + split + "\n" + _PLANNER_END.replace("{kinds}", said)
@@ -115,9 +120,14 @@ def list_roles(root: Path | None = None) -> dict[str, str]:
     return {n: load_role(n, root or Path("."))["title"] for n in names}
 
 
+def readers(names, root: Path) -> set[str]:
+    """The roles that change no files."""
+    return {n for n in names if load_role(n, root)["read_only"]}
+
+
 def environment(root: Path) -> str:
     """What verify commands can use here. Saves the planner and the workers from guessing."""
-    found = [t for t in ("git", "node", "npm", "pnpm", "yarn", "bun", "deno", "cargo", "go", "java", "dotnet", "uv", "docker")
+    found = [t for t in ("git", "node", "npm", "pnpm", "yarn", "bun", "deno", "cargo", "go", "java", "dotnet", "uv", "docker", "make", "php", "ruby", "mvn", "gradle")
              if proc.which(t)]
     version, *modules = proc.run(
         ["python", "-c", "import sys, importlib.util as u;print('%d.%d' % sys.version_info[:2], *[m for m in ('pytest','ruff',"

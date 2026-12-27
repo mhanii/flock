@@ -82,7 +82,8 @@ class Session:
         if plan is not None:
             from flock.verify import context
             known = {p.id for p in packs.enabled(self.config, self.root)}
-            plan, errors, notes = plans.check(plans.complete(plan), roles=set(context.list_roles(self.root)), packs=known,
+            roles = set(context.list_roles(self.root))
+            plan, errors, notes = plans.check(plans.complete(plan), roles=roles, packs=known, readers=context.readers(roles, self.root), tree=self.root,
                                               form=plans.form(self.config, self.root), most=self.config["limits"]["max_tasks"])
             if errors:
                 raise ValueError("El plan no es válido:\n- " + "\n- ".join(errors))
