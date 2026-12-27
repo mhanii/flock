@@ -100,7 +100,7 @@ def to_gate(name: str, data: dict | None, *, duration_s: float, cost_usd: float)
         return gate.result(name, "ESCALATE", f"La revisión no es válida: {problems[0]}", duration_s=duration_s,
                            cost_usd=cost_usd)
     issues = [gate.issue(i["rule"] or "review", i["message"], severity=i["severity"], file=i["file"], line=i["line"],
-                         fix_hint=i["fix_hint"]) for i in data["issues"][:6]]
+                         fix_hint=i["fix_hint"]) for i in sorted(data["issues"], key=lambda i: i["severity"])[:6]]
     serious = any(i["severity"] in ("P0", "P1") for i in issues)
     return gate.result(name, "FAIL" if data["verdict"] == "REVISE" and serious else "PASS", data["summary"],
                        issues=issues, duration_s=duration_s, cost_usd=cost_usd)

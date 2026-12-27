@@ -388,3 +388,13 @@ class RepoInside(Repo):
     def test_a_submodule_is_not_a_mistake(self):
         git.run(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(self.new("other")), "libs/other")
         self.assertEqual(self.guard()["verdict"], "PASS")
+
+
+class ReviewAnswers(unittest.TestCase):
+    @staticmethod
+    def verdict(verdict: str, *severities: str) -> str:
+        issues = [{"severity": s, "file": None, "line": None, "rule": "bug", "message": "x", "fix_hint": None} for s in severities]
+        return review.to_gate("critic", {"verdict": verdict, "summary": "", "issues": issues}, duration_s=0, cost_usd=0)["verdict"]
+
+    def test_a_serious_finding_counts_wherever_it_is(self):
+        self.assertEqual(self.verdict("REVISE", *["P2"] * 6, "P0"), "FAIL")
