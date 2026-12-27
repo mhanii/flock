@@ -973,18 +973,22 @@ class Engine(Sizing, Directing):
             diff, names = review.diff(tree, base, self.config["limits"]["max_diff_chars"])
             shown = [p for r in results for p in r["evidence_paths"] if any(
                 fnmatch(Path(p).name, g) for pack in self.packs for g in pack.manifest.get("compare") or [])]
+            left = review.unseen(tree, base, names, diff)
             yield self._review(run, task, "cambio", review.small_prompt(
-                run["goal"], diff, [f"after, {Path(p).stem}" for p in shown]), tree, names, shown)
+                run["goal"], f"{diff}\n\n{left}" if left else diff, [f"after, {Path(p).stem}" for p in shown]), tree, names, shown)
             return
         delegated = self._delegated(task)
         yield from self._pack_reviews(run, task, tree, [p for p in self.packs if p.id not in delegated and p.applies(task, changed)],
                                       results)
         if mode == "task":
-            prompt, names = review.code_prompt(tree, base, task["what"], task["acceptance"], **self._review_rules())
+            prompt, names = review.code_prompt(tree, base, task["what"], task["acceptance"], [task["summary"]], **self._review_rules(run["id"], task))
             yield self._review(run, task, "critic", prompt, tree, names, [])
 
-    def _review_rules(self) -> dict:
-        return {"craft": context.own(self.config, "reviewer"), "most": self.config["limits"]["max_diff_chars"]}
+    def _review_rules(self, run_id: str, task: dict | None = None) -> dict:
+        last = self.store.one("SELECT verdict, result FROM gates WHERE run_id=? AND task_id IS ? AND gate='critic' AND verdict IN ('PASS', 'FAIL') "
+                              "ORDER BY id DESC LIMIT 1", run_id, task and task["id"])
+        return {"before": [gate.issue_line(i) for i in last["result"]["issues"]] if last and last["verdict"] == "FAIL" else [],
+                "craft": context.own(self.config, "reviewer"), "most": self.config["limits"]["max_diff_chars"]}
 
     def _pack_reviews(self, run: dict, task: dict | None, tree: Path, packs: list, results: list[dict]):
         if self.config["critic"]["mode"] == "off":
@@ -1000,11 +1004,13 @@ class Engine(Sizing, Directing):
             rubric = "\n\n".join((pack.path / f).read_text(encoding="utf-8") for f in (spec["rubric"], *spec.get("attach", [])))
             if spec.get("witness"):
                 res = self._review(run, task, spec["id"], review.witness_prompt(rubric), tree, [], images)
-                said.append(res["summary"])
+                if res["verdict"] != "ESCALATE":
+                    said.append(res["summary"])
                 yield {**res, "verdict": "PASS", "issues": []} if res["verdict"] == "FAIL" else res
                 continue
-            prompt = review.blind_prompt(rubric, run["goal"], said) if spec.get("blind") else review.visual_prompt(
-                rubric, run["goal"], design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""))
+            shown = [Path(p).stem for p in images]
+            prompt = review.blind_prompt(rubric, run["goal"], said, shown) if spec.get("blind") else review.visual_prompt(
+                rubric, run["goal"], design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""), shown)
             yield self._review(run, task, spec["id"], prompt, tree, [], images)
 
     def _review(self, run: dict, task: dict | None, name: str, prompt: str, tree: Path, files: list[str], images: list[str]) -> dict:
@@ -1027,7 +1033,9 @@ class Engine(Sizing, Directing):
                 timeout_s=600, log_path=logs / f"{int(time.time())}_{io.slugify(name)}.log"), avoid_tool=author, insist=review.INSIST)
         if result is None or not result.ok:
             return gate.result(name, "ESCALATE", f"No hubo revisión: {problem}")
-        return review.to_gate(name, result.data, duration_s=result.duration_s, cost_usd=0.0)
+        res = review.to_gate(name, result.data, duration_s=result.duration_s, cost_usd=0.0)
+        review.place(res["issues"], files, images)
+        return res
 
     def _gate_failed(self, task: dict, res: dict, *, looks: int = 0) -> None:
         """Send the failure back to the same worker, with a stronger model, until it stops making progress.
@@ -1138,7 +1146,7 @@ class Engine(Sizing, Directing):
                 prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]] + self.store.interfaces(run_id),
                                                    notes=[t["summary"] for t in done],
                                                    guides=[g for p in self.packs if any(p.applies(t) for t in done) or p.applies({}, git.changed_files(tree, run["base_sha"]))
-                                                           for g in p.code_guides], **self._review_rules())
+                                                           for g in p.code_guides], **self._review_rules(run_id))
                 res = self._review(run, None, "critic", prompt, tree, names, [])
                 self.store.insert("gates", ts=time.time(), run_id=run_id, task_id=None, gate="critic", verdict=res["verdict"], result=res)
                 self.store.event("gate", f"revisión final: {res['verdict']} · {res['summary']}", run_id)
@@ -1147,7 +1155,8 @@ class Engine(Sizing, Directing):
                 looks = past["looks"] + 1
                 self.store.meta(f"final:{run_id}", json.dumps({"looks": looks, "tree": now, "summary": res["summary"]}))
                 if res["verdict"] == "FAIL" and looks <= self._rounds(run_id):
-                    self._fix(run, "revision", "Corregir lo que encontró la revisión final", sender="reviewer", issues=res["issues"],
+                    self._fix(run, "revision", "Corregir lo que encontró la revisión final", sender="reviewer",
+                              issues=[i for i in res["issues"] if i["severity"] != "P2" or self._owner(done, i["file"])],  # A detail does not take the rest from its author.
                               what="An independent review of the finished work found this. Fix what is right. If a finding is wrong, "
                                    "leave the code as it is and say why in summary.")
                     return

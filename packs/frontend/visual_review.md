@@ -17,7 +17,6 @@ Score each criterion from 1 to 5:
 - `REVISE` when 1 to 3 concrete, localized changes would clearly raise the lowest scores. Choose the ones a person would notice first. One of them may recompose a single region when its layout is what makes the page look like a template. Never ask for a different direction or a change to `DESIGN.md`. For `ambition: utility`, do not ask for more show.
 - When a minor element is what hurts, the best correction is often to remove it: say so.
 - Do not report what you cannot see. Automatic checks already cover console errors, overflow and contrast ratios.
-- A state or page without a picture is not a reason to revise.
 
 ## Answer
 - `summary`: start with the scores, `brief=5 identity=3 hierarchy=4 craft=4 credibility=5`, then one sentence.
