@@ -275,7 +275,10 @@ class Session:
                 return "Se revisa entero, como los trabajos grandes."
             if task and not task["summary"]:
                 mail.cancel_questions(self.store, run["id"])  # Its task is about to go away.
-                self.store.update("runs", run["id"], status="planning")
+                if run["status"] == "paused":
+                    self.store.meta(f"paused:{run['id']}", "planning")
+                else:
+                    self.store.update("runs", run["id"], status="planning")
                 return "Se planifica desde el principio, con el proceso completo."
         return f"Desde ahora va como {words}."
 

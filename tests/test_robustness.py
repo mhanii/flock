@@ -432,6 +432,18 @@ class ChangeOfSize(TeamTest):
         self.assertEqual((self.store.run(self.run_id)["status"], mail.open_questions(self.store)), ("planning", []))
 
 
+class ChangeOfSizeInPause(TeamTest):
+    def test_a_paused_job_stays_paused(self):
+        run_id = self.session.start("x", single=task("cambio"))
+        sizes.write(self.store, run_id, size="small")
+        self.session.pause()
+        self.session.set_size("full")
+        self.assertEqual(self.store.run(run_id)["status"], "paused")
+        with mock.patch.object(self.session, "ensure_supervisor", return_value=True):
+            self.session.resume()
+        self.assertEqual(self.store.run(run_id)["status"], "planning")
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 
