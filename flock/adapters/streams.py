@@ -36,6 +36,7 @@ class Usage:
 class Parsed:
     session_id: str | None = None
     text: str = ""
+    said: list[str] = field(default_factory=list)  # Every message, also those before the last one.
     structured: dict | None = None
     usage: Usage = field(default_factory=Usage)
     error: str = ""
@@ -77,7 +78,10 @@ class Stream:
         if not isinstance(event, dict):
             self.plain.append(line)
             return None
+        before = self.out.text
         step = self.event(event)
+        if self.out.text and self.out.text != before:
+            self.out.said.append(self.out.text)
         return io.clip(step, 120) if step else None
 
     def event(self, e: dict) -> str | None:

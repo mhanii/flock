@@ -8,8 +8,8 @@ _PROGRESS = re.compile(
     r"^\s*(?:\[[=#\-\s.>]{5,}\]\s*\d{1,3}%|\d{1,3}%\|.*\||Downloading\s+\S+.*|Progress:\s+resolved\s+\d+.*|"
     r"Resolving packages.*|Fetching\s+packages.*|npm (?:warn|notice).*)\s*$", re.I)
 _PRIORITY = re.compile(
-    r"\b(?:FAIL(?:ED|URE)?|ERROR|EXCEPTION|\w*Error:|TRACEBACK|TIMEOUT|FATAL|PANIC|CRITICAL|expected|received|"
-    r"assert)\b|^\s*[✗×✕]\s|^E\s{2,}|\(\d+,\d+\): error", re.I)
+    r"\b(?:FAIL(?:ED|URE)?|ERROR|EXCEPTION|\w*Error:|TRACEBACK|TIMEOUT|FATAL|PANIC(?:KED)?|CRITICAL|expected|received|"
+    r"assert)\b|^\s*[✗×✕]\s|^E\s{2,}|\(\d+,\d+\): error|^\S+\.\w+:\d+:\d+: ", re.I)
 _TRACE_START = re.compile(r"^\s*(?:Traceback \(most recent call last\):|at\s+\S+\s+\()", re.I)
 _TRACE_NEXT = re.compile(r'^\s*(?:File\s+".+",\s+line\s+\d+|at\s+\S+|[\^~]+|\w*Error:|\w*Exception:)|^\s{4,}\S')
 

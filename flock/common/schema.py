@@ -94,3 +94,36 @@ def adapted(name: str, folder: Path, kinds: list[str], most: int = 0) -> str:
 def check(value, name: str) -> list[str]:
     """Validate against schemas/<name>.v1.json. An empty list means valid."""
     return errors(value, load(name))
+
+
+_COMMA = re.compile(r'"(?:\\.|[^"\\])*"|,(?=\s*[}\]])', re.S)
+
+
+def _objects(text: str) -> list[dict]:
+    """The outermost objects in a text, in order. Models leave real line breaks inside their strings, so those are accepted."""
+    decoder, found, idx = json.JSONDecoder(strict=False), [], text.find("{")
+    while idx != -1:
+        try:
+            data, end = decoder.raw_decode(text, idx)
+        except (ValueError, RecursionError):
+            end = idx + 1
+        else:
+            found.append(data)
+        idx = text.find("{", end)
+    return found
+
+
+def pick(texts: list[str], name: str) -> dict | None:
+    """The answer that was asked for, among everything that a model wrote. `texts`: its messages, the last one first.
+    The last object that is valid. Without one, the last message's most similar, so that whoever reads it can say what is wrong with it."""
+    texts = [t for t in texts if t and "{" in t]
+    for fixed in (False, True):
+        for text in texts:
+            found = _objects(_COMMA.sub(lambda m: "" if m[0] == "," else m[0], text) if fixed else text)
+            inside = [v for o in found for v in o.values() if isinstance(v, dict)]  # {"result": {the answer}}
+            for options in (found, inside):
+                if good := next((o for o in reversed(options) if not check(o, name)), None):
+                    return good
+    fields = load(name)["properties"].keys()
+    close = max(reversed(_objects(texts[0])), key=lambda o: len(o.keys() & fields), default={}) if texts else {}
+    return close if close.keys() & fields else None

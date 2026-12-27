@@ -13,7 +13,7 @@ import time
 from typing import Callable
 
 from flock.adapters import registry, streams
-from flock.common import io, paths, proc
+from flock.common import io, paths, proc, schema
 
 PROMPT_FILE = ".flock-prompt.md"
 _ARG_LIMIT = 24_000  # Windows allows 32,767 characters for the whole command line.
@@ -220,7 +220,7 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         wait = parsed.resets_at - time.time() if parsed.resets_at else retry_after(error)
     return TurnResult(
         ok=error_kind == "none", text=_storable(parsed.text),
-        data=_storable(parsed.structured or (io.find_json_object(parsed.text) if turn.schema else None)),
+        data=_storable(_answer(parsed, turn.schema)),
         session_id=parsed.session_id, usage=parsed.usage, duration_s=time.monotonic() - start, exit_code=code,
         error_kind=error_kind, error=error, retry_after_s=wait,
         wrong_model=error_kind == "unknown" and bool(_MODEL.search(error)))
@@ -231,6 +231,12 @@ def _storable(data):
     return json.loads(json.dumps(data, ensure_ascii=False).encode("utf-8", errors="replace"))
 
 
+def _answer(parsed: streams.Parsed, name: str | None) -> dict | None:
+    if not name or parsed.structured and not schema.check(parsed.structured, name):
+        return parsed.structured
+    # Some say goodbye after answering, so the answer may be in an earlier message.
+    return schema.pick([parsed.text, *reversed(parsed.said)], name) or parsed.structured
+
+
 def _plain_schema(name: str) -> dict:
-    from flock.common import schema
     return {k: v for k, v in schema.load(name).items() if k not in ("$schema", "title")}
