@@ -33,7 +33,7 @@ with your own tools. Finish with the JSON object of the review and nothing else.
 def diff(worktree: Path, base: str) -> tuple[str, list[str]]:
     changed = git.changed_files(worktree, base)
     names = [n for n in changed if not n.lower().endswith(_NOISE)]
-    text = git.snapshot_diff(worktree, base, *names) if names else ""
+    text = git.snapshot_diff(worktree, base, ".", *(f":(exclude,icase)*{n}" for n in _NOISE)) if names else ""
     if len(text) > MAX_DIFF:
         text = text[:MAX_DIFF] + "\n(diff truncated: read the remaining files in this folder)"
     return text, names

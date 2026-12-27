@@ -402,3 +402,26 @@ class ReviewAnswers(unittest.TestCase):
     def test_asking_for_changes_without_saying_which_is_not_an_approval(self):
         self.assertEqual(self.verdict("REVISE"), "ESCALATE")
         self.assertEqual((self.verdict("REVISE", "P2"), self.verdict("PASS")), ("PASS", "PASS"))
+
+
+class ReviewOfManyFiles(Repo):
+    def test_the_names_do_not_travel_in_the_command_line(self):
+        """Windows allows 32,000 characters and Linux two million: a big change ended in an error."""
+        for n in range(300):
+            (self.repo / f"file-{n}.txt").write_text("hola\n", encoding="utf-8")
+        for name in ("Package-Lock.json", "docs/logo.SVG"):
+            (self.repo / name).write_text("ruido\n", encoding="utf-8")
+        longest, run = [], git.run
+
+        def watch(cwd, *args, **more):
+            longest.append(sum(map(len, args)))
+            return run(cwd, *args, **more)
+        with mock.patch.object(git, "run", watch):
+            text, names = review.diff(self.repo, "HEAD")
+        self.assertLess(max(longest), 1000)
+        self.assertEqual((len(names), text.count("+hola"), "ruido" in text), (300, 300, False))
+
+    @unittest.skipIf(os.name == "nt", "Windows does not allow this name")
+    def test_a_name_that_begins_with_a_colon(self):
+        (self.repo / ":a.txt").write_text("hola\n", encoding="utf-8")
+        self.assertIn("+hola", review.diff(self.repo, "HEAD")[0])
