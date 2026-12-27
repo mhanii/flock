@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from flock.common import proc
 from tests.helpers import running
@@ -51,6 +52,22 @@ class Nested(Folder):
         self.addCleanup(child.popen.stderr.close)
         self.addCleanup(child.kill)
         self.assertEqual(proc.mark_of(child.pid), child._mark)
+
+
+class Output(Folder):
+    def test_a_command_that_never_stops_writing_does_not_fill_the_disk(self):
+        """`yes` writes gigabytes a second. It went on until its time was up, and then all of it was read into memory."""
+        with mock.patch.object(proc, "FLOOD", 5_000_000):
+            done = proc.run(python("while True: print('y' * 1000)"), cwd=self.tmp, timeout=30)
+        self.assertEqual((done.code, done.timed_out), (1, False))
+        self.assertLess(len(done.output), 1_100_000)
+        self.assertIn("STOPPED", done.output)
+        self.assertLess(done.duration_s, 15)
+
+    def test_a_slow_command_still_runs_out_of_time(self):
+        done = proc.run(python("print('hola', flush=True); time.sleep(60)"), cwd=self.tmp, timeout=1)
+        self.assertEqual((done.code, done.timed_out), (124, True))
+        self.assertRegex(done.output, "hola\\s+TIMEOUT after 1s")
 
 
 if __name__ == "__main__":
