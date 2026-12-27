@@ -56,22 +56,22 @@ def cmd_run(a) -> int:
             raise ValueError("Falta la configuración inicial: flk config")
         from flock.setup import menu
         menu.first_time()
-    s = _session(create=True)
     goal = _text(a.goal) if a.goal else ""
     if not goal and a.plan is None and ui.interactive():
         goal = ui.ask("¿Qué quieres construir?").strip()
     if not goal and a.plan is None:
         raise ValueError("Di qué quieres construir: flk run \"...\"")
-    if dirty := s.uncommitted():
-        print(ui.paint(f"Aviso: {len(dirty)} archivo(s) sin confirmar en Git. Los agentes no los verán.", "yellow"))
     plan = _plan_file(a.plan) if a.plan else None
     single = None
     if a.single:
         single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": [shlex.split(v) for v in a.verify],
                   "role": a.role, "packs": a.pack, "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}
-    since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
     if sum(map(bool, (a.small, a.full))) + sum(map(bool, (a.plan, a.single))) > 1:
         raise ValueError("Elige solo una: --small, --full, --plan o --single")
+    s = _session(create=True)  # Only now: an order that is rejected must not turn the folder into a repository.
+    if dirty := s.uncommitted():
+        print(ui.paint(f"Aviso: {len(dirty)} archivo(s) sin confirmar en Git. Los agentes no los verán.", "yellow"))
+    since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
     run_id = s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds,
                      size="small" if a.small else "full" if a.full else None)
     s.ensure_supervisor()
