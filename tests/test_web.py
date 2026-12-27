@@ -213,6 +213,19 @@ class Web(TeamTest):
         self.assertTrue(got["kept"])
         self.assertEqual([m["urgent"] for m in self.store.all("SELECT urgent FROM messages WHERE recipient='a'")], [1])
 
+    @unittest.skipUnless(has_browser(), "Playwright is not installed")
+    def test_a_message_that_was_sent_leaves_the_box_empty(self):
+        self.working()
+        got = self.browse("""
+  await page.click('#task-a');
+  await page.check('#talk-a-urgent');
+  await page.fill('#talk-a', 'usa euros');
+  await page.click('.talk button');
+  await page.waitForSelector('#toast:not([hidden])');
+  await page.waitForTimeout(1500);
+  return { text: await page.inputValue('#talk-a'), urgent: await page.isChecked('#talk-a-urgent') };""")
+        self.assertEqual(got, {"text": "", "urgent": False})
+
     @unittest.skipUnless(os.name == "nt", "Windows shares ports by default")
     def test_a_busy_port_is_never_shared(self):
         with socket.socket() as other:
