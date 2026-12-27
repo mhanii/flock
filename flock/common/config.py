@@ -279,6 +279,8 @@ def validate(config: dict) -> list[str]:
         out.append("quota.strategy debe ser priority o balance")
     if config["verify"].get("runner") not in ("host", "docker"):
         out.append("verify.runner debe ser host o docker")
+    if not isinstance(image := config["verify"].get("image"), str) or image.startswith("-"):  # Docker would read it as an option, e.g. --volume=/:/host
+        out.append("verify.image debe ser el nombre de una imagen de Docker")
     for name in ("commands", "setup"):
         value = config["verify"].get(name)
         if not isinstance(value, list) or not all(
@@ -307,7 +309,10 @@ def validate(config: dict) -> list[str]:
                 out.append(f"work.{kind}.{key} no es válido: usa normal, advanced (listas) u only")
                 continue
             for route in value:
-                account = str(route).partition("/")[0].partition("@")[0]
+                account, _, model = str(route).partition("/")
+                account = account.partition("@")[0]
+                if model.strip().startswith("-"):  # Some CLIs would read it as an option, and there are options that remove the permissions.
+                    out.append(f"work.{kind}.{key}: '{model}' no es un modelo")
                 if account not in config["accounts"]:
                     out.append(f"work.{kind}.{key} usa la cuenta '{account}', que no existe")
     return out

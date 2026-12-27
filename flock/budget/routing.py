@@ -15,7 +15,7 @@ from flock.adapters import registry
 from flock.budget.quota import Quota
 
 _EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-_ROUTE = re.compile(rf"^(?P<account>[^/\s]+)(?:/(?P<model>.*?))?(?:@(?P<effort>{'|'.join(_EFFORTS)}))?$")
+_ROUTE = re.compile(rf"^(?P<account>[^/\s]+)(?:/(?P<model>(?!\s*-).*?))?(?:@(?P<effort>{'|'.join(_EFFORTS)}))?$")
 
 
 @dataclass(frozen=True)

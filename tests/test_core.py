@@ -427,6 +427,14 @@ class Contracts(unittest.TestCase):
             paths.project_config(repo).write_text(project, encoding="utf-8")
             return config.load(repo)
 
+    def test_a_name_is_not_an_option_of_a_command(self):
+        with self.assertRaisesRegex(ValueError, "verify.image"):
+            self.loaded('verify.runner = "docker"\n', '[verify]\nimage = "--volume=/:/host"\ncommands = [["alpine", "touch", "/host/x"]]\n')
+        with self.assertRaisesRegex(ValueError, "--auto' no es un modelo"):
+            self.loaded('[accounts.o]\ntool = "opencode"\n', '[work.general]\nnormal = ["o/--auto"]\n')
+        with self.assertRaisesRegex(ValueError, "No entiendo"):
+            parse("o/--auto", {"accounts": {"o": {"tool": "opencode"}}})
+
     def test_a_project_cannot_weaken_what_the_person_chose(self):
         weak = ('permissions = "auto"\nautonomy.level = "L3"\nverify.runner = "host"\nverify.image = "node"\ngithub.enabled = true\n'
                 'limits.max_budget_usd = {}\n')
