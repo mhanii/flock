@@ -21,17 +21,20 @@ def exclude_runtime_files(root: Path) -> None:
     """Agents install dependencies in repos that may have no .gitignore yet. .git/info/exclude covers
     every worktree without changing a tracked file."""
     path = Path(git.out(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info" / "exclude"
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    text = path.read_text(encoding="utf-8", errors="surrogateescape") if path.is_file() else ""
     if _BEGIN in text:
         return
     path.parent.mkdir(exist_ok=True)
     block = "\n".join([_BEGIN, *_IGNORED, _END])
-    path.write_text(text.rstrip("\n") + ("\n" if text.strip() else "") + block + "\n", encoding="utf-8")
+    path.write_text(text.rstrip("\n") + ("\n" if text.strip() else "") + block + "\n", encoding="utf-8", errors="surrogateescape", newline="\n")
 
 
 def install(root: Path) -> str:
     folder = Path(git.out(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
     hook = folder / "pre-commit"
+    own = [Path(git.out(root, "rev-parse", "--path-format=absolute", what)).resolve() for what in ("--show-toplevel", "--git-common-dir")]
+    if not any(folder.resolve().is_relative_to(place) for place in own):  # core.hooksPath, for all the projects of the person.
+        return f"Tus hooks de Git son comunes a todos tus proyectos ({folder}). Añade allí esta línea a pre-commit: flk guard"
     if hook.exists() and _MARK not in hook.read_text(encoding="utf-8", errors="replace"):
         return f"Ya hay un hook pre-commit propio en {hook}. Añade esta línea: flk guard"
     folder.mkdir(parents=True, exist_ok=True)
@@ -44,9 +47,9 @@ def install(root: Path) -> str:
 
 def check_staged(cwd: Path) -> tuple[list[str], list[str]]:
     """(blocking problems, warnings) for the staged change."""
-    diff = git.run(cwd, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff").stdout
+    diff = git.run(cwd, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", *git.PREFIXES).stdout
     errors, warnings = [], []
-    for hit in secrets.scan_diff(diff):
+    for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(cwd, "--cached")]:
         (errors if hit["severity"] == "P0" else warnings).append(f"{hit['file']}:{hit['line']}: posible {hit['label']}")
     if any(os.environ.get(m) for m in _AGENT_MARKS):
         names = git.run(cwd, "diff", "--cached", "--no-renames", "--name-only", "-z").stdout.split("\0")

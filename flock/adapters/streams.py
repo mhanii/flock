@@ -22,6 +22,9 @@ class Usage:
     cost_usd: float | None = None
     context_tokens: int = 0  # What the last call had to read: how long the conversation is. 0 if the CLI does not say.
     whole: bool = False  # The CLI gave the total since the conversation began, earlier turns included.
+    whole_cost: bool = False  # The same, but only for cost_usd and with_helpers.
+    whole_usd: float | None = None  # That cost, kept apart when cost_usd is only for this turn.
+    with_helpers: tuple[int, int, int] | None = None  # Input, cached and output with those of its own subagents, if the CLI counts them apart.
 
     def add(self, input_tokens=0, cached_tokens=0, output_tokens=0) -> None:
         self.input_tokens += int(input_tokens or 0)
@@ -36,6 +39,8 @@ class Parsed:
     structured: dict | None = None
     usage: Usage = field(default_factory=Usage)
     error: str = ""
+    status: int = 0  # The HTTP code behind the error, if the CLI says it. Its words change from one version to the next.
+    resets_at: float | None = None  # When the used-up limit starts again, if the CLI says it apart from the error.
 
 
 def _detail(args) -> str:
@@ -194,6 +199,9 @@ class Claude(Stream):
             for name, call in (e.get("tool_call") or {}).items():
                 if isinstance(call, dict):
                     return f"{name.removesuffix('ToolCall')}: {_detail(call.get('args'))}"
+        if kind == "rate_limit_event":
+            limit = e.get("rate_limit_info") or {}
+            self.out.resets_at = limit.get("resetsAt") if limit.get("status") == "rejected" else None
         if kind == "result":
             if isinstance(e.get("result"), str) and e["result"]:
                 self.out.text = e["result"]
@@ -203,8 +211,15 @@ class Claude(Stream):
             self.totalled = True
             if e.get("total_cost_usd"):  # Grok says 0 when it does not know.
                 self.out.usage.cost_usd = float(e["total_cost_usd"])
+                self.out.usage.whole_usd = self.out.usage.cost_usd if "modelUsage" in e else None
+                self.out.usage.whole_cost = "modelUsage" in e  # Claude Code: seen with 2.1.358. Its usage is only that of this turn.
+            if models := [m for m in (e.get("modelUsage") or {}).values() if isinstance(m, dict)]:
+                fresh, read, wrote, output = (sum(m.get(k) or 0 for m in models) for k in (
+                    "inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens"))
+                self.out.usage.with_helpers = fresh + read + wrote, read, output
             if e.get("is_error"):
                 self.out.error = str(e.get("errors") or e.get("result") or e.get("subtype") or "turn failed")
+                self.out.status = e.get("api_error_status") or 0
         return None
 
 
@@ -243,15 +258,16 @@ class Copilot(Stream):
             return f"{data.get('toolName') or 'tool'}: {_detail(data.get('arguments'))}"
         elif kind == "session.error":
             self.out.error = str(data.get("message") or "copilot failed")
+            self.out.status = data.get("statusCode") or 0
         elif kind == "result":
             self.out.session_id = e.get("sessionId") or self.out.session_id
         return None
 
     def usage_file(self, data: dict) -> None:
-        """The stream only has output tokens; the file it writes at the end has the rest, per model."""
+        """The stream only has output tokens; the file it writes at the end has the rest, per model, since the conversation began."""
         found = [m.get("usage") or {} for m in (data.get("modelMetrics") or {}).values() if isinstance(m, dict)]
         if found:
-            self.out.usage = Usage()
+            self.out.usage = Usage(whole=True)
             for u in found:
                 self.out.usage.add(u.get("inputTokens"), u.get("cacheReadTokens"), u.get("outputTokens"))
 

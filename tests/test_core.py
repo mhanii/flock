@@ -352,10 +352,19 @@ class Adapters(unittest.TestCase):
         self.assertEqual((seen["USERPROFILE"], seen["FLOCK_HOME"]), (tmp, str(paths.user_home())))
 
     def test_a_claude_token_in_the_environment_is_kept_but_not_shared(self):
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "x", "CLAUDE_CODE_SESSION_ID": "y", "CLAUDECODE": "1"}):
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}  # These tests may run inside Claude Code.
+        with mock.patch.dict(os.environ, {**clean, "CLAUDE_CODE_OAUTH_TOKEN": "x", "CLAUDE_CODE_SESSION_ID": "y", "CLAUDECODE": "1"}, clear=True):
             main, extra = proc.clean_env(), proc.clean_env({"CLAUDE_CONFIG_DIR": "~/otra"})
         self.assertEqual([k for k in main if k.startswith("CLAUDE")], ["CLAUDE_CODE_OAUTH_TOKEN"])
         self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", extra)
+
+    def test_an_account_of_its_own_does_not_pay_with_the_key_of_the_environment(self):
+        """With a key in the environment, Claude Code uses it before the subscription of the account."""
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x", "ANTHROPIC_AUTH_TOKEN": "y"}):
+            main, own = proc.clean_env(), proc.clean_env({"CLAUDE_CONFIG_DIR": "~/otra"})
+            given = proc.clean_env({"CLAUDE_CONFIG_DIR": "~/otra", "ANTHROPIC_API_KEY": "z"})
+        self.assertEqual((main["ANTHROPIC_API_KEY"], given["ANTHROPIC_API_KEY"]), ("x", "z"))
+        self.assertFalse({"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} & set(own))
 
     def test_copilot(self):
         out, steps = self.parse(

@@ -7,14 +7,24 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import subprocess
 import threading
+import time
 import unittest
+from unittest import mock
 from urllib.parse import quote, urlsplit
 
 from flock.common import git, paths
 from flock.control import mail, projects, web
 from flock.control.session import Session
 from tests.helpers import TeamTest, plan, reply, task
+
+
+def has_browser() -> bool:
+    try:
+        return subprocess.run(["node", "-e", "require('playwright').chromium.launch().then(b => b.close())"], capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 class Web(TeamTest):
@@ -159,6 +169,82 @@ class Web(TeamTest):
         self.assertEqual(web.running(), f"http://127.0.0.1:{self.port}")
         file.write_text(json.dumps({"url": "http://127.0.0.1:9", "pid": os.getpid()}))
         self.assertIsNone(web.running(), "a port that no longer answers")
+
+    def browse(self, script: str, *, width: int = 1200) -> dict:
+        """Open the panel of this project in a real browser. `script` uses `page` and returns what to check."""
+        code = """const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: WIDTH, height: 800 } });
+  page.setDefaultTimeout(10000);
+  await page.goto(URL);
+  const got = await (async () => { SCRIPT })();
+  await browser.close();
+  console.log(JSON.stringify(got));
+})().catch((error) => { console.error(error); process.exit(1); });"""
+        for name, value in {"WIDTH": str(width), "URL": json.dumps(f"http://127.0.0.1:{self.port}/#/{self.id}"), "SCRIPT": script}.items():
+            code = code.replace(name, value)
+        done = subprocess.run(["node", "-e", code], capture_output=True, text=True, encoding="utf-8", timeout=90)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def working(self) -> None:
+        """A job with an agent at work. Nothing runs."""
+        run = self.session.start("x", plan=plan(task("a")))
+        self.addCleanup(self.session.stop)
+        self.store.update("tasks", self.store.find_task(run, "a")["id"], status="running", step="uno", started_at=time.time())
+        patch = mock.patch.object(Session, "ensure_supervisor", lambda s: False)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    @unittest.skipUnless(has_browser(), "Playwright is not installed")
+    def test_urgent_stays_marked_while_the_agent_works(self):
+        self.working()
+        threading.Timer(4, lambda: self.store.execute("UPDATE tasks SET step='dos'")).start()
+        got = self.browse("""
+  await page.click('#task-a');
+  await page.check('#talk-a-urgent');
+  await page.fill('#talk-a', 'para');
+  await page.waitForFunction(() => document.querySelector('#task-a .doing').textContent.includes('dos'));
+  const kept = await page.isChecked('#talk-a-urgent');
+  await page.click('.talk button');
+  await page.waitForSelector('#toast:not([hidden])');
+  return { kept };""")
+        self.assertTrue(got["kept"])
+        self.assertEqual([m["urgent"] for m in self.store.all("SELECT urgent FROM messages WHERE recipient='a'")], [1])
+
+    @unittest.skipUnless(has_browser(), "Playwright is not installed")
+    def test_a_message_that_was_sent_leaves_the_box_empty(self):
+        self.working()
+        got = self.browse("""
+  await page.click('#task-a');
+  await page.check('#talk-a-urgent');
+  await page.fill('#talk-a', 'usa euros');
+  await page.click('.talk button');
+  await page.waitForSelector('#toast:not([hidden])');
+  await page.waitForTimeout(1500);
+  return { text: await page.inputValue('#talk-a'), urgent: await page.isChecked('#talk-a-urgent') };""")
+        self.assertEqual(got, {"text": "", "urgent": False})
+
+    @unittest.skipUnless(has_browser(), "Playwright is not installed")
+    def test_every_button_fits_in_a_phone(self):
+        self.working()
+        self.session.set_size("full")
+        self.assertEqual(self.browse("""
+  await page.waitForSelector('#controls button');
+  return page.$$eval('button', (all) => all.filter((b) => b.getBoundingClientRect().right > innerWidth).map((b) => b.textContent));""", width=390), [])
+
+    @unittest.skipUnless(has_browser(), "Playwright is not installed")
+    def test_another_address_shows_another_project(self):
+        other = projects.register(self.second().root)
+        self.assertEqual(self.browse("""
+  await page.waitForFunction(() => document.querySelector('#project').textContent === 'repo');
+  await page.evaluate(() => { location.hash = '#/OTHER'; });
+  await page.waitForTimeout(2500);
+  const there = await page.innerText('#project');
+  await page.goBack();
+  await page.waitForTimeout(2500);
+  return [there, await page.innerText('#project')];""".replace("OTHER", other)), ["otro", "repo"])
 
     @unittest.skipUnless(os.name == "nt", "Windows shares ports by default")
     def test_a_busy_port_is_never_shared(self):

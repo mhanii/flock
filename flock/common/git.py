@@ -6,6 +6,9 @@ from pathlib import Path
 import subprocess
 
 
+PREFIXES = ("--src-prefix=a/", "--dst-prefix=b/")  # The person may have chosen others.
+
+
 class GitError(RuntimeError):
     pass
 
@@ -36,6 +39,8 @@ def toplevel(cwd: Path) -> Path | None:
     if proc.returncode:
         return None
     common = Path(proc.stdout.strip())
+    if module := run(common, "config", "--file", "config", "core.worktree", check=False).stdout.strip():  # A submodule.
+        return (common / module).resolve()
     return common.parent if common.name == ".git" else common
 
 
@@ -53,8 +58,11 @@ def changed_files(cwd: Path, base: str) -> list[str]:
 
 def snapshot_diff(cwd: Path, base: str, *paths: str, context: int = 3) -> str:
     """Diff against base with untracked files included. Only marks them as intent-to-add."""
-    run(cwd, "add", "--intent-to-add", "--all", check=False)
-    return run(cwd, "diff", f"-U{context}", "--no-color", "--no-ext-diff", base, "--", *(paths or ("."))).stdout
+    # A repository inside this one is listed as a folder. One without commits makes Git refuse, now or at the diff, and all the rest is not seen.
+    others = run(cwd, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
+    inner = [f":(exclude,literal){name}" for name in others if name.endswith("/")]
+    run(cwd, "add", "--intent-to-add", "--all", "--", ".", *inner, check=False)
+    return run(cwd, "diff", f"-U{context}", "--no-color", "--no-ext-diff", *PREFIXES, base, "--", *(paths or (".",)), *inner).stdout
 
 
 def conflicts(cwd: Path) -> list[str]:
@@ -67,6 +75,16 @@ def identity(cwd: Path) -> list[str]:
     return [word for key, value in missing for word in ("-c", f"{key}={value}")]
 
 
+def signing(cwd: Path, *args: str, input: str | None = None) -> subprocess.CompletedProcess:
+    """An order that makes a commit. If the person signs theirs and it cannot be done now, it is made without a signature."""
+    done = run(cwd, *identity(cwd), *args, check=False, input=input)
+    if done.returncode and not conflicts(cwd) and out(cwd, "config", "--type=bool", "--default=false", "--get", "commit.gpgsign") == "true":
+        if args[0] == "merge":
+            run(cwd, "merge", "--abort", check=False)
+        done = run(cwd, "-c", "commit.gpgsign=false", *identity(cwd), *args, check=False, input=input)
+    return done
+
+
 def commit_all(cwd: Path, message: str) -> str | None:
     """Commit everything in the worktree. Returns the new sha, or None if there was nothing to commit."""
     run(cwd, "add", "--all")
@@ -74,5 +92,7 @@ def commit_all(cwd: Path, message: str) -> str | None:
     if not merging and ok(cwd, "diff", "--cached", "--quiet"):
         return None
     # Flock has already run the guards; user hooks may need tools the worktree does not have.
-    run(cwd, *identity(cwd), "commit", "--no-verify", "-q", "-F", "-", input=message)
+    done = signing(cwd, "commit", "--no-verify", "-q", "-F", "-", input=message)
+    if done.returncode:
+        raise GitError(f"git commit: {(done.stderr or done.stdout).strip()[:400]}")
     return head(cwd)

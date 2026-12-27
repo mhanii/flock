@@ -60,6 +60,12 @@ class TeamTest(unittest.TestCase):
     def agents(self, *rules: dict) -> None:
         self.script.write_text(json.dumps(list(rules)), encoding="utf-8")
 
+    def idle_engine(self) -> engine.Engine:
+        """One that does nothing by itself."""
+        quota = Quota(self.session.config)
+        self.addCleanup(quota.close)
+        return engine.Engine(self.repo, self.session.config, self.store, quota)
+
     def start_engine(self) -> engine.Engine:
         quota = Quota(self.session.config)
         self.addCleanup(quota.close)
@@ -96,3 +102,11 @@ class TeamTest(unittest.TestCase):
 
     def on_branch(self, path: str) -> str:
         return git.run(self.repo, "show", f"{self.store.last_run()['branch']}:{path}").stdout
+
+
+def running(pid: int) -> bool:
+    """Linux only. One that has ended counts as ended, even if nobody has collected it yet."""
+    try:
+        return bool(Path(f"/proc/{pid}/cmdline").read_bytes())
+    except OSError:
+        return False
