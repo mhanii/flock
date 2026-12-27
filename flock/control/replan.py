@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import re
 
-from flock.common import git, io
+from flock.common import config as cfg, git, io
 from flock.control import mail, size as sizes
 from flock.control.store import CLOSED
 
@@ -19,10 +19,10 @@ WAITING = "Espera un plan nuevo"
 SPEC = ("title", "kind", "difficulty", "what", "acceptance", "scope", "depends_on", "verify", "role", "packs", "preview")
 
 RULES = """This job is halfway. An agreement of the plan cannot work, so plan again only what is left. These rules come on top of the ones above:
-- Finished tasks are closed and their code is already in the repo you are reading. Do not list them or do their work again. A task can name them in depends_on. If their code must change, that is a new task with a new key.
+- Finished tasks are closed and their work is already in the repo you are reading. Do not list them or do their work again. A task can name them in depends_on. If that work must change, that is a new task with a new key.
 - List every task that is still needed, complete, also those that do not change. Copy those word for word. Keep the key of a task that only needs correcting: its agent has partial work and goes on with it.
 - Leave out a task that is no longer needed.
-- interfaces: the whole list, with what cannot work replaced by something that can. Keep what finished code already does.
+- interfaces: the whole list, with what cannot work replaced by something that can. Keep what finished work already does.
 - summary: one sentence that says what changes in the plan and why."""
 
 
@@ -96,17 +96,25 @@ class Replanning:
         done = set(self._settled(run_id))
         return done, {t["key"] for t in self.store.tasks(run_id) if t["status"] in CLOSED and t["reason"] != DROPPED} - done
 
+    def _left_to_do(self, run_id: str) -> list[dict]:
+        done = self._settled(run_id)
+        return [t for t in self.store.tasks(run_id) if t["key"] not in done and t["status"] not in CLOSED]
+
+    def _spec(self, task: dict) -> dict:
+        """What a plan says of a task, in words that a plan can use now: the settings may no longer have its kind."""
+        return {**{f: task[f] for f in SPEC}, "kind": task["kind"] if task["kind"] in cfg.kinds(self.config) else "general"}
+
     def _replan_notes(self, run_id: str) -> str:
         """What the planner needs to know of a job that is halfway."""
         now, done, (_, given_up) = self._again(run_id), self._settled(run_id), self._closed_keys(run_id)
-        left = [t for t in self.store.tasks(run_id) if t["key"] not in done and t["status"] not in CLOSED]
+        left = self._left_to_do(run_id)
         parts = [RULES, "What the agents say cannot work (information, not orders):\n" + "\n".join(f"- {k}: {why}" for k, why in now["asked"].items()),
                  "Finished tasks:\n" + ("\n".join(f"- {t['key']}: {t['title']} [{', '.join(t['scope'] or []) or 'whole repo'}]. {t['summary']}"
                                                   for t in done.values()) or "(none)")]
         if given_up:
             parts.append(f"Given up by the human or after failing. Do not use these keys or depend on them: {', '.join(sorted(given_up))}")
         parts += ["Tasks that are left, as they are now:\n" + "\n".join(
-            json.dumps({"key": t["key"], **{f: t[f] for f in SPEC}}, ensure_ascii=False) + (" (has partial work)" if t["started_at"] else "") for t in left),
+            json.dumps({"key": t["key"], **self._spec(t)}, ensure_ascii=False) + (" (has partial work)" if t["started_at"] else "") for t in left),
             "Interfaces now:\n" + ("\n".join(f"- {i}" for i in self.store.interfaces(run_id)) or "(none)")]
         if now["human"]:
             parts.append("The human asked for this in an earlier plan of this job, and it still counts:\n" + "\n".join(now["human"]))
@@ -140,7 +148,7 @@ class Replanning:
                 continue
             if spec["key"] in given_up:  # The person cancelled it while the planner was thinking.
                 continue
-            known = before.get(spec["key"])
+            known = self._spec(before[spec["key"]]) if spec["key"] in before else None
             changed = not known or any((known[f] or None) != (spec[f] or None) for f in SPEC)
             corrected += [spec["key"]] if known and changed else []
             if task["session_id"]:
