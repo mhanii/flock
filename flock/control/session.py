@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import time
 
 from flock.budget import routing
@@ -23,6 +24,7 @@ class Session:
         self.config = cfg.load(self.root)
         self.store = Store(self.root)
         self.watch = cfg.Watch(self.config, self.root)
+        self._checks, self._reading = ("", []), threading.Lock()
 
     @classmethod
     def here(cls, *, create: bool = False) -> "Session":
@@ -159,15 +161,16 @@ class Session:
         log = open(paths.state_dir(self.root) / "supervisor.log", "ab")
         argv = [sys.executable, "-m", "flock", "supervise"]
         try:
-            subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
+            child = subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
         except PermissionError:  # The caller's job does not allow children to leave it.
             options["creationflags"] &= ~0x01000000
-            subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
+            child = subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
         finally:
             log.close()
         deadline = time.time() + 15
-        while time.time() < deadline and not self.store.supervisor_alive():
-            time.sleep(0.1)
+        # With nothing to do it is gone in milliseconds, and nobody would ever see it alive.
+        while time.time() < deadline and not self.store.supervisor_alive() and child.poll() is None:
+            time.sleep(0.02)
         return True
 
     def supervise(self) -> bool:
@@ -372,6 +375,18 @@ class Session:
         return sha
 
     # ---------------------------------------------------------------- looking
+    def checks(self, run_id: str) -> list[dict]:
+        """What the checks of a job said, in order. They are only ever added and their reports are long, so whoever looks all the time reads each one once."""
+        with self._reading:
+            if self._checks[0] != run_id:
+                self._checks = run_id, []
+            found = self._checks[1]
+            for g in self.store.all("SELECT * FROM gates WHERE run_id=? AND id>? ORDER BY id", run_id, found[-1]["id"] if found else 0):
+                res = g.pop("result")
+                found.append({**g, "summary": io.clip(res.get("summary"), 400), "issues": len(res.get("issues") or []), "took": res.get("duration_s") or 0,
+                              "evidence": res.get("evidence_paths") or []})
+            return list(found)
+
     def snapshot(self, run_id: str | None = None, events: int = 40) -> dict:
         """Everything the dashboard and 'flk status --json' show."""
         run = self.store.run(run_id) if run_id else self.store.last_run()
@@ -386,15 +401,15 @@ class Session:
             "SELECT task_id, COUNT(*) turns, SUM(input) input, SUM(cached) cached, SUM(output) output FROM turns "
             "WHERE run_id=? GROUP BY task_id", run["id"])}
         checks: dict[str, dict] = {}
-        for g in self.store.all("SELECT task_id, gate, verdict, result FROM gates WHERE run_id=? ORDER BY id", run["id"]):
-            checks.setdefault(g["task_id"] or "run", {})[g["gate"]] = {
-                "verdict": g["verdict"], "summary": io.clip(g["result"].get("summary"), 400),
-                "issues": len(g["result"].get("issues") or [])}
+        for g in self.checks(run["id"]):
+            checks.setdefault(g["task_id"] or "run", {})[g["gate"]] = {k: g[k] for k in ("verdict", "summary", "issues")}
         keep = ("id", "key", "title", "what", "kind", "difficulty", "role", "packs", "scope", "depends_on", "verify", "status", "reason", "attempt",
                 "escalated", "summary", "account", "model", "step", "step_at", "started_at", "branch", "wake_at")
         return {**base, "run": {**run, "size": sizes.read(self.store, run["id"]).get("size")}, "spent": self.store.spent(run["id"]),
                 "tasks": [{**{k: t[k] for k in keep}, "usage": usage.get(t["id"]), "gates": checks.get(t["id"], {})} for t in tasks],
                 "gates": checks.get("run", {}),
                 "timers": self.store.all("SELECT * FROM timers ORDER BY due_at"),
-                "events": self.store.all("SELECT * FROM (SELECT * FROM events WHERE run_id=? OR run_id IS NULL ORDER BY id DESC "
-                                         "LIMIT ?) ORDER BY id", run["id"], events)}
+                # Apart, each one reads only the end of its index. With OR, SQLite reads and sorts every event of the job.
+                "events": self.store.all("SELECT * FROM (SELECT * FROM (SELECT * FROM events WHERE run_id=? ORDER BY id DESC LIMIT ?) UNION ALL "
+                                         "SELECT * FROM (SELECT * FROM events WHERE run_id IS NULL ORDER BY id DESC LIMIT ?) ORDER BY id DESC LIMIT ?) "
+                                         "ORDER BY id", run["id"], events, events, events)}

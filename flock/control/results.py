@@ -35,8 +35,8 @@ def _files(session: Session, run: dict, branch: str | None) -> list[dict]:
 def pictures(session: Session, run_id: str) -> list[dict]:
     """The last pictures of each task's pages. Only files that Flock itself made for this job."""
     home, latest = (paths.state_dir(session.root) / "runs" / run_id).resolve(), {}
-    for g in session.store.all("SELECT task_id, gate, result FROM gates WHERE run_id=? ORDER BY id", run_id):
-        shown = [Path(p) for p in g["result"].get("evidence_paths") or []]
+    for g in session.checks(run_id):
+        shown = [Path(p) for p in g["evidence"]]
         if shown := [p for p in shown if p.suffix.lower() in IMAGES and p.is_file() and home in p.resolve().parents and not p.name.startswith("fresh_")]:
             latest[(g["task_id"], g["gate"])] = shown
     keys = {t["id"]: t["key"] for t in session.store.tasks(run_id)}
@@ -75,4 +75,9 @@ def log(session: Session, run: dict, key: str, checks: bool = False) -> str:
         raise ValueError(f"No existe '{key}' en este trabajo")
     folder = paths.state_dir(session.root) / "runs" / run["id"] / key
     found = sorted((p for p in folder.glob("*.log") if checks == ("_" in p.stem)), key=lambda p: p.stat().st_mtime) if folder.is_dir() else []
-    return found[-1].read_text(encoding="utf-8", errors="replace")[-MAX_TEXT:] if found else ""
+    if not found:
+        return ""
+    with open(found[-1], "rb") as file:
+        file.seek(max(0, file.seek(0, 2) - 4 * MAX_TEXT - 3))  # A character is at most 4 bytes, and the first may be cut.
+        seen = file.read().decode("utf-8", "replace")
+    return seen.replace("\r\n", "\n").replace("\r", "\n")[-MAX_TEXT:]

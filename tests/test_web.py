@@ -15,7 +15,7 @@ from unittest import mock
 from urllib.parse import quote, urlsplit
 
 from flock.common import git, paths
-from flock.control import mail, projects, web
+from flock.control import mail, projects, results, web
 from flock.control.session import Session
 from tests.helpers import TeamTest, plan, reply, task
 
@@ -80,6 +80,36 @@ class Web(TeamTest):
         self.assertEqual(self.call("/api/action", {"action": "send", "id": self.id, "text": "x" * 300_000})[0], 413)
         for body in ({"action": "vuela", "id": self.id}, {"action": "start", "id": self.id}, {"action": "stop", "id": "noexiste"}, {"action": "stop"}, []):
             self.assertEqual(self.call("/api/action", body)[0], 400, body)
+
+    def test_each_check_is_read_once_and_none_is_missed(self):
+        run = self.session.start("x", plan=plan(task("a"), task("b")))
+        ids = {t["key"]: t["id"] for t in self.store.tasks(run)}
+
+        def add(key, verdict):
+            self.store.insert("gates", ts=time.time(), run_id=run, task_id=ids[key], gate="verify", verdict=verdict,
+                              result={"summary": f"{key} {verdict}", "issues": [{}], "duration_s": 2})
+
+        def seen():
+            flow = self.call(f"/api/flow?id={self.id}&run={run}")[1]
+            return {t["key"]: ([x["outcome"] for x in t["lane"]], t["gates"].get("verify", {}).get("summary")) for t in flow["tasks"]}
+        add("a", "FAIL")
+        self.assertEqual(seen(), {"a": (["FAIL"], "a FAIL"), "b": ([], None)})
+        add("a", "PASS")
+        add("b", "PASS")
+        for _ in range(2):
+            self.assertEqual(seen(), {"a": (["FAIL", "PASS"], "a PASS"), "b": (["PASS"], "b PASS")})
+        self.assertEqual(self.session.checks("otro"), [])
+        self.assertEqual(len(self.session.checks(run)), 3)
+
+    def test_a_long_log_is_the_same_read_from_its_end(self):
+        run = self.session.start("x", plan=plan(task("a")))
+        folder = paths.state_dir(self.repo) / "runs" / run / "a"
+        folder.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(results, "MAX_TEXT", 50):
+            for n in range(8):  # Cut at each byte of a character, and between the two of a line end.
+                raw = "😀ñ\r\n".encode() * 60 + b"x" * n
+                (folder / "1.log").write_bytes(raw)
+                self.assertEqual(results.log(self.session, self.store.run(run), "a"), (folder / "1.log").read_text(encoding="utf-8")[-50:])
 
     def test_state_and_actions(self):
         self.assertIn(self.hub.token.encode(), self.call("/", raw=True)[1])

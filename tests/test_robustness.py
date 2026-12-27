@@ -78,6 +78,44 @@ class LeftBehind(unittest.TestCase):
             self.assertFalse(running(pid))
             self.assertTrue(running(other.pid), "only its own")
 
+    def test_stopping_an_agent_that_obeys_does_not_wait_the_whole_grace(self):
+        """Nobody had collected it, so it seemed alive for two more seconds. The person waits for this after an urgent message."""
+        child = proc.Child(["sleep", "300"], cwd=Path("."))
+        with mock.patch.object(proc.time, "sleep", side_effect=lambda s, real=time.sleep: real(s)) as naps:
+            child.kill()
+        self.assertFalse(running(child.pid))
+        self.assertLess(naps.call_count, 20)  # The two seconds were 40.
+        for pipe in (child.popen.stdout, child.popen.stderr):
+            pipe.close()
+
+
+class Pace(TeamTest):
+    def test_the_end_of_a_step_does_not_wait_for_the_next_pass(self):
+        with mock.patch.object(engine, "TICK", 600):
+            self.session.start("x", plan=plan(task("a")))
+            self.start_engine()
+            self.wait(lambda: self.store.last_run()["status"] == "review", what="the review")
+
+    def test_a_supervisor_with_nothing_to_do_is_not_waited_for(self):
+        """It ends before anybody sees it alive, and the order took 15 seconds."""
+        start = time.monotonic()
+        self.assertTrue(self.session.ensure_supervisor())
+        self.assertLess(time.monotonic() - start, 12)
+
+    def test_what_is_read_all_the_time_does_not_go_through_the_whole_history(self):
+        run = self.session.start("x", plan=plan(task("a")))
+        asked = []
+        self.store._db.set_trace_callback(asked.append)
+        self.addCleanup(self.store._db.set_trace_callback, None)
+        self.store.spent(run)
+        mail.open_questions(self.store, run)
+        mail.alerts(self.store)
+        self.session.snapshot(run)
+        self.store._db.set_trace_callback(None)
+        for sql in asked:
+            for step in self.store.all(f"EXPLAIN QUERY PLAN {sql}"):
+                self.assertNotRegex(step["detail"], r"^SCAN (events|gates|turns|messages)", sql)
+
 
 class OneSupervisor(TeamTest):
     def test_one_that_was_asleep_is_not_replaced(self):

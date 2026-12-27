@@ -100,9 +100,8 @@ class Hub:
             store, run_id = s.store, snap["run"]["id"]
             for t in store.all("SELECT ts, task_id, duration_s, outcome FROM turns WHERE run_id=? AND kind='worker' ORDER BY id", run_id):
                 lanes.setdefault(t["task_id"], []).append({"kind": "turn", "start": t["ts"] - t["duration_s"], "end": t["ts"], "outcome": t["outcome"]})
-            for g in store.all("SELECT ts, task_id, verdict, result FROM gates WHERE run_id=? ORDER BY id", run_id):
-                took = g["result"].get("duration_s") or 0
-                lanes.setdefault(g["task_id"], []).append({"kind": "check", "start": g["ts"] - took, "end": g["ts"], "outcome": g["verdict"]})
+            for g in s.checks(run_id):
+                lanes.setdefault(g["task_id"], []).append({"kind": "check", "start": g["ts"] - g["took"], "end": g["ts"], "outcome": g["verdict"]})
         for t in snap["tasks"]:
             t["lane"] = sorted(lanes.get(t["id"], []), key=lambda x: x["start"])
         history = s.store.all("SELECT id, title, status, created_at, finished_at FROM runs WHERE status!='queued' ORDER BY created_at DESC LIMIT 30")
@@ -229,6 +228,7 @@ class Server(ThreadingHTTPServer):
 
 class _Base(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True  # Headers and body are two writes: without this, the second waits 40 ms for the browser to say it has the first.
     policy = "default-src 'none'"
 
     def log_message(self, *args) -> None:

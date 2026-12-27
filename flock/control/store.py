@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS chats (
   log_to INTEGER, started_at REAL, ended_at REAL, outcome TEXT);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, run_id TEXT, task_id TEXT, kind TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE INDEX IF NOT EXISTS messages_by_state ON messages (type, closed_at, kind);
+CREATE INDEX IF NOT EXISTS turns_by_run ON turns (run_id);
+CREATE INDEX IF NOT EXISTS gates_by_run ON gates (run_id);
+CREATE INDEX IF NOT EXISTS events_by_run ON events (run_id);
+CREATE INDEX IF NOT EXISTS chats_by_run ON chats (run_id);
 """
 _JSON = {"acceptance", "scope", "depends_on", "verify", "packs", "preview", "options", "prepared", "result"}
 
@@ -58,7 +63,8 @@ WAKING_S = 1.5
 def _decode(row: sqlite3.Row) -> dict:
     out = dict(row)
     for key in _JSON & out.keys():
-        out[key] = json.loads(out[key]) if out[key] else None
+        text = out[key]
+        out[key] = [] if text == "[]" else json.loads(text) if text else None  # Most are empty, and this runs for every task on every tick.
     return out
 
 
