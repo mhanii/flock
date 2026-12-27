@@ -75,6 +75,16 @@ def identity(cwd: Path) -> list[str]:
     return [word for key, value in missing for word in ("-c", f"{key}={value}")]
 
 
+def signing(cwd: Path, *args: str, input: str | None = None) -> subprocess.CompletedProcess:
+    """An order that makes a commit. If the person signs theirs and it cannot be done now, it is made without a signature."""
+    done = run(cwd, *identity(cwd), *args, check=False, input=input)
+    if done.returncode and not conflicts(cwd) and out(cwd, "config", "--type=bool", "--default=false", "--get", "commit.gpgsign") == "true":
+        if args[0] == "merge":
+            run(cwd, "merge", "--abort", check=False)
+        done = run(cwd, "-c", "commit.gpgsign=false", *identity(cwd), *args, check=False, input=input)
+    return done
+
+
 def commit_all(cwd: Path, message: str) -> str | None:
     """Commit everything in the worktree. Returns the new sha, or None if there was nothing to commit."""
     run(cwd, "add", "--all")
@@ -82,5 +92,7 @@ def commit_all(cwd: Path, message: str) -> str | None:
     if not merging and ok(cwd, "diff", "--cached", "--quiet"):
         return None
     # Flock has already run the guards; user hooks may need tools the worktree does not have.
-    run(cwd, *identity(cwd), "commit", "--no-verify", "-q", "-F", "-", input=message)
+    done = signing(cwd, "commit", "--no-verify", "-q", "-F", "-", input=message)
+    if done.returncode:
+        raise GitError(f"git commit: {(done.stderr or done.stdout).strip()[:400]}")
     return head(cwd)

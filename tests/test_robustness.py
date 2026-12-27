@@ -741,3 +741,24 @@ class SharedHooks(Repo):
         git.run(self.repo, "config", "core.hooksPath", ".husky")
         self.assertIn("instalado", hooks.install(self.repo))
         self.assertTrue((self.repo / ".husky" / "pre-commit").is_file())
+
+
+class SignedCommits(Repo):
+    def test_a_key_that_cannot_sign_does_not_stop_the_work(self):
+        """commit.gpgsign is for the commits of the person. In the background there may be nobody to type the password."""
+        for key, value in (("commit.gpgsign", "true"), ("gpg.format", "openpgp"), ("gpg.program", "false")):
+            git.run(self.repo, "config", key, value)
+        git.run(self.repo, "checkout", "-q", "-b", "otra")
+        (self.repo / "a.txt").write_text("1", encoding="utf-8")
+        self.assertTrue(git.commit_all(self.repo, "a"))
+        git.run(self.repo, "checkout", "-q", "main")
+        self.assertEqual(worktrees.merge(self.repo, "otra", "unir"), [])
+        self.assertTrue((self.repo / "a.txt").is_file())
+        git.run(self.repo, "checkout", "-q", "otra")
+        (self.repo / "b.txt").write_text("1", encoding="utf-8")
+        git.commit_all(self.repo, "b")
+        git.run(self.repo, "checkout", "-q", "main")
+        (self.repo / "c.txt").write_text("1", encoding="utf-8")
+        git.commit_all(self.repo, "c")
+        self.assertEqual(worktrees.sync(self.repo, "otra"), [])
+        self.assertFalse(git.ok(self.repo, "rev-parse", "-q", "--verify", "MERGE_HEAD"))
