@@ -985,6 +985,12 @@ class Engine(Sizing, Directing):
         if not merging and git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD") \
                 and not git.out(tree, "rev-list", "--merges", f"{base}..HEAD"):
             git.run(tree, "reset", "--soft", base)
+        elif not merging and task["head_sha"] and git.ok(tree, "merge-base", "--is-ancestor", task["head_sha"], "HEAD"):
+            # The work of the team was merged into this folder, and that stays. Only what the agent committed since then becomes one.
+            joined = git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD") and not git.ok(tree, "merge-base", "--is-ancestor", base, task["head_sha"])
+            git.run(tree, "reset", "--soft", task["head_sha"])
+            if joined:  # It closed the merge itself.
+                git.run(tree, "update-ref", "MERGE_HEAD", base)
         git.commit_all(tree, f"{task['title']}\n\nFlock-Task: {task['key']}")
         self.store.update("tasks", task["id"], head_sha=git.head(tree))
 

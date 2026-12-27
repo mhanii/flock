@@ -762,3 +762,31 @@ class SignedCommits(Repo):
         git.commit_all(self.repo, "c")
         self.assertEqual(worktrees.sync(self.repo, "otra"), [])
         self.assertFalse(git.ok(self.repo, "rev-parse", "-q", "--verify", "MERGE_HEAD"))
+
+
+class History(TeamTest):
+    KEY = "ghp_" + "a1B2" * 9
+
+    def test_what_an_agent_committed_and_took_back_does_not_stay_in_the_history(self):
+        """Once the work of the team had been merged into its folder, its own commits stayed as they were."""
+        eng, run_id = self.idle_engine(), self.session.start("x", plan=plan(task("a")))
+        for open_merge in (False, True):
+            with self.subTest(open_merge=open_merge):
+                tree = self.tmp / f"tree{open_merge}"
+                git.run(self.repo, "worktree", "add", "-q", "-b", f"t{open_merge}", str(tree))
+                (tree / "a.txt").write_text("de a\n", encoding="utf-8")
+                git.commit_all(tree, "a")
+                (self.repo / ("a.txt" if open_merge else "b.txt")).write_text(f"del equipo {open_merge}\n", encoding="utf-8")
+                base = git.commit_all(self.repo, "equipo")
+                self.assertEqual(bool(worktrees.sync(tree, "main")), open_merge)
+                head = git.head(tree)
+                for text in (self.KEY, "limpio\n"):  # The agent, on its own.
+                    (tree / "a.txt").write_text(text, encoding="utf-8")
+                    git.run(tree, "commit", "-qam", "x")
+                self.store.add_task(run_id, task(f"t{int(open_merge)}"))
+                t = self.store.find_task(run_id, f"t{int(open_merge)}")
+                self.store.update("tasks", t["id"], base_sha=base, head_sha=head)
+                eng._commit(self.store.task(t["id"]), tree)
+                self.assertNotIn(self.KEY, git.out(tree, "log", "-p", "-m", "main..HEAD"))
+                self.assertTrue(git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD"))
+                self.assertEqual((git.out(tree, "show", "HEAD:a.txt"), git.out(tree, "status", "--porcelain")), ("limpio", ""))
