@@ -193,7 +193,12 @@ class Panel(TeamTest):
     def test_a_phone_never_scrolls_sideways(self):
         self.finished()
         self.job("Un trabajo con un nombre bastante largo que espera su turno en la cola")
-        self.assertLessEqual(self.browse("await page.waitForSelector('.files li'); return page.evaluate(() => document.documentElement.scrollWidth);", width=390), 390)
+        self.session.set_size("full")
+        self.assertEqual(self.browse("""
+  await page.waitForSelector('.files li');
+  await page.waitForSelector('#controls .level + .level');
+  return page.evaluate(() => [document.documentElement.scrollWidth,
+    [...document.querySelectorAll('#controls button')].filter((b) => b.getBoundingClientRect().right > innerWidth).map((b) => b.textContent)]);""", width=390), [390, []])
 
 
 if __name__ == "__main__":
