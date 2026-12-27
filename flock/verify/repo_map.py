@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 import re
 
@@ -64,8 +65,9 @@ def _symbols(path: Path) -> list[str]:
 
 def files(root: Path) -> list[str]:
     listed = git.run(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", check=False).stdout
-    return sorted({f for f in listed.split("\0") if f and not _SKIP_DIRS & set(Path(f).parts[:-1])
-                   and Path(f).suffix.lower() not in _SKIP_EXT and (Path(root) / f).is_file()})
+    # Text and not Path: with thousands of files it is most of the time of a prompt.
+    return sorted({f for f in listed.split("\0") if f and _SKIP_DIRS.isdisjoint(f.split("/")[:-1])
+                   and os.path.splitext(f)[1].lower() not in _SKIP_EXT and os.path.isfile(os.path.join(root, f))})
 
 
 def build(root: Path, *, scope: list[str] | None = None, max_chars: int = 6000) -> str:

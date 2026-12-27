@@ -53,13 +53,14 @@ def _submodule(worktree: Path, base: str, name: str) -> bool:
     return any(k.partition(" ")[2] == name for k in known) or git.out(worktree, "ls-tree", base, "--", name).startswith("160000 ")
 
 
-def restore_protected(worktree: Path, base: str, task: dict, changed: list[str], packs: list[Pack]) -> None:
-    """Put back files a pack declares read-only, unless the task is about them. Cheaper than another turn."""
+def restore_protected(worktree: Path, base: str, task: dict, changed: list[str], packs: list[Pack]) -> bool:
+    """Put back files a pack declares read-only, unless the task is about them. Cheaper than another turn. Returns whether there were any."""
     names = [f for f in changed if any(f in p.protected for p in packs)
              and scope.normalize(f) not in map(scope.normalize, task.get("scope") or [])]
     for name in names:
         if git.ok(worktree, "cat-file", "-e", f"{base}:{name}"):
             git.run(worktree, "checkout", base, "--", name)
+    return bool(names)
 
 
 def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], logs: Path,
@@ -68,8 +69,8 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
     """Stops at the first gate that blocks. One that could not run (ESCALATE) is recorded and does not."""
     limits, results = config["context"], []
     changed = git.changed_files(worktree, base)
-    restore_protected(worktree, base, task, changed, packs)
-    changed = git.changed_files(worktree, base)
+    if restore_protected(worktree, base, task, changed, packs):
+        changed = git.changed_files(worktree, base)
     on_gate("guard")
     results.append(guard(worktree, base, task, changed, config["limits"]["max_file_mb"]))
     if not gate.passed(results[-1]):
