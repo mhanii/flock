@@ -22,15 +22,10 @@ _STYLE = {"done": "green", "failed": "red", "error": "red", "blocker": "red", "q
           "account": "yellow", "budget": "yellow", "turn": "cyan", "gate": "dim", "fyi": "dim"}
 
 
-def tokens(n: int | None) -> str:
-    n = n or 0
-    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1000 else str(n)
-
-
 def spending(spent: dict) -> str:
     cached = f" ({100 * spent['cached'] / spent['input']:.0f}% en caché)" if spent["input"] else ""
     money = f" · {spent['usd']:.2f} USD" if spent["usd"] else ""
-    return f"{spent['turns']} turnos · {tokens(spent['input'])} entrada{cached} · {tokens(spent['output'])} salida{money}"
+    return f"{spent['turns']} turnos · {io.human_tokens(spent['input'])} entrada{cached} · {io.human_tokens(spent['output'])} salida{money}"
 
 
 def status(session: Session) -> str:
@@ -50,7 +45,7 @@ def status(session: Session) -> str:
     for t in snap["tasks"]:
         text, style = STATUS[t["status"]]
         detail = t["step"] if t["status"] in ("running", "checking") else t["reason"] if t["status"] != "done" else t["summary"]
-        rows.append([t["key"], ui.paint(text, style), t["account"] or "", tokens((t["usage"] or {}).get("input")), io.clip(detail, 70)])
+        rows.append([t["key"], ui.paint(text, style), t["account"] or "", io.human_tokens((t["usage"] or {}).get("input")), io.clip(detail, 70)])
     if rows:
         lines += ["", ui.table(rows, ["TAREA", "ESTADO", "CUENTA", "TOKENS", "DETALLE"])]
     for q in snap["questions"]:

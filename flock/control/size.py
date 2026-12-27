@@ -66,7 +66,7 @@ class Sizing:
 
     def _measure(self, run_id: str, request: str, about: str, stop: threading.Event | None = None, before: list[str] = ()) -> dict:
         """Decide the size of `request` and what the person wants ignored. `about`: what there is now. `before`: their earlier messages.
-        What the person decided about the size is respected."""
+        What the person decided about the size is respected. `measured` says whether a model answered."""
         optional = {rule: text for pack in self.packs for rule, text in (pack.manifest.get("optional_rules") or {}).items()}
         dynamic = "\n\n".join(filter(None, [
             "What can be ignored:\n" + ("\n".join(f"- {rule}: {text}" for rule, text in optional.items()) or "(nothing)"),
@@ -95,7 +95,7 @@ class Sizing:
                 self.store.event("size", f"Va con el proceso completo{reason} Si es solo un retoque: flk size small", run_id)
         for rule in now["ignore"]:
             self.store.event("size", f"No se tendrá en cuenta, como has pedido: {optional[rule]}", run_id)
-        return now
+        return {**now, "measured": bool(said)}
 
     def _promote(self, run_id: str, why: str) -> None:
         """It was not so small. From here on it gets the whole process."""

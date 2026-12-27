@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from flock.common import gate, git, paths
-from flock.control import engine, mail, results
+from flock.control import effort, engine, mail, results, size as sizes
 from tests.helpers import TeamTest, plan, reply, task
 
 READ = ["python", "-c"]
@@ -847,6 +847,73 @@ class Size(TeamTest):
         self.start_engine()
         self.question("plan")
         self.assertEqual(self.events("No he podido medir el cambio%"), 1)
+        self.assertIsNone(self.store.meta(f"effort:{self.store.last_run()['id']}"), "nobody knows what kind of job it is")
+
+
+class Effort(TeamTest):
+    """What jobs like this one usually take, once there are enough of them."""
+
+    def past(self, count, size="small", kind="docs", minutes=12.0, rounds=1, tokens=180_000):
+        for n in range(count):
+            self.store.meta(f"effort:{size}-{kind}-{minutes}-{n}", json.dumps(
+                {"size": size, "kind": kind, "minutes": minutes, "rounds": rounds, "input": tokens - 1000, "cached": 0, "output": 1000}))
+
+    def job(self, run_id):
+        return json.loads(self.store.meta(f"effort:{run_id}") or "{}")
+
+    def test_with_fewer_than_five_alike_it_says_nothing(self):
+        self.past(4)
+        self.past(9, kind="backend")
+        self.assertEqual(effort.forecast(self.store, "small", "docs"), "")
+        self.past(1, minutes=13.0)
+        self.assertEqual(effort.forecast(self.store, "small", "docs"),
+                         "Algo así suele tardar 12 minutos como cambio pequeño, 180k tokens y con una corrección (5 trabajos parecidos)")
+
+    def test_the_other_size_is_said_too_and_only_the_last_twenty_count(self):
+        self.past(30, minutes=500.0)
+        self.past(20, minutes=0.2, rounds=0)
+        self.past(5, size="full", minutes=100.0, rounds=3, tokens=2_000_000)
+        self.assertEqual(effort.forecast(self.store, "small", "docs"),
+                         "Algo así suele tardar menos de un minuto como cambio pequeño, 180k tokens y sin correcciones (20 trabajos parecidos); "
+                         "1h 40m con el proceso completo, 2.0M tokens y con 3 correcciones (5 trabajos parecidos)")
+
+    def test_waiting_does_not_count_and_what_overlaps_counts_once(self):
+        effort.begin(self.store, "r", "full", "docs")
+        for start, end in ((0, 60), (30, 120), (4000, 4060), (5000, None)):
+            self.store.insert("chats", run_id="r", started_at=start, ended_at=end)
+        self.store.insert("gates", ts=150, run_id="r", gate="verify", verdict="PASS", result={"duration_s": 40})
+        effort.finish(self.store, "r")
+        self.assertEqual(self.job("r")["minutes"], 3.5)
+
+    def test_a_job_is_forecast_when_it_starts_and_kept_when_it_ends(self):
+        self.past(5)
+        self.agents(Size.sized(), {"match": "Task: cambio", "write": {"README.md": "buenas\n"}, "reply": reply()})
+        run_id = self.session.start("x", level="L1")
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(len([e for e in self.events("size") if e.startswith("Algo así suele tardar 12 minutos")]), 1)
+        job = self.job(run_id)
+        self.assertEqual((job["size"], job["kind"], job["rounds"]), ("small", "docs", 0))
+        spent = self.store.spent(run_id)
+        self.assertEqual((job["input"], job["output"]), (spent["input"], spent["output"]))
+        self.session.set_size("full")  # Another look at finished work is not what it took.
+        self.assertEqual(self.job(run_id), job)
+
+    def test_one_that_grew_counts_as_what_it_looked_like(self):
+        self.agents(Size.sized(), {"match": "Task: cambio", "write": {f"n{i}.txt": "x\n" * 9 for i in range(6)}, "reply": reply()})
+        run_id = self.session.start("x", level="L1")
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(sizes.read(self.store, run_id)["size"], "full")
+        self.assertEqual(self.job(run_id)["size"], "small")
+        self.assertIn("minutes", self.job(run_id))
+
+    def test_what_changes_size_half_way_is_not_kept(self):
+        run_id = self.session.start("x", level="L1")
+        effort.begin(self.store, run_id, "full", "docs")
+        self.session.set_size("small")
+        effort.finish(self.store, run_id)
+        self.assertEqual(self.job(run_id), {})
 
 
 class Update(TeamTest):

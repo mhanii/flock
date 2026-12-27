@@ -11,7 +11,7 @@ import time
 from flock.budget import routing
 from flock.budget.quota import Quota
 from flock.common import config as cfg, git, io, paths, proc
-from flock.control import direction, engine, mail, plan as plans, projects, size as sizes
+from flock.control import direction, effort, engine, mail, plan as plans, projects, size as sizes
 from flock.control.store import ACTIVE_RUN, Store
 from flock.guards import hooks
 from flock.verify import packs
@@ -263,6 +263,7 @@ class Session:
             return f"Ya iba como {words}."
         if direction.again(self.store, run):
             return f"Sigue como {words}, sobre lo que ya está hecho."
+        effort.mixed(self.store, run["id"])
         if size == "full" and before == "small":
             task = self.store.find_task(run["id"], "cambio")
             if task and run["status"] == "review":  # It was finished: what is missing is that everybody looks at it.

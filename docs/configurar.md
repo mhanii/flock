@@ -155,6 +155,10 @@ flk size full
 Las pruebas y los controles de seguridad son los mismos. Si el cambio acaba tocando mucho más de lo previsto, pasa solo a revisión completa. Para que nunca
 mida nada: `size = "full"` en `[autonomy]`.
 
+Cuando el proyecto ya ha terminado cinco trabajos parecidos (del mismo tamaño y tipo), al empezar te dice cuánto suelen tardar, cuántos tokens gastan y cuántas
+correcciones necesitan, en cada tamaño del que tenga datos. Es el valor central de los veinte últimos y solo cuenta el tiempo en que trabaja alguien: no lo que
+espera por ti, por una cuota o en pausa. Con menos de cinco no dice nada. Tampoco con `size = "full"` en `[autonomy]`, porque entonces no mide las peticiones.
+
 Si dices que algo no te importa ("ignora los fps"), las comprobaciones dejan de devolver el trabajo por eso. Solo vale para lo que el pack permite: nunca para
 errores, credenciales ni archivos protegidos.
 
