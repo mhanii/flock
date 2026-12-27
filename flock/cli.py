@@ -72,7 +72,7 @@ def cmd_run(a) -> int:
     if dirty := s.uncommitted():
         print(ui.paint(f"Aviso: {len(dirty)} archivo(s) sin confirmar en Git. Los agentes no los verán.", "yellow"))
     since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
-    run_id = s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds,
+    run_id = s.start(goal or str(plan.get("summary", "")), level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds,
                      size="small" if a.small else "full" if a.full else None)
     s.ensure_supervisor()
     if s.store.run(run_id)["status"] == "queued":

@@ -52,13 +52,13 @@ class Cli(TeamTest):
         self.assertEqual(json.loads(self.flk("status", "--json"))["run"]["status"], "merged")
 
     def test_a_plan_that_cannot_be_read_is_said_in_words(self):
-        bad = {"roto.json": "{", "lista.json": "[]"}
+        bad = {"roto.json": "{", "lista.json": "[]", "sin-resumen.json": '{"tasks": []}'}
         for name, text in bad.items():
             (self.tmp / name).write_text(text)
         for name in ("no-existe.json", *bad):
             said = self.flk("run", "--plan", str(self.tmp / name), code=1)
             self.assertNotIn("Traceback", said)
-            self.assertIn(name, said)
+            self.assertIn(name if name != "sin-resumen.json" else "El plan no es válido", said)
         self.assertIsNone(self.store.last_run())
 
     def test_an_order_that_is_rejected_does_not_make_a_repository(self):
