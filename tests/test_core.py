@@ -358,6 +358,14 @@ class Adapters(unittest.TestCase):
         self.assertEqual([k for k in main if k.startswith("CLAUDE")], ["CLAUDE_CODE_OAUTH_TOKEN"])
         self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", extra)
 
+    def test_an_account_of_its_own_does_not_pay_with_the_key_of_the_environment(self):
+        """With a key in the environment, Claude Code uses it before the subscription of the account."""
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x", "ANTHROPIC_AUTH_TOKEN": "y"}):
+            main, own = proc.clean_env(), proc.clean_env({"CLAUDE_CONFIG_DIR": "~/otra"})
+            given = proc.clean_env({"CLAUDE_CONFIG_DIR": "~/otra", "ANTHROPIC_API_KEY": "z"})
+        self.assertEqual((main["ANTHROPIC_API_KEY"], given["ANTHROPIC_API_KEY"]), ("x", "z"))
+        self.assertFalse({"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} & set(own))
+
     def test_copilot(self):
         out, steps = self.parse(
             "copilot", {"type": "session.start", "data": {"sessionId": "s"}},

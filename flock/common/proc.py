@@ -27,6 +27,7 @@ _SESSION_VARS = {
 }
 # How some people sign in to Claude Code. An account with its own folder must not inherit another login.
 _SIGN_IN = {"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
+_KEYS = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}  # Nor pay with a key that is not its own.
 _MARK = "FLOCK_CHILD"
 _SESSION_PREFIXES = ("CLAUDE_CODE_", "CURSOR_AGENT", "FLOCK_TASK")
 
@@ -47,9 +48,10 @@ def which(name: str, path: str | None = None) -> str | None:
 
 
 def clean_env(extra: dict | None = None, *, drop_store_aliases: bool = False) -> dict:
+    apart = "CLAUDE_CONFIG_DIR" in (extra or {})
     env = {k: v for k, v in os.environ.items()
-           if k.upper() not in _SESSION_VARS and not k.upper().startswith(_SESSION_PREFIXES)
-           or k.upper() in _SIGN_IN and "CLAUDE_CONFIG_DIR" not in (extra or {})}
+           if k.upper() not in _SESSION_VARS and not k.upper().startswith(_SESSION_PREFIXES) and not (apart and k.upper() in _KEYS)
+           or k.upper() in _SIGN_IN and not apart}
     env["PYTHONUTF8"] = "1"
     if "PATH" in env:
         env["PATH"] = usable_path(env["PATH"])
