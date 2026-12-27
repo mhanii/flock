@@ -105,6 +105,11 @@ class Config(TeamTest):
             menu.automatic(level="L3", permission=None, chosen_packs={}, only=None)
         self.assertEqual(config.read(paths.user_config())["autonomy"], {"level": "L3", "size": "full"})
 
+    def test_the_table_says_who_reviews_when_nobody_was_chosen(self):
+        row = next(line for line in menu.work_table(config.DEFAULTS).splitlines() if line.startswith("Revisar"))
+        self.assertIn("otro proveedor", row)
+        self.assertNotIn("como General", row)
+
     def test_change_one_thing_and_leave_the_rest(self):
         before = self.drive(*self.TOUR, inputs=["n"])
         after = self.drive(DOWN, DOWN, ENTER, DOWN, ENTER, BACK)     # Autonomía -> L2, out

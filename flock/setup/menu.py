@@ -81,7 +81,7 @@ def work_table(config: dict) -> str:
     rows = []
     for kind, title in cfg.WORK.items():
         prefs = config["work"].get(kind, {})
-        usual = "todas las cuentas" if kind == "general" else "como General"
+        usual = "todas las cuentas" if kind == "general" else "mejor de otro proveedor" if kind == "review" else "como General"
         hard = "" if kind in ("plan", "review") else _chain(prefs.get("advanced", [])) or ui.paint("con más esfuerzo", "dim")
         then = "" if kind == "general" else "espera" if prefs.get("only") else "sigue con General"
         rows.append([title, _chain(prefs.get("normal", [])) or ui.paint(usual, "dim"), hard, then])
