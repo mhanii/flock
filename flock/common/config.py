@@ -84,7 +84,8 @@ def read(path: Path) -> dict:
     try:
         return tomllib.loads(raw.decode("utf-8-sig"))
     except UnicodeDecodeError as exc:
-        raise ValueError(f"{path} no es texto UTF-8 (línea {raw.count(b'\n', 0, exc.start) + 1}). Ábrelo en tu editor y guárdalo con la codificación UTF-8") from exc
+        line = raw.count(b"\n", 0, exc.start) + 1
+        raise ValueError(f"{path} no es texto UTF-8 (línea {line}). Ábrelo en tu editor y guárdalo con la codificación UTF-8") from exc
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"{path} no es un TOML válido{_explain(str(exc))}") from exc
 
