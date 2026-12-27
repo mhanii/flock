@@ -2,13 +2,10 @@
 from __future__ import annotations
 
 import copy
-<<<<<<< HEAD
-import itertools
-=======
 import difflib
+import itertools
 import json
 import math
->>>>>>> d8215db (wip: ajustes, sin revisar)
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
@@ -390,21 +387,12 @@ def validate(config: dict) -> list[str]:
             if name != "kinds" and isinstance(default, dict) and not isinstance(config[name], dict)]
     if out:
         return out  # The rest speaks of them.
-<<<<<<< HEAD
-    out = [f"{name}.{key} debe ser un número" for name in ("quota", "limits") for key, default in DEFAULTS[name].items()
-           if type(default) in (int, float) and type(config[name][key]) not in (int, float)]
-    if out:
-        return out
-=======
-    if wrong := [name for name, usual in DEFAULTS.items() if isinstance(usual, dict) and not isinstance(config[name], dict)]:
-        return [f"{name} es una tabla: escribe [{name}]" for name in wrong]
     if not isinstance(config["profile"], str):
         out.append("profile debe ser el nombre de un perfil, entre comillas")
     for name, (least, most, whole) in _NUMBERS.items():
         section, _, key = name.partition(".")
         if not _is_number(value := config[section].get(key)) or not least <= value <= most or whole and value != int(value):
             out.append(f"{name} debe ser un número{' entero' if whole else ''} de {least} a {most}, sin comillas")
->>>>>>> d8215db (wip: ajustes, sin revisar)
     if not isinstance(config["instructions"], dict) or set(config["instructions"]) != set(DEFAULTS["instructions"]) or not all(
             isinstance(v, str) for v in config["instructions"].values()):
         out.append("instructions solo tiene worker, planner y reviewer, cada una con la ruta de un archivo")
@@ -427,10 +415,8 @@ def validate(config: dict) -> list[str]:
         out.append("view.window debe ser true o false")
     if not isinstance(config["context"].get("skills"), bool):
         out.append("context.skills debe ser true o false")
-<<<<<<< HEAD
     if not isinstance(config["context"].get("learn"), bool):
         out.append("context.learn debe ser true o false")
-=======
     if not isinstance(config["github"].get("enabled"), bool):
         out.append("github.enabled debe ser true o false, sin comillas")
     for section, key in (("github", "device"), ("verify", "image")):
@@ -439,7 +425,6 @@ def validate(config: dict) -> list[str]:
     out += [f'packs.{name} debe ser el nombre de una variante, p. ej. "full", u "off"' for name, variant in config["packs"].items() if not isinstance(variant, (str, bool))]
     out += [f"pricing.{name} debe ser una tabla con {', '.join(PRICES)}, en USD y de 0 en adelante" for name, rates in config["pricing"].items()
             if not isinstance(rates, dict) or not all(_is_number(rates.get(k, 0)) and rates.get(k, 0) >= 0 for k in PRICES)]
->>>>>>> d8215db (wip: ajustes, sin revisar)
     if config["quota"].get("strategy") not in ("priority", "balance"):
         out.append("quota.strategy debe ser priority o balance")
     if config["verify"].get("runner") not in ("host", "docker"):

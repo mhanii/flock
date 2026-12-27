@@ -708,11 +708,7 @@ def cmd_pack(a) -> int:
     from flock.verify import packs
     project = _root() if a.project else None
     if a.project and project is None:
-<<<<<<< HEAD
-        raise ValueError("Esta carpeta no es un proyecto. Ejecuta: flk init")
-=======
         raise ValueError(_why_not() or "Esta carpeta no es un proyecto. Ejecuta: flk init")
->>>>>>> 01e1863 (wip: entorno, sin revisar)
     if a.action == "list":
         active = cfg.load(_root())["packs"]
         for name, (_, m) in packs.available().items():
@@ -774,11 +770,7 @@ def cmd_skill(a) -> int:
 def cmd_guard(a) -> int:
     from flock.guards import hooks
     if _root() is None:
-<<<<<<< HEAD
-        raise ValueError("Esta carpeta no es un repositorio Git. Ejecuta: flk init")
-=======
         raise ValueError(_why_not() or "Esta carpeta no es un repositorio Git: no hay cambios que revisar")
->>>>>>> 01e1863 (wip: entorno, sin revisar)
     errors, warnings = hooks.check_staged(Path.cwd())
     for text in warnings:
         print(f"Aviso: {text}", file=sys.stderr)
