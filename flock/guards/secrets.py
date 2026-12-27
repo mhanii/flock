@@ -86,12 +86,12 @@ def scan_diff(diff: str) -> list[dict]:
     return out
 
 
-def scan_binary(cwd: Path, *change: str) -> list[dict]:
+def scan_binary(cwd: Path, *change: str, most: float = MAX_BYTES) -> list[dict]:
     """Credentials in the files that a diff leaves out as binary: UTF-16 text, or marked with -diff in .gitattributes."""
     top, out = Path(git.out(cwd, "rev-parse", "--show-toplevel")), []
     stat = git.run(top, "diff", *change, "--no-renames", "--numstat", "-z").stdout.split("\0")
     names = [s[4:] for s in stat if s.startswith("-\t-\t")]
-    names = [n for n in names if (top / n).is_file() and (top / n).stat().st_size <= MAX_BYTES]
+    names = [n for n in names if (top / n).is_file() and (top / n).stat().st_size <= most]
     for i in range(0, len(names), 100):  # Windows limits the length of a command.
         diff = git.run(top, "diff", *change, "--text", "-U0", "--no-color", "--no-ext-diff", *git.PREFIXES, "--", *(f":(literal){n}" for n in names[i:i + 100])).stdout
         out += [hit for hit in scan_diff(diff) if hit["severity"] == "P0"]

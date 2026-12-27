@@ -27,12 +27,12 @@ MAX_DIFF = 30_000
 KIND = "lesson"
 SAVE, DISCARD = "guardar", "no guardar"
 
-RUBRIC = """A job of a team of coding agents has ended. You find out what the person had to correct, so that the next job does not make the same mistake.
+RUBRIC = """A job of a team of agents has ended. You find out what the person had to correct, so that the next job does not make the same mistake.
 You do not do any work. Do not run commands and do not open files.
 
 - Learn only from what the person said or changed by hand, never from your own taste.
 - A rule is for other jobs of this project. What only made sense in this one gives no rule: a typo, a piece of data, something new that they
-  thought of later, a change of mind. Code that they went on writing is not a correction. Most jobs teach nothing: then `rules` is empty.
+  thought of later, a change of mind. What they went on adding is not a correction. Most jobs teach nothing: then `rules` is empty.
 - At most 2 rules, and only one if they say the same. Do not repeat a rule that there already is.
 - rule: what to do or to avoid from now on, in the person's language, in one sentence of at most 200 characters. Concrete enough for
   somebody else to say whether it is met. No wider than what they corrected.
@@ -118,7 +118,7 @@ def _by_hand(root: Path, run: dict, end: str | None) -> tuple[str, list[str]]:
 
 
 def _diff(root: Path, *args: str) -> str:
-    return git.run(root, "diff", "--no-color", "--no-ext-diff", "--no-renames", *args, check=False).stdout
+    return git.run(root, "diff", "--no-color", "--no-ext-diff", *git.PREFIXES, "--no-renames", *args, check=False).stdout
 
 
 def _merged_before(store, run: dict) -> dict | None:
@@ -145,7 +145,7 @@ def _history(store, run: dict) -> tuple[str, str]:
         return "", ""
     span = f"{run['base_sha']}..{tip}"
     aside = [f":(exclude,icase)*{end}" for end in review._NOISE]
-    steps = git.run(store.root, "log", "--reverse", "--no-merges", "-p", "--no-color", "--no-ext-diff", "--no-renames", "--format=commit: %s", span, "--", ".", *aside,
+    steps = git.run(store.root, "log", "--reverse", "--no-merges", "-p", "--no-color", "--no-ext-diff", *git.PREFIXES, "--no-renames", "--format=commit: %s", span, "--", ".", *aside,
                     check=False).stdout
     return steps, _diff(store.root, span, "--", ".", *aside)
 
@@ -311,7 +311,8 @@ class Learning:
 
     def _excused(self, task: dict) -> frozenset[str]:
         """Rules that have already sent this task back enough times. Its author insists, and may be doing what the person asked for."""
-        seen = [i["rule"] for g in self.store.all("SELECT result FROM gates WHERE task_id=? AND gate=? AND verdict='FAIL'", task["id"], checks.NAME)
+        since = float(self.store.meta(f"respecified:{task['id']}") or 0)  # With other instructions it starts again.
+        seen = [i["rule"] for g in self.store.all("SELECT result FROM gates WHERE task_id=? AND gate=? AND verdict='FAIL' AND ts>?", task["id"], checks.NAME, since)
                 for i in g["result"]["issues"] if i["severity"] == "P0"]
         return frozenset(rule for rule in seen if seen.count(rule) >= STRIKES)
 
@@ -319,6 +320,8 @@ class Learning:
         """What was let through is said where the person decides: in the summary of the task."""
         for i in (i for res in results if res["gate"] == checks.NAME for i in res["issues"] if i["severity"] == "P2"):
             said = f"No cumple una regla aprendida, y su autor insiste: {i['message']}"
+            if said in (task["summary"] or ""):
+                continue  # The same work, checked again after a pause.
             self.store.event("learn", f"{task['key']}: {said}", task["run_id"], task["id"])
             task["summary"] = f"{task['summary']}\n{said}"
             self.store.update("tasks", task["id"], summary=task["summary"])

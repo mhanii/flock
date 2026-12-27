@@ -88,7 +88,7 @@ class Hub:
                 working.append({k: t[k] for k in ("key", "title", "status", "step", "account", "model", "started_at")})
         last = store.one("SELECT ts, kind, text FROM events WHERE run_id=? ORDER BY id DESC LIMIT 1", run["id"])
         return {"run": {k: run[k] for k in ("id", "title", "status", "level", "created_at", "finished_at", "base_branch")}, "tasks": counts, "working": working,
-                "questions": [{k: q[k] for k in ("id", "kind", "type", "sender", "text", "options", "created_at")} for q in mail.open_questions(store, run["id"])],
+                "questions": [{k: q[k] for k in ("id", "kind", "type", "sender", "text", "options", "created_at")} for q in mail.open_questions(store)],
                 "queue": len(store.queue()), "supervisor": store.supervisor_alive(), "last": last, "spent": store.spent(run["id"]),
                 "moved_at": last["ts"] if last else run["created_at"]}
 

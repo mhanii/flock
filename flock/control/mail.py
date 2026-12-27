@@ -138,9 +138,10 @@ def close(store: Store, message_id: str, answer: str) -> dict:
 
 
 def cancel_questions(store: Store, run_id: str, task_id: str | None = None, *, alerts: bool = False) -> None:
-    """With `alerts`, also those of a job that has ended: they must not stop the next one."""
+    """With `alerts`, also those of a job that has ended: they must not stop the next one.
+    A rule that was proposed is for other jobs: it goes on waiting for its answer whatever happens to this one."""
     store.execute("UPDATE messages SET closed_at=?, answer='' WHERE run_id=? AND (type='question' OR ? AND type='blocker') AND closed_at IS NULL "
-                  "AND (? IS NULL OR task_id=?)", time.time(), run_id, alerts, task_id, task_id)
+                  "AND kind IS NOT 'lesson' AND (? IS NULL OR task_id=?)", time.time(), run_id, alerts, task_id, task_id)
 
 
 def tell_human(store: Store, *, run_id: str | None, text: str, sender: str = "flock") -> None:

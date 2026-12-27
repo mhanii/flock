@@ -131,7 +131,10 @@ class Engine(Sizing, Directing, Learning, Replanning):
             self._stop_jobs(lambda key: not key.startswith(("quota", "final:", "learn:")), "pause")
             return bool(self.jobs) or self.store.has_timers()
         if run["status"] == "planning" and any(k.startswith("task:") for k in self.jobs):  # It was a small change and it no longer is, or the plan is made again.
-            self._stop_jobs(lambda key: key.startswith("task:"), "cancel")
+            # When it is made again, a check goes on until it ends: stopped, it would only begin again, for ever.
+            whole = not self._again(run["id"])["open"]
+            going = {f"task:{t['id']}" for t in self.store.tasks(run["id"]) if t["status"] == "running"}
+            self._stop_jobs(lambda key: key in going or whole and key.startswith("task:"), "cancel")
         elif run["status"] == "planning" and f"plan:{run['id']}" not in self.jobs:
             if self._ready_to_plan(run):
                 self._spawn(f"plan:{run['id']}", self._plan, run["id"])
@@ -177,6 +180,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
                     self._stay(ident, f" {text}.")
                 else:
                     self._direction(ident, {"status": "none"})
+            elif kind == "plan" and self._again(ident)["open"]:
+                self._no_new_plan(self.store.run(ident), text)
             else:
                 run_id = ident
                 self.store.update("runs", run_id, status="failed", finished_at=time.time(), summary=text)
@@ -208,8 +213,10 @@ class Engine(Sizing, Directing, Learning, Replanning):
 
     def recover(self) -> None:
         """Pick up where a previous supervisor left off."""
-        for chat in self.store.all("SELECT id FROM chats WHERE ended_at IS NULL"):
-            self.store.close_chat(chat["id"], "interrupted")
+        learning = any(key.startswith("learn:") for key in self.jobs)  # It goes on while the next job begins.
+        for chat in self.store.all("SELECT id, kind FROM chats WHERE ended_at IS NULL"):
+            if not (learning and chat["kind"] == "learn"):
+                self.store.close_chat(chat["id"], "interrupted")
         run = self.store.active_run()
         if not run:
             return
@@ -654,7 +661,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
         done, taken = self._closed_keys(run_id) if again else (set(), set())
         if again:
             extra = f"{self._replan_notes(run_id)}\n\n{extra}".strip()
-        form, most = plans.form(self.config, self.root), self.config["limits"]["max_tasks"]
+        most = max(self.config["limits"]["max_tasks"], len(self._left_to_do(run_id)) if again else 0)
+        form = plans.form(self.config, self.root, most)
         prompt = context.planner(
             run["goal"], repo_map=repo_map.build(tree, max_chars=int(self.config["context"]["repo_map_chars"])),
             env=self._environment(), roles=roles, packs=self.packs, always=self.config["verify"]["commands"], notes=extra,
@@ -1428,7 +1436,7 @@ def close_run(store: Store, run: dict, status: str, summary: str) -> None:
         if status == "cancelled":  # What `reopen` needs to undo it.
             store.meta(f"before:{run['id']}", json.dumps({
                 "status": store.meta(f"paused:{run['id']}") if run["status"] == "paused" else run["status"],
-                "tasks": {t["id"]: t["status"] for t in store.tasks(run["id"])}, "questions": [q["id"] for q in mail.open_questions(store, run["id"])]}))
+                "tasks": {t["id"]: t["status"] for t in store.tasks(run["id"])}, "questions": [q["id"] for q in mail.open_questions(store, run["id"]) if q["kind"] != lessons.KIND]}))
         store.update("runs", run["id"], status=status, summary=summary, finished_at=time.time())
         mail.cancel_questions(store, run["id"], alerts=True)
         for t in store.tasks(run["id"]):
