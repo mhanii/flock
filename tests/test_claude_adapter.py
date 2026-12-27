@@ -47,3 +47,12 @@ class Stream(unittest.TestCase):
         out = parse(ended("API Error: 529 Overloaded", 529), ended("final answer"))
         self.assertEqual((out.text, out.error, out.status), ("final answer", "", 0))
         self.assertEqual(parse(ended("waiting"), ended("API Error: 529 Overloaded", 529)).status, 529, "but the last one does")
+
+    def test_only_the_conversation_itself_says_how_long_it_is(self):
+        """After a limit it said 0, and a very long conversation was never started afresh."""
+        refused = said("You've hit your weekly limit", model="<synthetic>", tokens=0)
+        out = parse(said("working", tokens=150_000), said("found it", inside="toolu_1", tokens=20_000), refused)
+        self.assertEqual(out.usage.context_tokens, 150_000)
+
+    def test_the_words_of_a_subagent_are_not_the_answer(self):
+        self.assertEqual(parse(said("mine"), said("found it", inside="toolu_1"), ended("")).text, "mine")

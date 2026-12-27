@@ -185,14 +185,17 @@ class Claude(Stream):
             self.out.session_id = e["session_id"]
         if kind == "assistant":
             step, message = None, e.get("message") or {}
+            own = not e.get("parent_tool_use_id")  # Otherwise, one of its subagents speaks.
             if message.get("id") and isinstance(message.get("usage"), dict):
                 u = self.messages[message["id"]] = message["usage"]
-                self.out.usage.context_tokens = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                read = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                if own and read:  # An error comes as a message that read nothing.
+                    self.out.usage.context_tokens = read
             for block in (e.get("message") or {}).get("content") or []:
                 if not isinstance(block, dict):
                     continue
                 if block.get("type") == "text" and block.get("text"):
-                    self.out.text = block["text"]
+                    self.out.text = block["text"] if own else self.out.text
                 elif block.get("type") == "tool_use":
                     step = f"{block.get('name') or 'tool'}: {_detail(block.get('input'))}"
             return step
