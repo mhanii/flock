@@ -115,13 +115,16 @@ def list_roles(root: Path | None = None) -> dict[str, str]:
     return {n: load_role(n, root or Path("."))["title"] for n in names}
 
 
-def environment(root: Path) -> str:
+def environment(root: Path, runner: str = "host") -> str:
     """What verify commands can use here. Saves the planner and the workers from guessing."""
+    # The .venv of the project is a program of the project. Who wants its checks in Docker does not want it run here.
+    where = paths.user_home() if runner == "docker" else root
     found = [t for t in ("git", "node", "npm", "pnpm", "yarn", "bun", "deno", "cargo", "go", "java", "dotnet", "uv", "docker")
              if proc.which(t)]
     version, *modules = proc.run(
-        ["python", "-c", "import sys, importlib.util as u;print('%d.%d' % sys.version_info[:2], *[m for m in ('pytest','ruff',"
-                         "'mypy','flask','fastapi','django') if u.find_spec(m)])"], cwd=root, timeout=20).output.split() or ["?"]
+        # Without the current folder, or a file of the project called importlib would be run instead of Python's.
+        ["python", "-c", "import sys;sys.path[:]=[p for p in sys.path if p];import importlib.util as u;print('%d.%d' % sys.version_info[:2], *[m for m in ('pytest','ruff',"
+                         "'mypy','flask','fastapi','django') if u.find_spec(m)])"], cwd=where, timeout=20).output.split() or ["?"]
     return (f"{platform.system()}; python {version} (call it `python`) with "
             f"modules: {', '.join(modules) or 'standard library only, so use unittest'}; on PATH: {', '.join(found)}"
             + ("; files are UTF-8, so in PowerShell use -Encoding utf8 to read and write them" if proc.WINDOWS else ""))

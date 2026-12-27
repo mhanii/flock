@@ -599,7 +599,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         return folder
 
     def _environment(self) -> str:
-        self.env = self.env or context.environment(self.root)
+        self.env = self.env or context.environment(self.root, self.config["verify"]["runner"])
         return self.env
 
     def _integration(self, run: dict) -> Path:

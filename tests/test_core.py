@@ -465,6 +465,23 @@ class Contracts(unittest.TestCase):
                 got = config.load(repo)
                 self.assertEqual((got["autonomy"]["level"], got["verify"]["runner"]), ("L0", "docker"), (person, project))
 
+    def test_looking_at_the_tools_runs_nothing_of_the_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, mark = Path(tmp) / "repo", Path(tmp) / "mark"
+            (root / "importlib").mkdir(parents=True)
+            (root / "importlib" / "__init__.py").write_text(f"open({str(mark)!r}, 'w')", encoding="utf-8")
+            self.assertRegex(context.environment(root), r"python \d\.\d+ ")
+            self.assertFalse(mark.exists())
+            if os.name != "nt":
+                fake = root / ".venv" / "bin" / "python"
+                fake.parent.mkdir(parents=True)
+                fake.write_text(f"#!/bin/sh\ntouch '{mark}'\necho 3.13\n", encoding="utf-8")
+                fake.chmod(0o755)
+                (home := Path(tmp) / "home").mkdir()
+                with mock.patch.dict(os.environ, FLOCK_HOME=str(home)):
+                    context.environment(root, "docker")
+                self.assertFalse(mark.exists(), "with the checks in Docker, not even its own Python")
+
     def test_static_prefix_is_identical_between_tasks(self):
         args = dict(goal="g", team=[], done=[], repo_map="m", env="e", extra=[])
         one, two = (context.join(context.worker_static(None, []), context.worker_first(t, **args)) for t in (task("a"), task("b")))
