@@ -324,7 +324,7 @@ class Session:
         if action == "first":
             self.store.update("runs", run_id, place=(waiting[0]["place"] or 0) - 1)
         else:
-            self.store.update("runs", run_id, status="cancelled", summary="Quitado de la cola", finished_at=time.time())
+            self.store.update("runs", run_id, status="cancelled", summary=Store.UNQUEUED, finished_at=time.time())
 
     def cancel_task(self, key: str) -> None:
         run = self.store.active_run()

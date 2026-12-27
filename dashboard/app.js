@@ -22,10 +22,16 @@ const DIFFICULTY = { normal: "Normal", advanced: "Avanzado" };
 const TITLES = { plan: "Aprueba el plan", direction: "Elige la dirección visual", merge: "Listo para fusionar", budget: "Presupuesto agotado", worker: "Un agente te pregunta",
   delivery: "Revisa esta entrega", stalled: "Un agente está atascado", alert: "Alerta" };
 const OPEN = ["planning", "awaiting_plan", "running", "review"];
+const BUSY = [...OPEN, "paused"];
+const FILES = 8, JOBS = 5, LINES = 2000;  // What is shown before asking for the rest.
 
 let state = null;
 let flow = location.hash.replace("#/", "");
 let selected = null;
+let viewed = null;  // An earlier job. Without it, the last one.
+let adding = "";  // The form that is open: "work" or "project".
+const all = new Set();  // The long lists that are shown whole.
+let found = { key: "", data: null, pictures: [], open: null, text: "" };  // The results on screen.
 const drafts = new Map();
 const drawn = new Map();
 
@@ -73,10 +79,11 @@ async function api(path, body) {
 
 async function act(body, done) {
   try {
-    await api("/api/action", { id: flow, ...body, ...(body.action === "answer" ? { question: body.id, id: flow } : {}) });
-    if (done) toast(done);
+    const answer = await api("/api/action", { id: flow, ...body, ...(body.action === "answer" ? { question: body.id, id: flow } : {}) });
+    if (body.action === "start") { drafts.delete("goal"); adding = ""; viewed = null; }
+    if (done) toast(answer.queued ? "En cola: empieza solo cuando termine el trabajo abierto" : done);
     await refresh();
-    return true;
+    return answer;
   } catch (error) {
     toast(error.message);
     return false;
@@ -107,7 +114,11 @@ function field(id, label, placeholder, rows = 1) {
 
 // ---------------------------------------------------------------- header
 function controls(run) {
-  if (!run || !OPEN.includes(run.status)) return [];
+  if (!run || viewed) return [];
+  const go = (text, done) => h("button", { type: "button", id: "go", class: "ink", onclick: () => act({ action: "resume" }, done) }, text);
+  if (run.status === "cancelled") return [go("Reabrir", "Reabierto donde estaba")];
+  if (run.status === "paused") return [go("Continuar", "Continúa donde estaba"), h("button", { type: "button", onclick: stop }, "Parar")];
+  if (!OPEN.includes(run.status)) return [];
   return [
     h("div", { class: "level", role: "group", "aria-label": "Autonomía" }, Object.entries(LEVELS).map(([level, title]) =>
       h("button", { type: "button", title, "aria-label": `${level}. ${title}`, "aria-pressed": String(run.level === level),
@@ -115,9 +126,14 @@ function controls(run) {
     run.size && h("div", { class: "level", role: "group", "aria-label": "Tamaño" }, Object.entries(SIZES).map(([size, [word, title]]) =>
       h("button", { type: "button", title, "aria-label": title, "aria-pressed": String(run.size === size),
         onclick: () => act({ action: "size", size }, title) }, word))),
+    halted(run, state.supervisor) ? go("Continuar", "Flock vuelve a estar en marcha")
+      : h("button", { type: "button", id: "pause", title: "Nadie gasta más y nada se pierde", onclick: () => act({ action: "pause" }, "En pausa. Nada se pierde.") }, "Pausar"),
     h("button", { type: "button", onclick: stop }, "Parar"),
   ].filter(Boolean);
 }
+
+/** There is work to do and nobody is on it: the computer was restarted, for example. */
+const halted = (run, supervisor) => ["planning", "running"].includes(run.status) && !supervisor;
 
 let armed = 0;
 function stop(event) {
@@ -254,16 +270,19 @@ function row(task) {
 }
 
 function work() {
-  const { run, tasks, questions, spent } = state;
-  if (!run) {
-    return [h("h1", {}, "¿Qué construimos?"), h("p", { class: "state" }, "Reparte un objetivo entre tus agentes y comprueba el resultado con código."),
-      newWork("Describe el resultado que quieres")];
+  const { run, tasks, questions, spent, broken } = state;
+  if (broken) {
+    return [h("h1", {}, state.project), h("p", { class: "state" }, broken),
+      h("p", { class: "row" }, h("button", { type: "button", onclick: () => act({ action: "forget" }, "Quitado de la lista. Sus archivos siguen donde estaban.") }, "Quitar de la lista"))];
   }
+  if (!flow) return [h("h1", {}, "Aún no hay proyectos"), h("p", { class: "state" }, "Añade la carpeta de uno, o empieza en una terminal con: flk run")];
+  if (!run) return [h("h1", {}, "¿Qué construimos?"), h("p", { class: "state" }, "Reparte un objetivo entre tus agentes y comprueba el resultado con código.")];
   const cached = spent.input ? `, ${Math.round((100 * spent.cached) / spent.input)}% de la entrada en caché` : "";
   const cost = spent.usd ? ` · ${spent.usd.toFixed(2)} USD` : "";
   const parts = [
+    viewed && h("p", { class: "back" }, h("button", { type: "button", id: "back", class: "quiet", onclick: () => look(null) }, "← Volver al trabajo actual")),
     h("h1", {}, run.title || run.goal),
-    h("p", { class: "state" }, h("strong", {}, RUN[run.status]), spent.turns ? ` · ${spent.turns} turnos${cached}${cost}` : ""),
+    h("p", { class: "state" }, h("strong", {}, halted(run, state.supervisor) ? "Detenido" : RUN[run.status]), spent.turns ? ` · ${spent.turns} turnos${cached}${cost}` : ""),
     questions.map(need),
   ];
   if (tasks.length) {
@@ -274,9 +293,160 @@ function work() {
   }
   if (!OPEN.includes(run.status)) {
     if (run.summary) parts.push(h("p", { class: "result" }, run.summary));
-    parts.push(h("div", { class: "new-later" }, newWork("Siguiente trabajo")));
   }
   return parts.flat();
+}
+
+// ---------------------------------------------------------------- results
+/** Ask for them only when the job moves on: it reads the whole branch. */
+async function fetchResults() {
+  const { run, tasks } = state;
+  const key = run ? [flow, run.id, run.status, tasks.filter((t) => t.status === "done").length].join("/") : "";
+  if (key === found.key) return;
+  const same = run && found.key.startsWith(`${flow}/${run.id}/`);
+  const before = found.pictures;
+  found = same ? { ...found, key, open: null, text: "" } : { key, data: null, pictures: [], open: null, text: "" };
+  if (!same) before.forEach((p) => URL.revokeObjectURL(p.url));
+  if (!run) return;
+  const ask = `id=${flow}&run=${run.id}`;
+  try {
+    const data = await api(`/api/results?${ask}`);
+    if (found.key !== key) return;
+    found.data = data;
+    render();
+    const pictures = (await Promise.all(data.pictures.map(async (p) => {
+      const response = await fetch(`/api/picture?${ask}&path=${encodeURIComponent(p.path)}`, { headers: { "X-Flock-Token": token } });
+      return response.ok ? { ...p, url: URL.createObjectURL(await response.blob()) } : null;
+    }))).filter(Boolean);
+    if (found.key !== key) { pictures.forEach((p) => URL.revokeObjectURL(p.url)); return; }
+    if (same) before.forEach((p) => URL.revokeObjectURL(p.url));
+    found.pictures = pictures;
+    render();
+  } catch (error) {
+    if (found.key === key) toast(error.message);
+  }
+}
+
+/** One file, or every change when there is no name. */
+async function openFile(file) {
+  const name = file ? file.name : "";
+  if (found.open === name) { found.open = null; render(); return; }
+  const { key } = found;
+  const whole = file && file.document && file.added;
+  try {
+    const { text } = await api(`/api/${whole ? "file" : "diff"}?id=${flow}&run=${state.run.id}${file ? `&name=${encodeURIComponent(name)}` : ""}`);
+    if (found.key !== key) return;
+    Object.assign(found, { open: name, text, whole: Boolean(whole) });
+    render();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function reader() {
+  const lines = found.text.split("\n");
+  const tone = (line) => (/^(\+\+\+|---|diff |index )/.test(line) ? "file" : line[0] === "+" ? "more" : line[0] === "-" ? "less" : line.startsWith("@@") ? "file" : null);
+  return h("pre", { class: "reader", tabindex: "0", "aria-label": found.open || "Todos los cambios" },
+    found.whole ? found.text : lines.slice(0, LINES).map((line) => h("span", { class: tone(line) }, `${line}\n`)),
+    !found.whole && lines.length > LINES && h("span", { class: "file" }, `Hay ${lines.length - LINES} líneas más.`));
+}
+
+function results() {
+  const { data, pictures, open } = found;
+  const trials = state.trials || [];
+  if (!data || !(data.files.length || pictures.length || trials.length)) return [];
+  const shown = all.has("files") ? data.files : data.files.slice(0, FILES);
+  return [
+    h("h2", {}, "Resultados"),
+    trials.length > 0 && h("ul", { class: "trials" }, trials.map((t) => h("li", {},
+      h("a", { href: t.url, target: "_blank", rel: "noopener noreferrer" }, `Probar ${t.name || `el prototipo ${t.choice}`}`), t.chosen && h("span", { class: "muted" }, " · el elegido")))),
+    pictures.length > 0 && h("ul", { class: "pictures" }, pictures.map((p) => h("li", {},
+      h("a", { href: p.url, target: "_blank", rel: "noopener" }, h("img", { src: p.url, alt: `${p.task}, ${p.name}` })), h("span", { class: "muted" }, p.task)))),
+    data.files.length > 0 && h("ul", { class: "files" }, shown.map((f, n) => h("li", {},
+      h("button", { type: "button", id: `file-${n}`, "aria-expanded": String(open === f.name), onclick: () => openFile(f) },
+        h("span", { class: "name" }, f.name), h("span", { class: "num muted" }, f.added === null ? "binario" : `+${f.added} −${f.removed}`)),
+      open === f.name && reader()))),
+    data.files.length > 0 && h("div", { class: "row" }, more("files", data.files.length, FILES, "archivos"),
+      h("button", { type: "button", id: "diff", class: "quiet", "aria-expanded": String(open === ""), onclick: () => openFile(null) }, open === "" ? "Ocultar los cambios" : "Ver todos los cambios juntos")),
+    open === "" && reader(),
+  ];
+}
+
+const more = (list, count, limit, what) => count > limit && !all.has(list)
+  && h("button", { type: "button", id: `more-${list}`, class: "quiet", onclick: () => { all.add(list); render(); } }, `Ver los ${count} ${what}`);
+
+// ---------------------------------------------------------------- what comes next, and what came before
+function next() {
+  const { run, queue: waiting, broken } = state;
+  if (!flow || broken || viewed) return [];
+  const busy = run && BUSY.includes(run.status);
+  const list = waiting.length > 0 && [h("h2", {}, "En cola"), h("ol", { class: "queue" }, waiting.map((job, n) => h("li", {},
+    h("span", { class: "name", title: job.goal }, job.title),
+    n > 0 && h("button", { type: "button", id: `first-${job.id}`, class: "quiet", "aria-label": `Poner primero: ${job.title}`, onclick: () => act({ action: "first", run: job.id }, "Será el siguiente") }, "Poner primero"),
+    h("button", { type: "button", id: `remove-${job.id}`, class: "quiet", "aria-label": `Quitar de la cola: ${job.title}`, onclick: () => act({ action: "remove", run: job.id }, "Quitado de la cola") }, "Quitar"))))];
+  if (!busy) return [list, newWork(run ? "Siguiente trabajo" : "Describe el resultado que quieres")].flat();
+  if (adding === "work") return [list, newWork("Siguiente trabajo. Empezará solo cuando termine el abierto"), h("button", { type: "button", id: "no-work", class: "quiet", onclick: () => show("") }, "Dejarlo")].flat();
+  return [list, h("p", { class: "row" }, h("button", { type: "button", id: "add-work", onclick: () => show("work", "goal") }, "Añadir otro trabajo a la cola"))].flat();
+}
+
+function past() {
+  const now = state.flows.find((f) => f.id === flow)?.run?.id;
+  const jobs = (state.history || []).filter((job) => job.id !== now);
+  if (!jobs.length) return [];
+  const day = (ts) => new Date(ts * 1000).toLocaleDateString("es", { day: "numeric", month: "short" });
+  return [h("h2", {}, "Trabajos anteriores"), h("ol", { class: "past" }, (all.has("jobs") ? jobs : jobs.slice(0, JOBS)).map((job) => h("li", {},
+    h("button", { type: "button", id: `job-${job.id}`, "aria-current": viewed === job.id ? "true" : null, onclick: () => look(job.id) },
+      h("span", { class: "name" }, job.title), h("span", { class: "muted" }, `${RUN[job.status] || job.status} · ${day(job.created_at)}`))))),
+    more("jobs", jobs.length, JOBS, "trabajos")];
+}
+
+function look(run) {
+  viewed = run;
+  selected = null;
+  refresh().then(() => window.scrollTo(0, 0)).catch((error) => toast(error.message));
+}
+
+function show(form, focus) {
+  adding = form;
+  render();
+  if (focus) $(focus)?.focus();
+}
+
+// ---------------------------------------------------------------- projects
+/** [what to say of it, tone] */
+function mood(f) {
+  if (!f.here) return ["No encuentro su carpeta", "bad"];
+  if (f.error) return ["No se puede abrir", "bad"];
+  const wait = f.queue ? ` · ${f.queue} en cola` : "";
+  if (f.questions.length) return [`${f.questions.length > 1 ? `${f.questions.length} preguntas te esperan` : "Te espera a ti"}${wait}`, "you"];
+  if (!f.run) return [`Sin trabajos${wait}`, ""];
+  if (halted(f.run, f.supervisor)) return [`Detenido${wait}`, "bad"];
+  const count = Object.values(f.tasks).reduce((a, b) => a + b, 0);
+  const done = f.run.status === "running" && count ? ` · ${f.tasks.done || 0} de ${count}` : "";
+  return [`${RUN[f.run.status]}${done}${wait}`, f.run.status === "failed" ? "bad" : ""];
+}
+
+function rail(flows) {
+  const add = async (event) => {
+    event.preventDefault();
+    const path = (drafts.get("path") || "").trim();
+    if (!path) { $("path").focus(); return; }
+    const answer = await act({ action: "add", path }, "Proyecto añadido");
+    if (!answer) return;
+    drafts.delete("path");
+    show("");
+    location.hash = `#/${answer.id}`;
+  };
+  const sorted = [...flows].sort((a, b) => Boolean(b.questions.length) - Boolean(a.questions.length));
+  return [h("h2", {}, "Proyectos"),
+    h("ul", {}, sorted.map((f) => {
+      const [text, tone] = mood(f);
+      return h("li", {}, h("a", { href: `#/${f.id}`, id: `flow-${f.id}`, title: f.path, "aria-current": f.id === flow ? "page" : null, onclick: () => { if (viewed && f.id === flow) look(null); } },
+        h("span", { class: "name" }, f.name), h("span", { class: `doing ${tone}` }, text)));
+    })),
+    adding === "project" ? h("form", { onsubmit: add }, field("path", "Ruta completa de la carpeta", "Ruta completa de la carpeta"),
+      h("div", { class: "row" }, h("button", { class: "ink" }, "Añadir"), h("button", { type: "button", class: "quiet", onclick: () => show("") }, "Dejarlo")))
+      : h("button", { type: "button", id: "add-project", class: "quiet", onclick: () => show("project", "path") }, "Añadir proyecto")];
 }
 
 // ---------------------------------------------------------------- side
@@ -307,25 +477,43 @@ function feed(events) {
 // ---------------------------------------------------------------- loop
 function render() {
   const { run, tasks, questions } = state;
-  document.title = questions.length ? `(${questions.length}) Flock` : "Flock";
+  const waiting = state.flows.reduce((sum, f) => sum + f.questions.length, 0);
+  document.title = waiting ? `(${waiting}) Flock` : "Flock";
+  draw("rail", [state.flows.map((f) => [f.id, f.name, ...mood(f)]), flow, viewed, adding === "project"], () => rail(state.flows));
   $("project").textContent = state.project;
-  draw("controls", run && [run.status, run.level, run.size], () => controls(run));
+  draw("controls", run && [flow, viewed, run.status, run.level, run.size, state.supervisor], () => controls(run));
   const still = tasks.map(({ step_at, lane: _, ...rest }) => rest);
-  draw("work", [run && { ...run, warned: 0 }, still, questions, state.spent, selected], work);
+  draw("work", [run && { ...run, warned: 0 }, still, questions, state.spent, selected, flow, viewed, state.broken, state.supervisor], work);
   if (run && tasks.length) {
     for (const task of tasks) $(`lane-${task.key}`)?.replaceChildren(...lane(task, run, state.now));
     $("axis")?.replaceChildren(...axis(run, state.now));
   }
+  draw("results", [found.key, found.data, found.pictures.map((p) => p.url), found.open, found.text, all.has("files"), state.trials], results);
+  draw("next", [flow, viewed, state.broken, run && BUSY.includes(run.status), Boolean(run), state.queue, adding === "work"], next);
+  draw("past", [flow, viewed, state.history, all.has("jobs"), state.flows.find((f) => f.id === flow)?.run?.id], past);
   draw("quota", [state.quota, Math.floor(state.now / 60)], () => quota(state.quota, state.now));
   draw("feed", state.events.map((e) => e.id), () => feed(state.events));
 }
 
+/** What was open belongs to the project they have left. */
+window.addEventListener("hashchange", () => { viewed = null; adding = ""; all.clear(); });
+
+const NOTHING = { project: "", run: null, tasks: [], questions: [], queue: [], history: [], trials: [], events: [], spent: null, supervisor: false };
+
 async function refresh() {
-  const all = await api("/api/overview");
-  if (!all.flows.some((f) => f.id === flow)) flow = (all.flows.find((f) => f.questions.length) || all.flows[0] || {}).id;
-  if (!flow) return;
-  state = { ...(await api(`/api/flow?id=${flow}`)), quota: all.quota };
+  const seen = await api("/api/overview");
+  if (!seen.flows.some((f) => f.id === flow)) flow = (seen.flows.find((f) => f.questions.length) || seen.flows[0] || {}).id || "";
+  const card = seen.flows.find((f) => f.id === flow);
+  if (viewed && card?.run?.id === viewed) viewed = null;
+  const [project, job] = [flow, viewed];
+  let answer = { ...NOTHING, now: seen.now, project: card ? card.name : "" };
+  if (card && !card.here) answer.broken = `No encuentro la carpeta ${card.path}. Si la has movido, añádela otra vez desde su sitio nuevo.`;
+  else if (card && card.error) answer.broken = card.error;
+  else if (card) answer = await api(`/api/flow?id=${project}${job ? `&run=${job}` : ""}`);
+  if (project !== flow || job !== viewed) return;  // They have gone somewhere else meanwhile.
+  state = { ...answer, ...(job ? { questions: [] } : {}), quota: seen.quota, flows: seen.flows };
   render();
+  fetchResults();
 }
 
 $("refresh").addEventListener("click", async (event) => {
@@ -345,4 +533,11 @@ let offline = false;
   }
   setTimeout(loop, offline ? 4000 : 1200);
 })();
+window.addEventListener("hashchange", () => {
+  flow = location.hash.replace("#/", "");
+  selected = null;
+  drafts.clear();  // What was written for one project must not be sent to another.
+  drawn.clear();
+  refresh().catch(() => {});
+});
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh().catch(() => {}); });
