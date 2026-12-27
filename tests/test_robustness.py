@@ -298,6 +298,26 @@ class Budget(TeamTest):
         self.wait(lambda: self.store.run(run_id)["status"] == "cancelled")
 
 
+class Stopped(TeamTest):
+    def cancelled(self) -> None:
+        eng = self.start_engine()
+        self.wait(lambda: self.store.last_run()["finished_at"], what="the person to stop it")
+        self.wait(lambda: not eng.jobs or self.store.last_run()["status"] != "cancelled", what="everything to end")
+        self.assertEqual((self.store.last_run()["status"], mail.open_questions(self.store)), ("cancelled", []))
+
+    def test_a_job_stopped_during_the_last_checks_stays_stopped(self):
+        """The checks of a pack take minutes. Then it asked to merge a job that had been cancelled."""
+        self.session.start("x", plan=plan(task("a")))
+        with mock.patch.object(engine.Engine, "_packs_on_the_whole", lambda *_: self.session.stop() or True):
+            self.cancelled()
+
+    def test_a_plan_that_arrives_after_stopping_does_not_start_the_job(self):
+        self.session.start("x", level="L2")
+        check = plans.check
+        with mock.patch.object(plans, "check", lambda *a, **k: self.session.stop() and check(*a, **k)):
+            self.cancelled()
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 

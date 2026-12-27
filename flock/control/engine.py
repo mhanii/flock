@@ -614,6 +614,8 @@ class Engine(Sizing, Directing):
             return False
         used = [p.id for p in self.packs if now["touches"] and p.applies({"packs": []}, now["touches"])]
         with self.store.tx():
+            if self.store.run(run["id"])["status"] != "planning":
+                return True  # The person stopped it meanwhile.
             self.store.execute("DELETE FROM tasks WHERE run_id=?", run["id"])
             self.store.add_task(run["id"], {"key": "cambio", "title": now["title"], "what": run["goal"], "kind": now["kind"], "packs": used})
             self.store.update("runs", run["id"], status="running", title=io.clip(now["title"], 120))
@@ -622,6 +624,8 @@ class Engine(Sizing, Directing):
     def accept_plan(self, run: dict, plan: dict, remarks: list[str]) -> None:
         text = plans.render(plan, remarks, self.router.preview)
         with self.store.tx():
+            if self.store.run(run["id"])["status"] != "planning":
+                return  # The person stopped it meanwhile.
             self.store.execute("DELETE FROM tasks WHERE run_id=?", run["id"])
             for spec in plan["tasks"]:
                 self.store.add_task(run["id"], spec)
@@ -1159,6 +1163,8 @@ class Engine(Sizing, Directing):
                 verdict = f"\nRevisión independiente: {res['summary']}"
                 if res["verdict"] == "FAIL":
                     verdict += "\nNo quedan vueltas y aún pide:\n" + "\n".join(gate.issue_line(i) for i in res["issues"])
+        if self.store.run(run_id)["status"] != "running":
+            return  # The person stopped it during the checks.
         missing = [t for t in tasks if t["status"] != "done"]
         lines = [f"- {t['key']}: {t['summary']}" for t in done] + [f"- {t['key']}: SIN TERMINAR. {t['reason']}" for t in missing]
         summary = "\n".join(lines) + (f"\n{stat}" if stat else "\nSin cambios en los archivos.") + verdict + self._effort(run)
