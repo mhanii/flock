@@ -162,6 +162,14 @@ class Bus(TeamTest):
         texts = [m["text"] for key in ("api", "web", mail.HUMAN) for m in self.store.all("SELECT text FROM messages WHERE run_id=? AND recipient=?", run, key)]
         self.assertEqual([t for t in texts if "(#" in t], ["hola (#9)"])
 
+    def test_a_credential_does_not_reach_an_issue(self):
+        with mock.patch.object(github_bus, "gh", return_value="url") as gh:
+            with self.assertRaisesRegex(ValueError, "credencial"):
+                github_bus.send(self.store, self.repo, self.session.config, to="maria", text="usa esta:\nghp_" + "a1B2" * 9)
+            gh.assert_not_called()
+            github_bus.send(self.store, self.repo, self.session.config, to="maria", text="la API está lista")
+            self.assertEqual(gh.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

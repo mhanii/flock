@@ -17,6 +17,7 @@ import threading
 from flock.common import git, io
 from flock.control import mail
 from flock.control.store import ACTIVE_RUN, Store
+from flock.guards import secrets
 
 ROUTED = ("request", "answer", "decision")
 ALERTS = {"blocker", "conflict", "security"}
@@ -43,6 +44,8 @@ def send(store: Store, root: Path, config: dict, *, to: str, text: str, type: st
          task: str | None = None, urgent: bool = False, issue: str | None = None) -> str:
     if type not in (*ROUTED, "fyi", "blocker"):
         raise ValueError(f"Tipo no válido: {type}")
+    if hit := next((h for h in map(secrets.scan_line, text.splitlines()) if h and h[0] == "P0"), None):
+        raise ValueError(f"El mensaje parece llevar una credencial ({hit[1]}) y quedaría escrito en una issue. No se ha enviado nada")
     me, artifact = device(root, config), None
     if task:
         run = store.last_run()
