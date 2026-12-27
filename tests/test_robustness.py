@@ -418,6 +418,20 @@ class NewBus(TeamTest):
         self.assertEqual([m["text"] for m in self.store.all("SELECT text FROM messages")], ["hola (#1)"])
 
 
+class ChangeOfSize(TeamTest):
+    def setUp(self):
+        super().setUp()
+        self.run_id = self.session.start("x", single=task("cambio"))
+        sizes.write(self.store, self.run_id, size="small")
+
+    def test_the_question_of_a_task_that_goes_away_goes_with_it(self):
+        """It stayed open next to that of the plan, so `flk ok` did not know which one was meant."""
+        a = self.store.find_task(self.run_id, "cambio")
+        self.idle_engine()._pause(a, "worker", "¿rojo o azul?", ["rojo", "azul"])
+        self.session.set_size("full")
+        self.assertEqual((self.store.run(self.run_id)["status"], mail.open_questions(self.store)), ("planning", []))
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 
