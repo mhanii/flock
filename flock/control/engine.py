@@ -213,6 +213,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         if not run:
             return
         if run["worktree"] and Path(run["worktree"]).is_dir() and run["status"] in ("planning", "running", "review"):
+            worktrees.settle(self.root, Path(run["worktree"]), run["branch"])
             git.run(Path(run["worktree"]), "merge", "--abort", check=False)
             if good := self.store.meta(f"good:{run['id']}"):
                 git.run(Path(run["worktree"]), "reset", "--hard", "-q", good)
@@ -604,6 +605,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
 
     def _integration(self, run: dict) -> Path:
         if run["worktree"] and Path(run["worktree"]).is_dir():
+            worktrees.settle(self.root, Path(run["worktree"]), run["branch"])
             return Path(run["worktree"])
         path = worktrees.create(self.root, f"{run['id']}-main", run["branch"], run["base_sha"])
         self.store.update("runs", run["id"], worktree=str(path))
@@ -754,9 +756,12 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 run["prepared"].append(pack.id)
                 self.store.update("runs", run["id"], prepared=run["prepared"])
             tip = git.head(tree)
-            if not task["worktree"] or not Path(task["worktree"]).is_dir():
+            if there := bool(task["worktree"]) and Path(task["worktree"]).is_dir():
+                worktrees.settle(self.root, Path(task["worktree"]), task["branch"])
+            if not there:
                 branch = f"flock/{run['id']}/{task['key']}"
                 path = worktrees.create(self.root, f"{run['id']}-{task['key']}", branch, run["branch"])
+                worktrees.sync(path, run["branch"])  # Its folder was deleted, and what it had committed is still there.
                 self.store.update("tasks", task["id"], worktree=str(path), branch=branch, base_sha=tip, head_sha=git.head(path))
             elif self.store.meta(f"stale:{task['id']}") == "1":
                 self._catch_up(task, tip)
@@ -958,6 +963,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         if not self._set(task, status="checking"):
             return
         tree, base = Path(task["worktree"]), task["base_sha"]
+        worktrees.settle(self.root, tree, task["branch"])
         if role and role["read_only"]:
             git.run(tree, "reset", "--hard", "-q", task["head_sha"])
             git.run(tree, "clean", "-fdq")
@@ -972,8 +978,10 @@ class Engine(Sizing, Directing, Learning, Replanning):
             if may_be_empty or task["attempt"]:
                 self._done(task)  # It only had to answer, or it insists that nothing is missing.
             else:
-                self._gate_failed(task, gate.result("changes", "FAIL", "You reported done but no file changed. If nothing is "
-                                                                       "needed, say why in summary and answer done again."))
+                kept = any(f"n {task['branch']}: " in row for row in git.out(tree, "stash", "list", "--format=%gs:").splitlines())  # "On x: ", "WIP on x: ".
+                self._gate_failed(task, gate.result("changes", "FAIL", "You reported done but no file changed. "
+                    + ("Your work is in `git stash list`: bring it back with `git stash pop`. " if kept else "")
+                    + "If nothing is needed, say why in summary and answer done again."))
             return
         logs = self._logs(run["id"], task["key"])
         results = gates.run(tree, base, task, self.config, self.packs, logs, delegated=self._delegated(task),

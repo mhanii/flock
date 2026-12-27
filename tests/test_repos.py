@@ -255,6 +255,7 @@ class LineEndings(TeamTest):
     def setUp(self):
         super().setUp()
         hooks.exclude_runtime_files(self.repo)
+        git.run(self.repo, "config", "core.autocrlf", "false")  # Git for Windows brings it on, and would save them without the CR.
         for name in ("a.txt", "b.txt"):
             (self.repo / name).write_bytes(b"uno\r\ndos\r\n")
         git.commit_all(self.repo, "crlf")
@@ -298,3 +299,39 @@ class LineEndings(TeamTest):
         git.run(self.repo, "config", "core.autocrlf", "input")
         (self.repo / "c.txt").write_bytes(b"uno\r\ndos\n")
         self.assertTrue(git.commit_all(self.repo, "c"))
+
+
+class AgentsThatUseGit(TeamTest):
+    """They are told not to, and they do. The work of each one must reach the branch all the same."""
+
+    accounts = {key: {"tool": "mock"} for key in ("uno", "dos", "tres", "cuatro")}
+
+    def test_whatever_they_do_their_work_is_delivered(self):
+        """The first two ended as done with nothing delivered, and the rest stopped with an internal error."""
+        me = ["git", "-c", "user.name=a", "-c", "user.email=a@example.com"]
+        save = [[*me, "add", "-A"], [*me, "commit", "-qm", "x"]]
+        lose = [sys.executable, "-c", "import os; os.remove('.git')"]
+        cases = {"switch": [[*me, "checkout", "-q", "-b", "otra"], *save], "detach": [[*me, "checkout", "-q", "--detach"], *save],
+                 "rename": [[*me, "branch", "-m", "otronombre"]], "unlink": [lose], "init": [lose, ["git", "init", "-q"], *save],
+                 "forget": [lose, ["git", "-C", str(self.repo), "worktree", "prune"]],
+                 "hide": [[*me, "update-index", "--skip-worktree", "README.md"], [*me, "update-index", "--assume-unchanged", "README.md"]],
+                 "stash": [[*me, "stash", "-u"]]}
+        write = {key: {f"{key}.txt": key} for key in cases} | {"hide": {"hide.txt": "hide", "README.md": "cambiado\n"}}
+        self.agents({"match": "git stash pop", "run": [["git", "stash", "pop"]], "reply": reply()},
+                    *({"match": f"Task: {key}\\b", "write": write[key], "run": run, "reply": reply()} for key, run in cases.items()))
+        self.session.start("x", level="L2", plan=plan(*(task(key, scope=list(write[key])) for key in cases)))
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual({key: git.run(self.repo, "show", f"{self.store.last_run()['branch']}:{key}.txt", check=False).stdout for key in cases}, {key: key for key in cases})
+        self.assertEqual(self.on_branch("README.md"), "cambiado\n")
+        self.assertEqual(git.out(self.repo, "stash", "list"), "")
+
+    def test_a_home_that_is_a_repository_is_not_touched(self):
+        """Many people keep theirs in Git. Without its .git file, what was run in the folder of a task went up to it."""
+        git.run(self.tmp, "init", "-q")
+        tree = worktrees.create(self.repo, "x", "flock/x", "HEAD")
+        (tree / ".git").unlink()
+        self.assertFalse(git.ok(tree, "rev-parse", "HEAD"))
+        (tree / "a.txt").write_text("a", encoding="utf-8")
+        worktrees.settle(self.repo, tree, "flock/x")
+        self.assertEqual(git.changed_files(tree, "HEAD"), ["a.txt"])
