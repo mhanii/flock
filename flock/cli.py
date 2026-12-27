@@ -348,6 +348,10 @@ def _quota_set(a) -> int:
     account = data.get("accounts", {}).get(a.account or "")
     if account is None:
         raise ValueError(f"No existe la cuenta '{a.account}'")
+    if a.used is not None and not 0 <= a.used <= 100:
+        raise ValueError("--used es un porcentaje, de 0 a 100")
+    if a.hours is not None and not a.hours > 0 or a.limit_tokens is not None and a.limit_tokens <= 0:
+        raise ValueError("--hours y --limit-tokens deben ser mayores que 0")
     windows = [w for w in account.get("windows", []) if not (w.get("name") == a.window and w.get("pool", "default") == a.pool)]
     old = next((w for w in account.get("windows", []) if w not in windows), {})
     new = {**old, "name": a.window, "pool": a.pool, "set_at": io.utc_now()}

@@ -72,6 +72,12 @@ class Cli(TeamTest):
         finally:
             self.repo = repo
 
+    def test_a_quota_that_makes_no_sense_is_not_saved(self):
+        before = config.read(paths.user_config())
+        for wrong in (["--used", "140"], ["--used", "-5"], ["--used", "nan"], ["--hours", "0"], ["--hours", "-1"], ["--limit-tokens", "-4"]):
+            self.flk("quota", "set", "uno", *wrong, code=1)
+        self.assertEqual(config.read(paths.user_config()), before)
+
     def test_a_worker_cannot_approve_its_own_work(self):
         self.assertIn("no puede", self.flk("merge", code=3, env={"FLOCK_WORKER": "1"}))
 
