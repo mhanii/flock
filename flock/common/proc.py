@@ -6,6 +6,7 @@ groups, so on Linux each child also carries a mark in its environment, which its
 """
 from __future__ import annotations
 
+import calendar
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -29,6 +30,7 @@ _SESSION_VARS = {
 _SIGN_IN = {"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
 _KEYS = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}  # Nor pay with a key that is not its own.
 _MARK = "FLOCK_CHILD"
+_ROW = re.compile(r"\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+\w{3}\s+(\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s*(.*)", re.S)  # Of `ps`.
 FLOOD = 200_000_000  # Bytes. A command that writes more than this is in a loop, and would fill the disk before its time is up.
 _SESSION_PREFIXES = ("CLAUDE_CODE_", "CURSOR_AGENT", "FLOCK_TASK")
 
@@ -177,15 +179,19 @@ def mark_of(pid: int) -> str:
     return next((f"{_MARK}={e.decode().rpartition('.')[2].removeprefix(f'{_MARK}=')}" for e in env if e.startswith(f"{_MARK}=".encode())), "")
 
 
+def _signal(pid: int, sig: int) -> None:
+    try:
+        os.kill(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def kill_marked(mark: str, grace: float = 0.5) -> None:
     for sig, wait in ((signal.SIGTERM, grace), (getattr(signal, "SIGKILL", signal.SIGTERM), 1.0)):
         deadline, told = time.monotonic() + wait, set()
         while left := set(_marked(mark)):
             for pid in left - told:
-                try:
-                    os.kill(pid, sig)
-                except (ProcessLookupError, PermissionError):
-                    pass
+                _signal(pid, sig)
             told |= left
             if time.monotonic() > deadline:
                 break
@@ -205,6 +211,57 @@ def kill_group(pid: int, grace: float = 2.0) -> None:
             except (ProcessLookupError, PermissionError):
                 return
             time.sleep(0.05)
+
+
+def _table() -> dict[int, tuple[int, int, int, str]]:
+    """{pid: (parent, user, when it began, command and environment)} of what is running, for where there is no /proc.
+
+    Apple shows the environment of our own processes, except those of its protected binaries (/bin/sleep, for example)."""
+    try:
+        rows = subprocess.run(["ps", "axeww" if sys.platform == "linux" else "-axEww", "-o", "pid=,ppid=,uid=,stat=,lstart=,command="], capture_output=True,
+                              timeout=10, env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout.decode("utf-8", errors="replace").split("\n")
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    out = {}
+    for row in map(_ROW.match, rows):
+        if row and not row[4].startswith("Z"):  # It has ended, and only waits to be collected.
+            out[int(row[1])] = (int(row[2]), int(row[3]), calendar.timegm(time.strptime(row[5], "%b %d %H:%M:%S %Y")), row[6])
+    return out
+
+
+def _same(known: dict[int, int], table: dict) -> dict[int, int]:
+    """Those that go on. The system gives the number of one that ended to another, which began later. Linux rounds the hour, so it may change by one."""
+    return {pid: born for pid, born in known.items() if pid in table and abs(table[pid][2] - born) <= 1}
+
+
+def _with_descendants(known: dict[int, int], table: dict) -> dict[int, int]:
+    found = dict(known)
+    while more := {pid: row[2] for pid, row in table.items() if row[0] in found and pid not in found}:
+        found |= more
+    return found
+
+
+def kill_tree(popen: subprocess.Popen) -> None:
+    """End a command that shares our process group, and what it started."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(popen.pid)], capture_output=True)
+    else:
+        table = _table()
+        family = _with_descendants({popen.pid: table[popen.pid][2]}, table) if popen.pid in table else {}
+        family.pop(popen.pid, None)
+        popen.terminate()  # First alone and politely: Git removes its locks.
+        try:
+            popen.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if family := _same(family, _table()) if family else {}:
+                for pid in family:
+                    _signal(pid, sig)
+                time.sleep(0.3)
+    if popen.poll() is None:
+        popen.kill()
+    popen.wait(timeout=10)
 
 
 def alive(pid: int | None) -> bool:

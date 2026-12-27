@@ -4,8 +4,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
+import tempfile
+import threading
 
+from flock.common import proc
 
+TIMEOUT_S = 600  # Far more than a large checkout takes. Past it, Git waits for something that will not come.
+SIGNING_S = 120  # A key that asks for its password in a window, with nobody there.
 PREFIXES = ("--src-prefix=a/", "--dst-prefix=b/")  # The person may have chosen others.
 
 
@@ -13,16 +18,41 @@ class GitError(RuntimeError):
     pass
 
 
-def run(cwd: Path, *args: str, check: bool = True, input: str | None = None) -> subprocess.CompletedProcess:
+def run(cwd: Path, *args: str, check: bool = True, input: str | None = None, timeout: float | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "GIT_EDITOR": "true"}
-    proc = subprocess.run(["git", "-c", "core.quotepath=off", "-c", "core.longpaths=true", *args],
-                          cwd=str(cwd), env=env, capture_output=True, input=(input or "").encode(),
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    proc.stdout = proc.stdout.decode("utf-8", errors="replace")
-    proc.stderr = proc.stderr.decode("utf-8", errors="replace")
-    if check and proc.returncode:
-        raise GitError(f"git {' '.join(args[:3])}: {(proc.stderr or proc.stdout).strip()[:400]}")
-    return proc
+    argv = ["git", "-c", "core.quotepath=off", "-c", "core.longpaths=true", *args]
+    late = []
+
+    def stop() -> None:
+        if child.returncode is None:
+            late.append(f"stopped after {timer.interval:g}s without ending: a hook, a filter or a password may be waiting\n")
+            proc.kill_tree(child)
+
+    # Files instead of pipes: what a hook of the person leaves in the background keeps a pipe open, and we would wait for it.
+    with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        given.write((input or "").encode())
+        given.seek(0)
+        child = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=given, stdout=out, stderr=err,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        timer = threading.Timer(timeout or TIMEOUT_S, stop)  # wait(timeout) looks only now and then, and there are hundreds of these.
+        timer.daemon = True
+        timer.start()
+        try:
+            child.wait()
+        except BaseException:
+            proc.kill_tree(child)
+            raise
+        finally:
+            timer.cancel()
+        if late:
+            timer.join()
+        out.seek(0)
+        err.seek(0)
+        done = subprocess.CompletedProcess(argv, child.returncode, out.read().decode("utf-8", errors="replace"),
+                                           "".join(late) + err.read().decode("utf-8", errors="replace"))
+    if check and done.returncode:
+        raise GitError(f"git {' '.join(args[:3])}: {(done.stderr or done.stdout).strip()[:400]}")
+    return done
 
 
 def out(cwd: Path, *args: str) -> str:
@@ -35,18 +65,18 @@ def ok(cwd: Path, *args: str) -> bool:
 
 def toplevel(cwd: Path) -> Path | None:
     """Main checkout of the repo, even when called from a linked worktree."""
-    proc = run(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
-    if proc.returncode:
+    done = run(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+    if done.returncode:
         return None
-    common = Path(proc.stdout.strip())
+    common = Path(done.stdout.strip())
     if module := run(common, "config", "--file", "config", "core.worktree", check=False).stdout.strip():  # A submodule.
         return (common / module).resolve()
     return common.parent if common.name == ".git" else common
 
 
 def head(cwd: Path) -> str | None:
-    proc = run(cwd, "rev-parse", "--verify", "-q", "HEAD", check=False)
-    return proc.stdout.strip() or None
+    done = run(cwd, "rev-parse", "--verify", "-q", "HEAD", check=False)
+    return done.stdout.strip() or None
 
 
 def changed_files(cwd: Path, base: str) -> list[str]:
@@ -77,8 +107,9 @@ def identity(cwd: Path) -> list[str]:
 
 def signing(cwd: Path, *args: str, input: str | None = None) -> subprocess.CompletedProcess:
     """An order that makes a commit. If the person signs theirs and it cannot be done now, it is made without a signature."""
-    done = run(cwd, *identity(cwd), *args, check=False, input=input)
-    if done.returncode and not conflicts(cwd) and out(cwd, "config", "--type=bool", "--default=false", "--get", "commit.gpgsign") == "true":
+    signs = out(cwd, "config", "--type=bool", "--default=false", "--get", "commit.gpgsign") == "true"
+    done = run(cwd, *identity(cwd), *args, check=False, input=input, timeout=SIGNING_S if signs else None)
+    if done.returncode and signs and not conflicts(cwd):
         if args[0] == "merge":
             run(cwd, "merge", "--abort", check=False)
         done = run(cwd, "-c", "commit.gpgsign=false", *identity(cwd), *args, check=False, input=input)

@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from flock.common import proc
+from flock.common import git, proc
 from tests.helpers import running
 
 LINUX = sys.platform == "linux"
@@ -68,6 +68,53 @@ class Output(Folder):
         done = proc.run(python("print('hola', flush=True); time.sleep(60)"), cwd=self.tmp, timeout=1)
         self.assertEqual((done.code, done.timed_out), (124, True))
         self.assertRegex(done.output, "hola\\s+TIMEOUT after 1s")
+
+
+@unittest.skipIf(proc.WINDOWS, "the hooks of the test are for sh")
+class Git(Folder):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        git.run(self.repo, "init", "-q")
+        (self.repo / "a.txt").write_text("1\n")
+
+    def hook(self, name: str, body: str) -> None:
+        file = self.repo / ".git" / "hooks" / name
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(f"#!/bin/sh\n{body}\n")
+        file.chmod(0o755)
+
+    def test_what_a_hook_leaves_in_the_background_is_not_waited_for(self):
+        """It kept our pipe open, so a commit lasted as long as the server that the hook had started."""
+        self.hook("post-commit", f"sleep 20 & echo $! > {self.tmp}/pid")
+        start = time.monotonic()
+        self.assertTrue(git.commit_all(self.repo, "uno"))
+        self.assertLess(time.monotonic() - start, 10)
+        os.kill(self.pid(), 9)
+
+    def test_one_that_never_ends_is_stopped_and_leaves_no_lock(self):
+        """A filter that waits for something. The supervisor waited with it for ever."""
+        (self.repo / ".gitattributes").write_text("a.txt filter=slow\n")
+        git.run(self.repo, "config", "filter.slow.clean", f"echo $$ > {self.tmp}/pid; sleep 60; cat")
+        with mock.patch.object(git, "TIMEOUT_S", 1), self.assertRaisesRegex(git.GitError, "stopped after 1s"):
+            git.commit_all(self.repo, "uno")
+        self.assertFalse((self.repo / ".git" / "index.lock").exists())
+        self.assertNotIn(self.pid(), proc._table())
+
+    def test_a_key_that_waits_for_its_password_does_not_stop_the_work(self):
+        gpg = self.tmp / "gpg"
+        gpg.write_text("#!/bin/sh\nsleep 60\n")
+        gpg.chmod(0o755)
+        for key, value in (("commit.gpgsign", "true"), ("gpg.program", str(gpg)), ("user.signingkey", "x")):
+            git.run(self.repo, "config", key, value)
+        with mock.patch.object(git, "SIGNING_S", 1):
+            self.assertTrue(git.commit_all(self.repo, "uno"))
+
+    def test_what_is_written_to_it_arrives_whole(self):
+        text = "año\n" * 100_000
+        sha = git.run(self.repo, "hash-object", "-w", "--stdin", input=text).stdout.strip()
+        self.assertEqual(git.run(self.repo, "cat-file", "-p", sha).stdout, text)
 
 
 if __name__ == "__main__":
