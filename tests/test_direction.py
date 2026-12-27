@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import time
 
-from flock.common import git, paths
+from flock.common import git, io, paths
 from tests.helpers import TeamTest, plan, reply, task
 
 # A pack that knows nothing about design: the core must not either.
@@ -363,7 +363,7 @@ class Direction(TeamTest):
         text = self.next_question(first)["text"]
         self.assertIn("pondría otro título", text)
         self.assertIn("Ideas del revisor", text)
-        self.assertRegex(text, r"Ha tardado: \d+ min, 1 vuelta\n")
+        self.assertRegex(text, r"Ha tardado: \d+ min, 1 vuelta, \d+ archivos?\n")
 
     def test_a_page_of_several_files_goes_back_whole_and_its_versions_are_opened(self):
         def no(n):
@@ -378,6 +378,8 @@ class Direction(TeamTest):
         folder = Path(json.loads(self.store.meta(f"direction:{self.store.last_run()['id']}"))["prototypes"]["1"])
         self.assertEqual((folder / "js" / "scene.js").read_text(), "better")
         self.assertFalse((folder / "extra.css").exists(), "what only the worse one had")
+        made = json.loads(self.store.meta(f"made:{self.store.last_run()['id']}"))[-1]
+        self.assertEqual((made["choice"], made["files"], made["rounds"]), (1, len(io.tree(folder, ("old",))), 2))
         self.assertIn("theme=dark", (folder / "old" / "views.txt").read_text())
 
     def test_who_looks_at_the_job_sees_how_it_goes(self):

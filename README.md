@@ -3,7 +3,7 @@
 Convierte un objetivo en software probado usando las suscripciones que ya tienes. Flock reparte el trabajo entre agentes de
 distintos proveedores, los coordina y comprueba el resultado con código antes de enseñártelo.
 
-![Panel de Flock: una pregunta pendiente, los carriles de cuatro agentes y la cuota de cada cuenta](docs/panel.png)
+![Panel de Flock: la lista de proyectos, una pregunta pendiente, los carriles de cuatro agentes y la cuota de cada cuenta](docs/panel.png)
 
 - **Tú eliges quién hace qué.** Tu mejor modelo de diseño para el frontend difícil, uno barato para las pruebas. Flock respeta tu
   orden y solo lo cambia cuando falta cuota o algo falla, y dice por qué.
@@ -43,6 +43,7 @@ Y para cambiar cualquier cosa, `flk config`. Si quieres verlo antes sin gastar n
 |---|---|
 | [Empezar](docs/empezar.md) | Instalar y hacer tu primer proyecto, paso a paso |
 | [Configurar](docs/configurar.md) | Cuentas, cuánto gasta cada una y qué modelo hace cada cosa |
+| [Referencia](docs/referencia.md) | Todas las órdenes y todos los ajustes, con su valor por defecto |
 | [Cómo funciona](docs/como-funciona.md) | Todos los mecanismos, con diagramas, y por qué son así |
 | [Problemas](docs/problemas.md) | Qué significa cada aviso y cómo se arregla |
 | [Contrato](docs/CONTRACT.md) | Las reglas entre las partes, para quien quiera tocar el código |

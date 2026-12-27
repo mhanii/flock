@@ -97,6 +97,8 @@ flk status      # resumen en la terminal
 flk watch       # en directo
 ```
 
+En el panel también puedes empezar o poner en cola otro trabajo, pausar, continuar, ver los resultados y los trabajos anteriores, y cambiar de proyecto.
+
 Cerrar la terminal no para el trabajo. Si Flock te necesita, la pregunta te espera sin gastar nada.
 
 Para hablar con un agente mientras trabaja:

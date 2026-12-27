@@ -134,7 +134,10 @@ def cmd_pause(a) -> int:
 def cmd_queue(a) -> int:
     s = _session()
     if a.action != "list":
-        s.queued(a.id or "", a.action)
+        if not a.id and s.store.queue():
+            raise ValueError(f"Falta decir cuál: flk queue {a.action} TRABAJO. Su nombre sale en la primera columna de: flk queue")
+        if a.id:
+            s.queued(a.id, a.action)
     rows = [[r["id"], io.clip(r["title"], 80)] for r in s.store.queue()]
     print(ui.table(rows, ["TRABAJO", "QUÉ"]) if rows else "No hay nada en cola")
     return exit_codes.PASS
@@ -417,8 +420,13 @@ def cmd_models(a) -> int:
     q = _quota()
     try:
         probes.refresh(q, max_age_s=3600)
-        for e in q.snapshot():
-            if e["enabled"] and a.account in (None, e["account"]):
+        found = [e for e in q.snapshot() if a.account in (None, e["account"])]
+        if a.account and not found:
+            raise ValueError(f"No existe la cuenta '{a.account}'. Las que hay: flk accounts")
+        if not any(e["enabled"] for e in found):
+            print(f"{a.account} está desactivada. Actívala con: flk accounts enable {a.account}" if a.account else "No hay cuentas activas. Ejecuta: flk config")
+        for e in found:
+            if e["enabled"]:
                 print(f"{ui.paint(e['account'], 'bold')}: {', '.join(e['models']) or e['error'] or 'usa el modelo de la CLI'}")
     finally:
         q.close()

@@ -48,6 +48,7 @@ spends, thin while it waits. Everything else is quiet, so the one thing that nee
 - Interactive states: explicit `hover`, `active`, `focus-visible` (2px ink ring, 2px offset) and `disabled`
 
 ## 4. First Viewport
+- Every project is on the left, the ones that wait for the person first; below 1320px they become one line on top that scrolls.
 - Desktop (`1440x900`): flush header with project, state and autonomy; the pending question if there is one; the lanes; quota and activity in a side column.
 - Mobile (`390x844`): one column in the same order, `>= 44x44px` controls, zero horizontal overflow.
 - First 3 seconds clarity: what is being built, who is working on what, and whether someone is waiting for me.

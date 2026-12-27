@@ -285,10 +285,15 @@ class Directing:
         if good is not versions[-1]:
             io.copy_tree(good["kept"], folder, aside, clean=True)
             self.store.event("direction", f"La última corrección era peor: se enseña la versión {versions.index(good) + 1} de {len(versions)}", run_id)
+        count, minutes = len(io.tree(folder, aside)), (time.time() - began) / 60
+        with self.store.tx():  # Kept to know whether a page in more files takes longer.
+            made = json.loads(self.store.meta(f"made:{run_id}") or "[]")
+            made.append({"choice": piece["choice"], "files": count, "minutes": round(minutes, 1), "rounds": len(versions), "small": bool(request)})
+            self.store.meta(f"made:{run_id}", json.dumps(made))
         left = "; ".join(io.clip(i["message"], 160) for i in good["issues"] if i["severity"] in ("P0", "P1"))[:600]
         return {"choice": piece["choice"], "folder": str(folder), "open": str(file), "summary": summary, "measured": good["measured"], "left": left,
                 "doubt": good["doubt"], "ideas": "; ".join(io.clip(i["message"], 200) for i in good["ideas"][:3]), "small": bool(request),
-                "took": f"{(time.time() - began) / 60:.0f} min, {len(versions)} vuelta{'s' if len(versions) > 1 else ''}"} if file.is_file() else None
+                "took": f"{minutes:.0f} min, {len(versions)} vuelta{'s' if len(versions) > 1 else ''}, {count} archivo{'s' if count != 1 else ''}"} if file.is_file() else None
 
     def _step(self, run_id: str, text: str) -> None:
         """What is being done now, for who looks at the job."""
