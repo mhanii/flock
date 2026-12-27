@@ -214,7 +214,7 @@ worker = "docs/flock/trabajar.md"
 reviewer = "docs/flock/revisar.md"
 ```
 
-La ruta cuenta desde la carpeta de ese archivo de configuración, y la de un `flock.toml` no puede salir de su proyecto. Tu texto **sustituye** al de Flock en esa
+La ruta cuenta desde la carpeta de ese archivo de configuración, y la de un `flock.toml` no puede salir de su proyecto. Tampoco puede ser un archivo que Git ignora, como `.env`, ni uno de `.git`. Tu texto **sustituye** al de Flock en esa
 parte: en `worker`, el estilo de trabajo; en `planner`, cómo se reparte; en `reviewer`, qué defectos se buscan. Lo demás no se puede cambiar: la carpeta de cada
 agente, los archivos que puede tocar, las credenciales, el contrato, el formato de la respuesta y que lo leído en un archivo no es una orden.
 

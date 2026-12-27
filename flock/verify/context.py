@@ -62,8 +62,11 @@ _PLANNER_END = """- key: short kebab-case. what: precise instructions, in Englis
 
 def own(config: dict, name: str) -> str:
     """The person's own way of working for `name`, or nothing."""
-    file = config["instructions"][name]
-    return Path(file).read_text(encoding="utf-8-sig").strip() if file else ""
+    if not (file := config["instructions"][name]):
+        return ""
+    if Path(file).resolve() != Path(file):  # The path was checked when the settings were loaded. A link put there later was not.
+        raise ValueError(f"instructions.{name}: {file} ahora es un enlace a otro sitio")
+    return Path(file).read_text(encoding="utf-8-sig").strip()
 
 
 def _agents(craft: str) -> str:

@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import copy
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import tomllib
 
-from flock.common import io, paths
+from flock.common import git, io, paths
 
 HEADER = "Configuración de Flock. Cámbiala con: flk config"
 LEVELS = ("L0", "L1", "L2", "L3")
@@ -79,15 +79,29 @@ def kind_title(config: dict, kind: str) -> str:
 
 def profiles() -> dict[str, tuple[Path, dict]]:
     """The ones that come with Flock and the person's own. A project can name one, but not bring it: it has its flock.toml."""
-    usual = {"software": (paths.DATA, {"title": "Software", "description": "Construir programas. Es lo que Flock hace si no eliges nada."})}
-    return usual | {f.parent.name: (f.parent, read(f)) for d in paths.profiles_dirs() for f in sorted(d.glob("*/profile.toml"))}
+    found = {"software": (paths.DATA, {"title": "Software", "description": "Construir programas. Es lo que Flock hace si no eliges nada."})}
+    for name, file in _profile_files().items():
+        try:
+            found[name] = (file.parent, read(file))
+        except ValueError as exc:  # A broken one that nobody uses must not stop the rest.
+            found[name] = (file.parent, {"description": str(exc)})
+    return found
+
+
+def _profile_files() -> dict[str, Path]:
+    return {f.parent.name: f for d in paths.profiles_dirs() for f in sorted(d.glob("*/profile.toml"))}
+
+
+def profile_kinds() -> set[str]:
+    """The kinds of every profile, also of those not in use: a preference for one of them is kept for when it is."""
+    return {k for _, data in profiles().values() if isinstance(data.get("kinds"), dict) for k in data["kinds"]}
 
 
 def _profile(name) -> dict:
-    found = profiles()
-    if name not in found:
-        raise ValueError(f"El perfil '{name}' no existe. Hay: {', '.join(found)}")
-    folder, data = found[name]
+    files = _profile_files()
+    if not isinstance(name, str) or name not in {"software", *files}:
+        raise ValueError(f"El perfil '{name}' no existe. Hay: {', '.join(dict.fromkeys(['software', *files]))}")
+    folder, data = (files[name].parent, read(files[name])) if name in files else (paths.DATA, {})
     data = {k: v for k, v in data.items() if k not in ("title", "description")}
     if extra := sorted(set(data) - set(PROFILE_MAY)):
         raise ValueError(f"El perfil '{name}' no puede cambiar: {', '.join(extra)}")
@@ -100,17 +114,35 @@ def _anchored(data: dict, base: Path, *, inside: bool = False) -> dict:
     files = data.get("instructions")
     if not isinstance(files, dict):
         return data
-    out = {}
+    out, base = {}, Path(base).resolve()
     for name, value in files.items():
         if value and isinstance(value, str):
-            file = (Path(base) / Path(value).expanduser()).resolve()
-            if inside and not file.is_relative_to(Path(base).resolve()):
+            # Refused by its text: on Windows, only looking at \\server\file already sends your credentials there.
+            if inside and (value.startswith("~") or Path(value).is_absolute() or PureWindowsPath(value).anchor):
+                raise ValueError(f"instructions.{name}: {value} está fuera del proyecto")
+            try:
+                file = (base / Path(value).expanduser()).resolve()
+            except RuntimeError as exc:  # The folder of a user that does not exist, or a link to itself.
+                raise ValueError(f"instructions.{name}: no existe {value}") from exc
+            if inside and not file.is_relative_to(base):
                 raise ValueError(f"instructions.{name}: {value} está fuera del proyecto")
             if not file.is_file():
                 raise ValueError(f"instructions.{name}: no existe {file}")
+            if inside and _private(base, file):
+                raise ValueError(f"instructions.{name}: {value} es privado de este equipo: está en .git o Git lo ignora")
+            try:
+                file.read_text(encoding="utf-8-sig")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"instructions.{name}: {file} no es texto UTF-8") from exc
             value = str(file)
         out[name] = value
     return {**data, "instructions": out}
+
+
+def _private(root: Path, file: Path) -> bool:
+    """In the project's folder, but not part of what is shared: .git/config or an ignored .env can have credentials."""
+    inner = file.relative_to(root)
+    return inner.parts[0].lower() == ".git" or git.ok(root, "check-ignore", "-q", "--", inner.as_posix())
 
 
 def compose(user: dict, project: dict | None = None, root: Path | None = None) -> dict:
@@ -150,7 +182,8 @@ class Watch:
         self.stamp = self._now()
 
     def _now(self) -> tuple:
-        files = [paths.user_config(), *([paths.project_config(self.root)] if self.root else [])]
+        files = [paths.user_config(), *([paths.project_config(self.root)] if self.root else []),
+                 *sorted((paths.user_home() / "profiles").glob("*/profile.toml"))]
         return tuple(f.stat().st_mtime_ns if f.is_file() else 0 for f in files)
 
     def refresh(self) -> bool:
@@ -189,6 +222,8 @@ def validate(config: dict) -> list[str]:
     out = _validate_kinds(config["kinds"])
     if out:
         return out  # The rest speaks of them.
+    if wrong := [name for name, usual in DEFAULTS.items() if isinstance(usual, dict) and not isinstance(config[name], dict)]:
+        return [f"{name} es una tabla: escribe [{name}]" for name in wrong]
     if not isinstance(config["instructions"], dict) or set(config["instructions"]) != set(DEFAULTS["instructions"]) or not all(
             isinstance(v, str) for v in config["instructions"].values()):
         out.append("instructions solo tiene worker, planner y reviewer, cada una con la ruta de un archivo")
@@ -230,7 +265,7 @@ def validate(config: dict) -> list[str]:
     if not isinstance(config["roles"], list):
         out.append('roles es una lista de nombres, p. ej. ["qa", "security"]. El modelo se elige en [work]')
     for kind, prefs in config["work"].items():
-        if kind not in config["kinds"] and kind not in OWN_WORK:
+        if kind not in config["kinds"] and kind not in OWN_WORK and kind not in profile_kinds():
             out.append(f"work.{kind} no existe. Usa: {', '.join(work(config))}. Si es de un solo proyecto, añade {kind} = false a [kinds]")
             continue
         for key, value in prefs.items():

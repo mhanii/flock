@@ -122,6 +122,41 @@ class Settings(unittest.TestCase):
         self.refuses('[instructions]\nworker = "nope.md"\n', "no existe")
         self.refuses('[instructions]\njudge = "x"\n', "no existe|solo tiene")
 
+    def test_a_project_cannot_send_what_is_private_of_this_computer(self):
+        self.write(self.root / ".gitignore", ".env\n")
+        self.write(self.root / ".env", "KEY=1")
+        for name in (".env", ".git/config"):
+            self.refuses(f'[instructions]\nworker = "{name}"\n', "es privado")
+
+    def test_a_path_that_is_not_of_the_project_is_not_even_looked_at(self):
+        """On Windows, looking at a file of another computer sends it who you are."""
+        seen, real = [], Path.resolve
+        with mock.patch.object(Path, "resolve", lambda self, *a, **k: seen.append(str(self)) or real(self, *a, **k)):
+            for name in ("//server/share/x.md", r"\\server\share\x.md", "C:/x.md", "~/x.md", "~nobody/x.md"):
+                self.refuses(f"[instructions]\nworker = '{name}'\n", "fuera del proyecto")
+        self.assertEqual([s for s in seen if s.endswith("x.md")], [])
+
+    def test_a_file_changed_for_a_link_later_is_not_read(self):
+        secret, mine = self.write(self.tmp / "secret.txt", "private"), self.write(self.root / "mine.md", "- Mine.\n")
+        now = self.project('[instructions]\nworker = "mine.md"\n')
+        self.assertEqual(context.own(now, "worker"), "- Mine.")
+        mine.unlink()
+        try:
+            mine.symlink_to(secret)
+        except OSError:
+            self.skipTest("Windows without permission to make links")
+        with self.assertRaisesRegex(ValueError, "enlace"):
+            context.own(now, "worker")
+
+    def test_what_is_badly_written_is_said_and_does_not_break(self):
+        (self.root / "utf16.md").write_text("- Mine.", encoding="utf-16")  # What `>` writes in the PowerShell of Windows.
+        for text, why in (('[instructions]\nworker = "utf16.md"', "UTF-8"), ('profile = ["a"]', "no existe"), ("limits = 3", "limits es una tabla")):
+            self.refuses(text + "\n", why)
+        self.user('[instructions]\nworker = "~nobody-at-all/x.md"\n')
+        (self.root / "flock.toml").unlink()
+        with self.assertRaisesRegex(ValueError, "no existe"):
+            config.load(self.root)
+
     # ------------------------------------------------------------ limits
     def test_limits(self):
         now = self.project("[limits]\nmax_tasks = 14\nmax_file_mb = 0.001\nmax_diff_chars = 1000\n")
@@ -172,6 +207,42 @@ class Settings(unittest.TestCase):
         self.assertIn("limits.max_tasks", self.flk("profile", "bad", "--project"))
         self.assertNotEqual(self.code, 0)
         self.assertEqual(paths.project_config(self.root).read_bytes(), before, "a profile that does not work changes nothing")
+
+    def test_a_preference_for_a_kind_of_a_profile_lets_you_change_profile(self):
+        self.user('profile = "investigacion"\n[accounts.uno]\ntool = "mock"\n')
+        with mock.patch.object(cli, "_warn_missing_models"):
+            self.flk("prefer", "sources", "uno/m")
+        for words in (("software", "--project"), ("software",)):
+            self.assertIn("activado", self.flk("profile", *words))
+            self.assertNotIn("sources", config.kinds(config.load(self.root)))
+        self.flk("profile", "investigacion", "--project")
+        self.assertEqual(config.load(self.root)["work"]["sources"], {"normal": ["uno/m"]}, "it is kept for when it is used")
+        self.refuses('[work.typo]\nnormal = ["uno/m"]\n', "work.typo no existe")
+
+    def test_a_preference_made_in_a_project_does_not_turn_the_kind_off_for_everything(self):
+        self.user('[accounts.uno]\ntool = "mock"\n')
+        self.project('profile = "investigacion"\n')
+        with mock.patch.object(cli, "_warn_missing_models"):
+            self.flk("prefer", "sources", "uno/m")
+        self.flk("profile", "investigacion")
+        self.assertIn("sources", config.kinds(config.load(None)))
+
+    def test_a_broken_profile_only_matters_to_who_uses_it(self):
+        self.write(paths.user_home() / "profiles" / "broken" / "profile.toml", "x = [")
+        self.assertEqual(config.load(self.root)["profile"], "software")
+        self.assertIn("no es un TOML", self.flk("profile"))
+        self.refuses('profile = "broken"\n', "no es un TOML")
+
+    def test_a_change_in_a_profile_arrives_without_starting_again(self):
+        file = self.write(paths.user_home() / "profiles" / "p" / "profile.toml", "[limits]\nmax_tasks = 5\n")
+        now = self.project('profile = "p"\n')
+        watch = config.Watch(now, self.root)
+        self.assertFalse(watch.refresh())
+        self.write(file, "[limits]\nmax_tasks = 17\n")
+        os.utime(file, ns=(1, 1))
+        self.assertTrue(watch.refresh())
+        self.assertEqual(now["limits"]["max_tasks"], 17)
+        self.assertFalse(watch.refresh())
 
 
 class Team(TeamTest):
