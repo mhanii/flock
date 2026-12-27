@@ -545,7 +545,10 @@ def cmd_pack(a) -> int:
         print(f"{a.name} activado ({pack_admin.install(a.name, a.variant, project=project)})")
     else:
         pack_admin.enable(a.name, "off", project=project)
-        print(f"{a.name} desactivado")
+        if not a.project and (cfg.load(_root())["packs"].get(a.name) or "off") != "off":
+            print(f"{a.name} desactivado para ti, pero sigue activo en este proyecto por su flock.toml. Para quitarlo aquí: flk pack disable {a.name} --project")
+        else:
+            print(f"{a.name} desactivado")
     return exit_codes.PASS
 
 

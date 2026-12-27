@@ -291,6 +291,13 @@ class PackContract(TeamTest):
         self.assertEqual(used(scope=["a.html"], packs=["lean"]), ["frontend"])
         self.assertEqual(used(scope=["a.py"], packs=["lean", "debug"]), ["debug"])
 
+    def test_switching_a_pack_off_says_when_the_project_keeps_it_on(self):
+        (self.repo / "flock.toml").write_text('[packs]\nlean = "on"\n', encoding="utf-8")
+        for args, still in (([], True), (["--project"], False)):
+            with redirect_stdout(stdio.StringIO()) as out, mock.patch.object(cli, "_root", lambda: self.repo):
+                cli.main(["pack", "disable", "lean", *args])
+            self.assertEqual("--project" in out.getvalue(), still, out.getvalue())
+
     def test_a_part_that_cannot_be_checked_alone_is_checked_in_the_whole(self):
         from tests.helpers import plan, reply, task
         folder = paths.user_home() / "packs" / "demo"
