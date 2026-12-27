@@ -5,13 +5,13 @@
 set -eu
 [ $# -eq 3 ] || { sed -n 2,5p "$0"; exit 1; }
 src="$(cd "$(dirname "$0")/.." && pwd)"
-box=/tmp/teamwork-live
+box="$(cd "$(mktemp -d /tmp/teamwork-live.XXXXXX)" && pwd -P)" # an unpredictable name: /tmp is shared
 if bash "$src/scripts/tmux.sh" list-sessions -F '#{session_name}' 2>/dev/null | grep -qE '^(agent-|team-)'; then
   echo "agents are already running: scripts/teamwork.sh down first" >&2; exit 1
 fi
 unset AGENT_ALIAS AGENT_ROLE AGENT_PARENT AGENT_DEPTH CLAUDECODE 2>/dev/null || true
 export TEAM_DEVICE=live TEAM_DASHBOARD_PORT=8799
-rm -rf "$box"; mkdir -p "$box/repo"; cd "$box/repo"
+mkdir "$box/repo"; cd "$box/repo"; echo "folder: $box/repo"
 cp -R "$src/scripts" "$src/.claude" "$src/AGENTS.md" "$src/.gitignore" .
 ln -s AGENTS.md CLAUDE.md
 git init -q; git add -A; git -c commit.gpgsign=false commit -qm init
