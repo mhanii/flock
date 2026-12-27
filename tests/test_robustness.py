@@ -1,9 +1,12 @@
 """What can go wrong around a job: two supervisors, half-written jobs, broken output, a service that fails and forgotten reminders."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -12,12 +15,12 @@ from unittest import mock
 
 from flock.adapters import invoke, registry, streams
 from flock.budget.quota import Quota
-from flock.common import config, gate, git, paths
+from flock.common import config, gate, git, paths, proc
 from flock.control import engine, github_bus, handoff, mail, plan as plans, size as sizes, worktrees
 from flock.control.store import Store
 from flock.guards import hooks, secrets
 from flock.verify import commands, context, gates, packs, repo_map, review
-from tests.helpers import TeamTest, plan, reply, task
+from tests.helpers import TeamTest, plan, reply, running, task
 
 
 class Turns(unittest.TestCase):
@@ -27,6 +30,14 @@ class Turns(unittest.TestCase):
         self.assertAlmostEqual(invoke.retry_after("try again in 1m 30.5s"), 90.5)
         self.assertEqual(invoke.retry_after("resets in 2 days 3 hours"), 183600)
 
+    def test_a_wait_until_a_time_is_understood(self):
+        """Codex 0.180 says when with a local time, without the date if it is today."""
+        now = time.mktime((2026, 12, 27, 13, 0, 0, 0, 0, -1))
+        self.assertEqual(invoke.retry_after("purchase more credits or try again at 3:11 PM.", now), 2 * 3600 + 12 * 60)
+        self.assertEqual(invoke.retry_after("or try again at Dec 28th, 2026 12:26 AM.", now), 11 * 3600 + 27 * 60)
+        self.assertEqual(invoke.retry_after("or try again at 12:59 PM.", now), 1, "it has just passed")
+        self.assertIsNone(invoke.retry_after("try again at 99:99 PM", now))
+
     def test_an_event_that_cannot_be_read_does_not_hang_the_agent(self):
         """Nobody empties the pipe if the reader dies, so the agent stops writing and waits until the time limit."""
         def broken(step):
@@ -35,11 +46,37 @@ class Turns(unittest.TestCase):
             done = invoke.invoke("mock", invoke.Turn("Task: a", Path(tmp), schema="worker_reply", timeout_s=20), on_step=broken)
         self.assertEqual((done.ok, done.data["status"]), (True, "done"))
 
+    def test_half_an_emoji_in_an_answer_does_not_stop_the_task(self):
+        """Models sometimes write "\\ud83d" without its other half. It cannot be saved, so the task ended in an internal error."""
+        for schema in ("worker_reply", None):
+            with tempfile.TemporaryDirectory() as tmp:
+                script = Path(tmp) / "script.json"
+                script.write_text(json.dumps([{"match": ".", "reply": json.dumps({"summary": "hecho \ud83d"}) if schema else "año \ud83d"}]), encoding="utf-8")
+                done = invoke.invoke("mock", invoke.Turn("hola", Path(tmp), schema=schema, timeout_s=20), env={"FLOCK_MOCK_SCRIPT": str(script)})
+            self.assertTrue(done.ok, done.error)
+            json.dumps([done.text, done.data], ensure_ascii=False).encode("utf-8")
+            self.assertEqual((done.data, "?" in done.text), ({"summary": "hecho ?"}, False) if schema else (None, True))
+
     def test_output_that_cannot_be_read_at_all_is_an_error_and_not_an_empty_success(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(streams.Codex, "event", side_effect=KeyError("item")):
             done = invoke.invoke("mock", invoke.Turn("Task: a", Path(tmp), timeout_s=20))
         self.assertEqual((done.ok, done.error_kind), (False, "unknown"))
         self.assertIn("KeyError", done.error)
+
+
+@unittest.skipUnless(sys.platform == "linux", "needs /proc")
+class LeftBehind(unittest.TestCase):
+    def test_a_process_that_leaves_the_group_also_ends(self):
+        """Agent CLIs start each command in its own session, so a server left in the background outlived the turn."""
+        code = "import subprocess; print(subprocess.Popen(['sleep', '300'], start_new_session=True, stdout=subprocess.DEVNULL).pid)"
+        for env in (None, {**os.environ, "A": "1"}):
+            other = subprocess.Popen(["sleep", "300"], start_new_session=True)
+            self.addCleanup(other.wait)
+            self.addCleanup(other.kill)
+            pid = int(proc.run([sys.executable, "-c", code], cwd=Path("."), timeout=20, env=env).output)
+            self.addCleanup(lambda pid=pid: running(pid) and os.kill(pid, 9))
+            self.assertFalse(running(pid))
+            self.assertTrue(running(other.pid), "only its own")
 
 
 class OneSupervisor(TeamTest):

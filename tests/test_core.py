@@ -352,7 +352,8 @@ class Adapters(unittest.TestCase):
         self.assertEqual((seen["USERPROFILE"], seen["FLOCK_HOME"]), (tmp, str(paths.user_home())))
 
     def test_a_claude_token_in_the_environment_is_kept_but_not_shared(self):
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "x", "CLAUDE_CODE_SESSION_ID": "y", "CLAUDECODE": "1"}):
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}  # These tests may run inside Claude Code.
+        with mock.patch.dict(os.environ, {**clean, "CLAUDE_CODE_OAUTH_TOKEN": "x", "CLAUDE_CODE_SESSION_ID": "y", "CLAUDECODE": "1"}, clear=True):
             main, extra = proc.clean_env(), proc.clean_env({"CLAUDE_CONFIG_DIR": "~/otra"})
         self.assertEqual([k for k in main if k.startswith("CLAUDE")], ["CLAUDE_CODE_OAUTH_TOKEN"])
         self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", extra)
