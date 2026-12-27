@@ -3,24 +3,25 @@ from __future__ import annotations
 
 import copy
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import tomllib
 
-from flock.common import io, paths
+from flock.common import git, io, paths
 
 HEADER = "Configuración de Flock. Cámbiala con: flk config"
 LEVELS = ("L0", "L1", "L2", "L3")
 PERMISSIONS = ("sandbox", "auto", "bypass")
 
-# What a piece of work is about. The person decides who does each one; the planner only says which is which.
-WORK = {
-    "general": "General", "frontend": "Frontend", "backend": "Backend", "data": "Datos", "tests": "Pruebas",
-    "docs": "Documentación", "plan": "Planificar", "review": "Revisar"}
-TASK_KINDS = [k for k in WORK if k not in ("plan", "review")]
+OWN_WORK = {"plan": "Planificar", "review": "Revisar"}  # What Flock itself asks for. No task is of these kinds.
+PROFILE_MAY = ("kinds", "instructions", "roles", "packs", "autonomy", "limits", "critic", "verify", "context")
 DIFFICULTY = ("normal", "advanced")
 
 DEFAULTS: dict = {
+    "profile": "software",  # A folder of profiles/ with settings for one kind of team.
+    # What a piece of work is about. The person decides who does each one; the planner only says which is which. false removes one.
+    "kinds": {"general": "General", "frontend": "Frontend", "backend": "Backend", "data": "Datos", "tests": "Pruebas", "docs": "Documentación"},
+    "instructions": {"worker": "", "planner": "", "reviewer": ""},  # Files with the way of working. Empty: Flock's own.
     "autonomy": {"level": "L1", "size": "auto"},  # size: "auto" measures each request; "full" always gives it the whole process.
     "permissions": "auto",
     "accounts": {},
@@ -29,7 +30,8 @@ DEFAULTS: dict = {
     "packs": {},
     "quota": {"reserve_pct": 10, "warn_pct": 90, "refresh_s": 300, "strategy": "priority"},
     "limits": {"max_parallel": 3, "max_attempts": 4, "max_identical_errors": 3, "task_timeout_m": 30,
-               "max_budget_usd": 10.0, "max_run_m": 0, "max_echo": 2},
+               "max_budget_usd": 10.0, "max_run_m": 0, "max_echo": 2,
+               "max_tasks": 8, "max_file_mb": 5, "max_diff_chars": 60_000},  # Of a plan, of a file in Git and of what a reviewer reads.
     "critic": {"mode": "final", "rounds": 2},
     "verify": {"runner": "host", "image": "", "timeout_s": 300, "commands": [], "setup": []},
     "context": {"repo_map_chars": 6000, "log_lines": 60, "log_chars": 4000,
@@ -60,15 +62,112 @@ def read(path: Path) -> dict:
         raise ValueError(f"{path} no es un TOML válido: {exc}") from exc
 
 
+def kinds(config: dict) -> dict[str, str]:
+    """The kinds of task there are, with the name that a person reads."""
+    return {name: title for name, title in config["kinds"].items() if title}
+
+
+def work(config: dict) -> dict[str, str]:
+    """Everything that can have its own order of models."""
+    return {**kinds(config), **OWN_WORK}
+
+
+def kind_title(config: dict, kind: str) -> str:
+    """Also of a kind that an old task has and the settings no longer do."""
+    return work(config).get(kind) or DEFAULTS["kinds"].get(kind) or kind.capitalize()
+
+
+def profiles() -> dict[str, tuple[Path, dict]]:
+    """The ones that come with Flock and the person's own. A project can name one, but not bring it: it has its flock.toml."""
+    found = {"software": (paths.DATA, {"title": "Software", "description": "Construir programas. Es lo que Flock hace si no eliges nada."})}
+    for name, file in _profile_files().items():
+        try:
+            found[name] = (file.parent, read(file))
+        except ValueError as exc:  # A broken one that nobody uses must not stop the rest.
+            found[name] = (file.parent, {"description": str(exc)})
+    return found
+
+
+def _profile_files() -> dict[str, Path]:
+    return {f.parent.name: f for d in paths.profiles_dirs() for f in sorted(d.glob("*/profile.toml"))}
+
+
+def profile_kinds() -> set[str]:
+    """The kinds of every profile, also of those not in use: a preference for one of them is kept for when it is."""
+    return {k for _, data in profiles().values() if isinstance(data.get("kinds"), dict) for k in data["kinds"]}
+
+
+def _profile(name) -> dict:
+    files = _profile_files()
+    if not isinstance(name, str) or name not in {"software", *files}:
+        raise ValueError(f"El perfil '{name}' no existe. Hay: {', '.join(dict.fromkeys(['software', *files]))}")
+    folder, data = (files[name].parent, read(files[name])) if name in files else (paths.DATA, {})
+    data = {k: v for k, v in data.items() if k not in ("title", "description")}
+    if extra := sorted(set(data) - set(PROFILE_MAY)):
+        raise ValueError(f"El perfil '{name}' no puede cambiar: {', '.join(extra)}")
+    return _anchored(data, folder)
+
+
+def _anchored(data: dict, base: Path, *, inside: bool = False) -> dict:
+    """Paths of instructions count from the file that names them. `inside`: they cannot leave that folder,
+    because a cloned repo must not be able to put a private file of yours in a prompt."""
+    files = data.get("instructions")
+    if not isinstance(files, dict):
+        return data
+    out, base = {}, Path(base).resolve()
+    for name, value in files.items():
+        if value and isinstance(value, str):
+            # Refused by its text: on Windows, only looking at \\server\file already sends your credentials there.
+            if inside and (value.startswith("~") or Path(value).is_absolute() or PureWindowsPath(value).anchor):
+                raise ValueError(f"instructions.{name}: {value} está fuera del proyecto")
+            try:
+                file = (base / Path(value).expanduser()).resolve()
+            except RuntimeError as exc:  # The folder of a user that does not exist, or a link to itself.
+                raise ValueError(f"instructions.{name}: no existe {value}") from exc
+            if inside and not file.is_relative_to(base):
+                raise ValueError(f"instructions.{name}: {value} está fuera del proyecto")
+            if not file.is_file():
+                raise ValueError(f"instructions.{name}: no existe {file}")
+            if inside and _private(base, file):
+                raise ValueError(f"instructions.{name}: {value} es privado de este equipo: está en .git o Git lo ignora")
+            try:
+                file.read_text(encoding="utf-8-sig")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"instructions.{name}: {file} no es texto UTF-8") from exc
+            value = str(file)
+        out[name] = value
+    return {**data, "instructions": out}
+
+
+def _private(root: Path, file: Path) -> bool:
+    """In the project's folder, but not part of what is shared: .git/config or an ignored .env can have credentials."""
+    inner = file.relative_to(root)
+    return inner.parts[0].lower() == ".git" or git.ok(root, "check-ignore", "-q", "--", inner.as_posix())
+
+
+def compose(user: dict, project: dict | None = None, root: Path | None = None) -> dict:
+    """Defaults, profile, user and project. A profile counts from where it is named: that of a project is above what the user has for everything."""
+    user = _anchored(user, paths.user_home())
+    project = _anchored(project or {}, root, inside=True) if root is not None else {}
+    if project.get("profile"):
+        layers = [user, _profile(project["profile"]), project]
+    else:
+        layers = [_profile(user.get("profile") or DEFAULTS["profile"]), user, project]
+    config = DEFAULTS
+    for layer in layers:
+        config = merge(config, layer)
+    return config
+
+
 def load(root: Path | None = None) -> dict:
-    config = merge(DEFAULTS, read(paths.user_config()))
+    project = {}
     if root is not None:
         project = read(paths.project_config(root))
         # A cloned repo must not be able to run a program of its choice as one of your accounts.
         project.pop("accounts", None)
         if project.get("permissions") == "bypass":
             project.pop("permissions")
-        config = merge(config, project)
+    config = compose(read(paths.user_config()), project, root)
     problems = validate(config)
     if problems:
         raise ValueError("Configuración no válida:\n- " + "\n- ".join(problems))
@@ -83,7 +182,8 @@ class Watch:
         self.stamp = self._now()
 
     def _now(self) -> tuple:
-        files = [paths.user_config(), *([paths.project_config(self.root)] if self.root else [])]
+        files = [paths.user_config(), *([paths.project_config(self.root)] if self.root else []),
+                 *sorted((paths.user_home() / "profiles").glob("*/profile.toml"))]
         return tuple(f.stat().st_mtime_ns if f.is_file() else 0 for f in files)
 
     def refresh(self) -> bool:
@@ -104,14 +204,38 @@ def is_rounds(value) -> bool:
     return type(value) is int and 1 <= value <= 10
 
 
+def _validate_kinds(found) -> list[str]:
+    if not isinstance(found, dict):
+        return ['kinds es una tabla, p. ej. traducir = "Traducir"']
+    out = []
+    for name, title in found.items():
+        if name in OWN_WORK or not re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", name):
+            out.append(f"kinds.{name} no vale: usa minúsculas sin acentos, números y guiones, y ni plan ni review")
+        elif title is not False and not (isinstance(title, str) and title.strip() and title.isprintable() and len(title) <= 40):
+            out.append(f"kinds.{name} debe ser un nombre corto, o false para quitarlo")
+    if not found.get("general"):
+        out.append("kinds.general no se puede quitar: es el de todo lo que no encaja en otro")
+    return out
+
+
 def validate(config: dict) -> list[str]:
-    out = [f"{name} debe ser una sección: [{name}]" for name, default in DEFAULTS.items()
-           if isinstance(default, dict) and not isinstance(config[name], dict)]
+    out = _validate_kinds(config["kinds"])
     if out:
-        return out
+        return out  # The rest speaks of them.
+    if wrong := [name for name, usual in DEFAULTS.items() if isinstance(usual, dict) and not isinstance(config[name], dict)]:
+        return [f"{name} es una tabla: escribe [{name}]" for name in wrong]
+    if not isinstance(config["instructions"], dict) or set(config["instructions"]) != set(DEFAULTS["instructions"]) or not all(
+            isinstance(v, str) for v in config["instructions"].values()):
+        out.append("instructions solo tiene worker, planner y reviewer, cada una con la ruta de un archivo")
+    own = ("max_tasks", "max_diff_chars", "max_file_mb")  # These have their own limits, below.
     for name in ("quota", "limits"):
-        out += [f"{name}.{key} debe ser un número" for key, default in DEFAULTS[name].items()
-                if type(default) in (int, float) and type(config[name][key]) not in (int, float)]
+        out += [f"{name}.{key} debe ser un número" for key, usual in DEFAULTS[name].items()
+                if key not in own and type(usual) in (int, float) and type(config[name].get(key)) not in (int, float)]
+    for name, least, most in (("max_tasks", 1, 50), ("max_diff_chars", 1000, 2_000_000)):
+        if type(value := config["limits"].get(name)) is not int or not least <= value <= most:
+            out.append(f"limits.{name} debe ser un número entero de {least} a {most}")
+    if type(value := config["limits"].get("max_file_mb")) not in (int, float) or not 0 < value <= 100:
+        out.append("limits.max_file_mb debe ser un número mayor que 0 y hasta 100")
     if config["autonomy"].get("size") not in ("auto", "full"):
         out.append("autonomy.size debe ser auto o full")
     if config["autonomy"].get("level") not in LEVELS:
@@ -145,8 +269,8 @@ def validate(config: dict) -> list[str]:
     if not isinstance(config["roles"], list):
         out.append('roles es una lista de nombres, p. ej. ["qa", "security"]. El modelo se elige en [work]')
     for kind, prefs in config["work"].items():
-        if kind not in WORK:
-            out.append(f"work.{kind} no existe. Usa: {', '.join(WORK)}")
+        if kind not in config["kinds"] and kind not in OWN_WORK and kind not in profile_kinds():
+            out.append(f"work.{kind} no existe. Usa: {', '.join(work(config))}. Si es de un solo proyecto, añade {kind} = false a [kinds]")
             continue
         if not isinstance(prefs, dict):
             out.append(f"work.{kind} debe ser una sección: [work.{kind}]")
