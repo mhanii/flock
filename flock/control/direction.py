@@ -129,7 +129,7 @@ class Directing:
         dynamic = f"Brief, in the person's words:\n{run['goal']}\n\n{assignment['text']}"
         if state.get("notes"):
             before = io.read_json(values["answer_file"], {})
-            dynamic += f"\n\nYour previous proposal:\n{json.dumps(before, ensure_ascii=False)[:9000]}\n\nThe person answered:\n{state['notes']}"
+            dynamic += f"\n\nYour previous proposal:\n{json.dumps(before, ensure_ascii=False)[:20000]}\n\nThe person answered:\n{state['notes']}"
         prompt = context.join((pack.path / spec["prompt"]).read_text(encoding="utf-8"), dynamic)
         for attempt in range(2):
             with review.workspace(tree, []) as folder:
@@ -147,10 +147,10 @@ class Directing:
                 give_up(problem or "el modelo no respondió")
                 return
             io.write_json(values["answer_file"], result.data)
-            done = pack.direct("check", tree, values)
+            done = pack.direct("check", tree, {**values, "note": state.get("notes") or ""})
             if done.code == 0:
                 break
-            prompt += "\n\nYour answer was rejected. Fix this and answer with the whole object again:\n" + done.output[-2000:]
+            prompt += "\n\nYour answer was rejected. Fix this and answer with the whole object again:\n" + done.output[-4000:]
         else:
             give_up(done.output)
             return

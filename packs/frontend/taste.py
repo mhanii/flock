@@ -92,8 +92,13 @@ def options(kind: str) -> list[dict]:
     return (found or {}).get("options", [])
 
 
-def ids() -> set[str]:
-    return {o["id"] for kind in FORMATS for o in options(kind)}
+def ids(*kinds: str) -> set[str]:
+    return {o["id"] for kind in kinds or FORMATS for o in options(kind)}
+
+
+def public(kind: str) -> tuple[str, ...]:
+    """The formats that share their compositions with this one: screens where people work have their own."""
+    return (kind,) if kind == "dashboard" else FORMATS[:-1]
 
 
 def propose(goal: str, out: Path) -> tuple[list[str], list[Path]]:
@@ -124,6 +129,8 @@ def start(workspace: Path, design: str) -> bool:
     chosen, kind = skills.header(design, "Composition"), skills.header(design, "Format")
     if not ready() or not chosen or kind not in FORMATS:
         return False
+    if chosen not in ids(kind) and chosen in ids("site"):
+        kind = "site"  # The one that has them all.
     if (workspace / START / "GUIDE.txt").is_file():
         return True  # The author may already be working on it.
     opening = re.search(r"(?m)^Opening: (\{.*\})$", design)
