@@ -21,6 +21,8 @@ SECRETS = [
     ("token de npm", re.compile(r"(?<!\w)npm_[A-Za-z0-9]{36}(?!\w)")),
     ("token de Hugging Face", re.compile(r"(?<!\w)hf_[A-Za-z0-9]{34,}(?!\w)")),
 ]
+# What people write where the key goes: sk-proj-xxxxxxxx, sk-ant-your-api-key.
+_GAP = re.compile(r"x{6}|your|clave|example|placeholder", re.I)
 _EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![\w-])")
 _IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])")
 _FAKE_DOMAIN = re.compile(r"(?:^|\.)(?:example|test|invalid|localhost|domain|email|acme)(?:\.|$)|noreply|\.(?:png|jpe?g|svg|webp)$", re.I)
@@ -37,7 +39,7 @@ def _valid_iban(text: str) -> bool:
 def scan_line(text: str) -> tuple[str, str] | None:
     """(severity, label) of the worst finding. P0 is a credential; P1 is personal data worth a look."""
     for label, pattern in SECRETS:
-        if pattern.search(text):
+        if any(not _GAP.search(m[0]) for m in pattern.finditer(text)):
             return "P0", label
     if any(_valid_iban(m[0]) for m in _IBAN.finditer(text)):
         return "P1", "IBAN"

@@ -342,3 +342,10 @@ class Credentials(unittest.TestCase):
             self.assertEqual((secrets.scan_line(f'k = "{key}"') or [""])[0], "P0", key)
         for name in ("sk_" + "test_" + "a1B2" * 6, "npm_config_registry", "hf_hub_download", "ASIAPACIFIC"):
             self.assertIsNone(secrets.scan_line(name), name)
+
+    def test_the_gaps_of_an_example_file_are_not_credentials(self):
+        """They stopped the task and raised an alert, with nothing to correct."""
+        for text in ("sk-proj-" + "x" * 32, "sk-ant-" + "your-api-key-goes-here", "sk-proj-" + "tu-clave-de-openai-aqui", "ghp_" + "X" * 36,
+                     "AKIAIOSFODNN7" + "EXAMPLE"):
+            self.assertIsNone(secrets.scan_line(f"KEY={text}"), text)
+            self.assertEqual(secrets.scan_line(f"KEY={text} ghp_" + "a1B2" * 9)[0], "P0", "a real one next to it still counts")
