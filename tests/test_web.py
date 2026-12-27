@@ -226,6 +226,14 @@ class Web(TeamTest):
   return { text: await page.inputValue('#talk-a'), urgent: await page.isChecked('#talk-a-urgent') };""")
         self.assertEqual(got, {"text": "", "urgent": False})
 
+    @unittest.skipUnless(has_browser(), "Playwright is not installed")
+    def test_every_button_fits_in_a_phone(self):
+        self.working()
+        self.session.set_size("full")
+        self.assertEqual(self.browse("""
+  await page.waitForSelector('#controls button');
+  return page.$$eval('button', (all) => all.filter((b) => b.getBoundingClientRect().right > innerWidth).map((b) => b.textContent));""", width=390), [])
+
     @unittest.skipUnless(os.name == "nt", "Windows shares ports by default")
     def test_a_busy_port_is_never_shared(self):
         with socket.socket() as other:
