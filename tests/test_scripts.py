@@ -28,6 +28,15 @@ class Scripts(unittest.TestCase):
     def run_it(self, *argv: str) -> subprocess.CompletedProcess:
         return subprocess.run(argv, cwd=self.tmp, env=self.env, capture_output=True, text=True, timeout=60)
 
+    def test_quota_is_not_asked_from_the_shared_temporary_folder(self):
+        """Claude runs the hooks of the folder it starts in, and anybody can write in /tmp."""
+        self.fake("claude", f'pwd > "{self.tmp}/where"; echo "{{}}"')
+        self.env["TMPDIR"] = str(self.tmp / "shared")
+        (self.tmp / "shared").mkdir()
+        done = self.run_it("python3", "-c", f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import usage; usage.call('claude', '-p', '/usage')")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.tmp / "where").read_text().strip(), str(self.tmp / "home" / ".cache" / "teamwork"))
+
     def test_the_folder_of_the_team_tmux_must_be_ours(self):
         user = f"test-{os.getpid()}"
         folder = Path(f"/tmp/teamwork-{user}")

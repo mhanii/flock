@@ -11,7 +11,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timedelta, timezone
 
 import state
@@ -29,9 +28,12 @@ def call(*cmd, home=None, combined=False):
         env["DBUS_SESSION_BUS_ADDRESS"] = env.pop("TEAM_AGY_BASE_BUS", "")
         for key in ("GNOME_KEYRING_CONTROL", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
             env.pop(key, None)
+    # Not /tmp: any user of this computer can leave a .claude/settings.json there, and Claude runs its hooks.
+    cwd = os.path.join(base_home(), ".cache", "teamwork")
+    os.makedirs(cwd, mode=0o700, exist_ok=True)
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if combined else subprocess.PIPE,
                           text=True, stdin=subprocess.DEVNULL, timeout=40,
-                          cwd=tempfile.gettempdir(), env=env, check=True).stdout
+                          cwd=cwd, env=env, check=True).stdout
 
 
 def claude():
