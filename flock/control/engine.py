@@ -1414,6 +1414,8 @@ def merge_run(store: Store, root: Path, run: dict) -> str:
     touched = set(git.out(root, "diff", "--name-only", f"{run['base_sha']}...{run['branch']}").splitlines())
     if clash := sorted(dirty & touched):
         raise ValueError(f"Tienes cambios sin guardar en archivos que se van a fusionar: {', '.join(clash[:5])}")
+    if lost := worktrees.at_risk(root, run["base_sha"], run["branch"]):
+        raise ValueError(f"Git no vigila estos archivos tuyos y la fusión los borraría: {', '.join(lost[:5])}. Muévelos a otro sitio y repite: flk merge")
     tip = git.out(root, "rev-parse", run["branch"])
     files = worktrees.merge(root, run["branch"], f"{io.clip(run['title'] or 'Flock', 72)}\n\nFlock-Run: {run['id']}")
     if files:

@@ -13,6 +13,7 @@ from unittest import mock
 from flock.common import git, paths, proc
 from flock.control import engine, worktrees
 from flock.guards import hooks
+from flock.verify import gates
 from tests.helpers import TeamTest, plan, reply, task
 
 
@@ -71,3 +72,64 @@ class Environment(TeamTest):
             (root / "README.md").write_text("otra vez\n", encoding="utf-8")
             self.assertEqual(commit(root, "README.md"), 0)  # The key is prepared, but it is not in this commit.
             self.assertEqual(commit(root / "sub"), 1)
+
+
+class NamesTest(TeamTest):
+    """Odd names, links and kinds of file."""
+
+    def finished(self, change) -> dict:
+        """A job with its work on its branch, ready to be merged. `change` receives the folder where it is done."""
+        run = self.store.run(self.session.start("algo", single={"key": "uno", "title": "Uno", "what": "algo"}))
+        tree = self.idle_engine()._integration(run)
+        change(tree)
+        git.run(tree, "add", "--all", "--force")
+        git.run(tree, "commit", "-q", "-m", "trabajo")
+        return self.store.run(run["id"])
+
+    def merge(self, run: dict) -> str:
+        return engine.merge_run(self.store, self.repo, run)
+
+    def ignore(self, *rules: str) -> None:
+        with (self.repo / ".git" / "info" / "exclude").open("a") as f:
+            f.write("\n".join(("", *rules, "")))
+
+    def test_a_merge_never_writes_over_what_git_ignores(self):
+        def work(tree):
+            (tree / "notas [1].txt").write_text("del agente\n")
+            (tree / "datos").mkdir()
+            (tree / "datos" / "x").write_text("del agente\n")
+            (tree / "salida").write_text("del agente\n")
+        run = self.finished(work)
+        self.ignore("notas*", "datos", "*.local")
+        (self.repo / "salida").mkdir()
+        mine = [self.repo / "notas [1].txt", self.repo / "datos", self.repo / "salida" / "a.local"]
+        for left in range(len(mine), 0, -1):
+            for file in mine[:left]:
+                file.write_text("mío\n")
+            with self.assertRaisesRegex(ValueError, "la fusión los borraría"):
+                self.merge(run)
+            self.assertEqual([f.read_text() for f in mine[:left]], ["mío\n"] * left)
+            mine[left - 1].unlink()
+        self.merge(run)
+        self.assertEqual((self.repo / "notas [1].txt").read_text(), "del agente\n")
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux takes names that are not UTF-8")
+    def test_nor_over_an_ignored_file_whose_name_is_not_utf8(self):
+        name = os.fsdecode(b"a\xf1o.txt")
+        run = self.finished(lambda tree: (tree / name).write_text("del agente\n"))
+        self.ignore("*.txt")
+        (self.repo / name).write_text("mío\n")
+        with self.assertRaisesRegex(ValueError, "la fusión los borraría: a\ufffdo.txt"):
+            self.merge(run)
+        self.assertEqual((self.repo / name).read_text(), "mío\n")
+
+    def test_nor_over_a_change_that_git_was_told_not_to_look_at(self):
+        run = self.finished(lambda tree: (tree / "README.md").write_text("del agente\n"))
+        git.run(self.repo, "update-index", "--assume-unchanged", "README.md")
+        (self.repo / "README.md").write_text("mío\n")
+        with self.assertRaisesRegex(ValueError, "la fusión los borraría: README.md"):
+            self.merge(run)
+        self.assertEqual((self.repo / "README.md").read_text(), "mío\n")
+        (self.repo / "README.md").write_text("hola\n")
+        self.merge(run)
+        self.assertEqual((self.repo / "README.md").read_text(), "del agente\n")

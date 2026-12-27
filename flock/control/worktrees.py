@@ -65,6 +65,29 @@ def merge(into: Path, branch: str, message: str) -> list[str]:
     return files
 
 
+def at_risk(root: Path, base: str, branch: str) -> list[str]:
+    """What a merge into the person's folder would destroy without a word: files that Git ignores, and changes that it was told not to look at."""
+    change = ("diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}", "--")
+    # Names that are not UTF-8 keep their bytes here, or they would not be found on the disk.
+    touched, written = ({n for n in git.run(root, *c, errors="surrogateescape").stdout.split("\0") if n} for c in (change, (*change[:1], "--diff-filter=d", *change[1:])))
+    places, found = set(), []
+    for name in written:
+        parts = name.split("/")
+        # A file or a link of theirs may be where the merge needs a folder.
+        steps = ("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+        place = next(s for s in steps if s == name or (root / s).is_symlink() or not (root / s).is_dir())
+        places |= {place} if os.path.lexists(root / place) else set()
+    places = sorted(places)
+    for i in range(0, len(places), 100):  # Windows limits the length of a command.
+        found += git.run(root, "ls-files", "--others", "-z", "--", *(f":(literal){p}" for p in places[i:i + 100]), errors="surrogateescape").stdout.split("\0")
+    for row in git.run(root, "ls-files", "-v", "-z", errors="surrogateescape").stdout.split("\0"):
+        name = row[2:]  # A small letter before it: git update-index --assume-unchanged.
+        if row[:1].islower() and name in touched and (root / name).is_file() \
+                and git.out(root, "hash-object", "--", name) != git.run(root, "rev-parse", "-q", "--verify", f"HEAD:{name}", check=False).stdout.strip():
+            found.append(name)
+    return sorted({n.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for n in found if n})
+
+
 def unresolved(worktree: Path) -> list[str]:
     """Files that still have conflict markers, for a merge that the worker says is finished."""
     out = []

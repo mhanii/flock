@@ -21,20 +21,20 @@ class GitError(RuntimeError):
     pass
 
 
-def clean_env() -> dict:
+def run(cwd: Path, *args: str, check: bool = True, input: str | None = None, errors: str = "replace") -> subprocess.CompletedProcess:
     """For what works in a folder of its own: Git looks for the repository there, and never above the folders of Flock."""
     env = {k: v for k, v in os.environ.items() if k.upper() not in _PLACE}
     ceilings = (str(paths.user_home() / "worktrees"), os.environ.get("GIT_CEILING_DIRECTORIES"))
     return {**env, "GIT_CEILING_DIRECTORIES": os.pathsep.join(filter(None, ceilings))}
 
 
-def run(cwd: Path, *args: str, check: bool = True, input: str | None = None) -> subprocess.CompletedProcess:
+def run(cwd: Path, *args: str, check: bool = True, input: str | None = None, errors: str = "replace") -> subprocess.CompletedProcess:
     env = {k: v for k, v in (os.environ if in_hook else clean_env()).items() if not k.upper().startswith(_STYLE)}
     env.update(GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_EDITOR="true")
     proc = subprocess.run(["git", "-c", "core.quotepath=off", "-c", "core.longpaths=true", *args],
                           cwd=str(cwd), env=env, capture_output=True, input=(input or "").encode(),
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    proc.stdout = proc.stdout.decode("utf-8", errors="replace")
+    proc.stdout = proc.stdout.decode("utf-8", errors=errors)
     proc.stderr = proc.stderr.decode("utf-8", errors="replace")
     if check and proc.returncode:
         raise GitError(f"git {' '.join(args[:3])}: {(proc.stderr or proc.stdout).strip()[:400]}")
