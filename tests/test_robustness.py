@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -11,12 +13,12 @@ from unittest import mock
 
 from flock.adapters import invoke, registry, streams
 from flock.budget.quota import Quota
-from flock.common import config, git, paths
+from flock.common import config, git, paths, proc
 from flock.control import handoff, mail
 from flock.control.store import Store
 from flock.guards import secrets
 from flock.verify import context, repo_map
-from tests.helpers import TeamTest, plan, reply, task
+from tests.helpers import TeamTest, plan, reply, running, task
 
 
 class Turns(unittest.TestCase):
@@ -47,6 +49,21 @@ class Turns(unittest.TestCase):
             done = invoke.invoke("mock", invoke.Turn("Task: a", Path(tmp), timeout_s=20))
         self.assertEqual((done.ok, done.error_kind), (False, "unknown"))
         self.assertIn("KeyError", done.error)
+
+
+@unittest.skipUnless(sys.platform == "linux", "needs /proc")
+class LeftBehind(unittest.TestCase):
+    def test_a_process_that_leaves_the_group_also_ends(self):
+        """Agent CLIs start each command in its own session, so a server left in the background outlived the turn."""
+        code = "import subprocess; print(subprocess.Popen(['sleep', '300'], start_new_session=True, stdout=subprocess.DEVNULL).pid)"
+        for env in (None, {**os.environ, "A": "1"}):
+            other = subprocess.Popen(["sleep", "300"], start_new_session=True)
+            self.addCleanup(other.wait)
+            self.addCleanup(other.kill)
+            pid = int(proc.run([sys.executable, "-c", code], cwd=Path("."), timeout=20, env=env).output)
+            self.addCleanup(lambda pid=pid: running(pid) and os.kill(pid, 9))
+            self.assertFalse(running(pid))
+            self.assertTrue(running(other.pid), "only its own")
 
 
 class OneSupervisor(TeamTest):

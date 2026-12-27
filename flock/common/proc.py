@@ -1,7 +1,8 @@
 """Child processes that die with their whole tree, on Windows and POSIX.
 
 On Windows each child joins a Job Object with KILL_ON_JOB_CLOSE, so a crash of the supervisor also
-ends its agents. On POSIX each child leads its own process group.
+ends its agents. On POSIX each child leads its own process group. Agent CLIs start their commands in other
+groups, so on Linux each child also carries a mark in its environment, which its descendants inherit.
 """
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -25,6 +27,7 @@ _SESSION_VARS = {
 }
 # How some people sign in to Claude Code. An account with its own folder must not inherit another login.
 _SIGN_IN = {"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
+_MARK = "FLOCK_CHILD"
 _SESSION_PREFIXES = ("CLAUDE_CODE_", "CURSOR_AGENT", "FLOCK_TASK")
 
 
@@ -110,6 +113,8 @@ class Child:
             options["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             options["start_new_session"] = True
+            self._mark = f"{_MARK}={secrets.token_hex(8)}"
+            env = {**(os.environ if env is None else env), _MARK: self._mark.partition("=")[2]}
         self.popen = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=stdin, stdout=stdout,
                                       stderr=stderr, **options)
         if WINDOWS:
@@ -130,6 +135,7 @@ class Child:
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.pid)], capture_output=True)
         else:
             kill_group(self.pid)
+            kill_marked(self._mark)
         try:
             self.popen.wait(timeout=10)
         except subprocess.TimeoutExpired:
@@ -142,6 +148,34 @@ class Child:
             self._job = None
         elif not WINDOWS:
             kill_group(self.pid, grace=0.2)
+            kill_marked(self._mark)
+
+
+def _marked(mark: str) -> list[int]:
+    """Linux only: elsewhere there is no /proc."""
+    found = []
+    for path in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if mark.encode() in path.read_bytes().split(b"\0"):
+                found.append(int(path.parent.name))
+        except OSError:
+            continue  # It has ended, or it is somebody else's.
+    return found
+
+
+def kill_marked(mark: str, grace: float = 0.5) -> None:
+    for sig, wait in ((signal.SIGTERM, grace), (getattr(signal, "SIGKILL", signal.SIGTERM), 1.0)):
+        deadline, told = time.monotonic() + wait, set()
+        while left := set(_marked(mark)):
+            for pid in left - told:
+                try:
+                    os.kill(pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            told |= left
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
 
 
 def kill_group(pid: int, grace: float = 2.0) -> None:

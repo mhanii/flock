@@ -96,3 +96,11 @@ class TeamTest(unittest.TestCase):
 
     def on_branch(self, path: str) -> str:
         return git.run(self.repo, "show", f"{self.store.last_run()['branch']}:{path}").stdout
+
+
+def running(pid: int) -> bool:
+    """Linux only. One that has ended counts as ended, even if nobody has collected it yet."""
+    try:
+        return bool(Path(f"/proc/{pid}/cmdline").read_bytes())
+    except OSError:
+        return False

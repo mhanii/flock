@@ -5,6 +5,7 @@ Runs for each CLI that is installed. It is the way to notice that an update rena
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ from flock.adapters import invoke, registry
 from flock.budget import pricing
 from flock.control.engine import Engine
 from tests.fake_model import Fake
+from tests.helpers import running
 
 KEY = "fake-key-000000"
 
@@ -61,6 +63,14 @@ class RealCli:
         self.assertEqual(again.session_id, first.session_id)
         self.assertTrue(any("a.txt" in text and "b.txt" in text for text in (json.dumps(r["body"].get("messages") or r["body"].get("input")) for r in self.fake.requests)),
                         "it remembers the first turn")
+
+    @unittest.skipUnless(Path("/proc/self/environ").exists(), "only Linux says which processes are left")
+    def test_what_it_leaves_running_ends_with_its_turn(self):
+        """A development server, for example. Claude, Copilot and OpenCode start every command in a session of its own."""
+        self.turn(f"RUN sleep 300 & echo $! > pid\nREPLY {self.REPLY}", permission="bypass")
+        pid = int((self.work / "pid").read_text())
+        self.addCleanup(lambda: running(pid) and os.kill(pid, 9))
+        self.assertFalse(running(pid))
 
     def test_read_only_cannot_write(self):
         result = self.turn(f"WRITE a.txt TEXT hola\nREPLY {self.REPLY}", schema="worker_reply", permission="read_only")
