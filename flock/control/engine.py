@@ -1420,7 +1420,11 @@ def merge_run(store: Store, root: Path, run: dict) -> str:
         raise ValueError(f"Tienes cambios preparados con git add y sin guardar: {', '.join(staged[:5])}. Guárdalos con git commit, o quítalos con git restore --staged ., "
                          "y repite: flk merge")
     tip = git.out(root, "rev-parse", run["branch"])
-    files = worktrees.merge(root, run["branch"], f"{io.clip(run['title'] or 'Flock', 72)}\n\nFlock-Run: {run['id']}")
+    try:
+        files = worktrees.merge(root, run["branch"], f"{io.clip(run['title'] or 'Flock', 72)}\n\nFlock-Run: {run['id']}", hooks=True)
+    except git.GitError as exc:  # Most often a hook of the person, such as one that checks how messages are written.
+        raise ValueError(f"Git no ha aceptado la fusión y no se ha cambiado nada. Dice:\n{exc}\nSi es un hook tuyo, haz la fusión a mano y repite flk merge: "
+                         f"git merge --no-verify {run['branch']}") from exc
     if files:
         raise ValueError(f"Conflicto con cambios nuevos en {run['base_branch']}: {', '.join(files[:5])}. No se ha cambiado nada")
     sha = git.head(root)

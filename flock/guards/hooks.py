@@ -30,7 +30,7 @@ def exclude_runtime_files(root: Path) -> None:
 
 
 def install(root: Path) -> str:
-    folder = Path(git.out(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+    folder = Path(git.run(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks", hooks=True).stdout.strip())
     hook = folder / "pre-commit"
     own = [Path(git.out(root, "rev-parse", "--path-format=absolute", what)).resolve() for what in ("--show-toplevel", "--git-common-dir")]
     if not any(folder.resolve().is_relative_to(place) for place in own):  # core.hooksPath, for all the projects of the person.

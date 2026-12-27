@@ -154,3 +154,49 @@ class NamesTest(TeamTest):
         with self.assertRaisesRegex(ValueError, "preparados con git add y sin guardar: mío.txt"):
             self.merge(run)
         self.assertIn("A  mío.txt", git.out(self.repo, "status", "--short"))
+
+
+REFUSES = "grep -q '^feat' \"$1\" || { echo 'mensaje no convencional' >&2; exit 1; }"
+
+
+class Hooks(TeamTest):
+    """Husky, commitlint, lefthook, pre-commit or Git LFS, with a relative core.hooksPath that every folder shares."""
+
+    accounts = {"uno": {"tool": "mock"}}
+
+    def husky(self, **scripts: str) -> None:
+        folder = self.repo / ".husky"
+        folder.mkdir(exist_ok=True)
+        for name, text in scripts.items():
+            hook = folder / name.replace("_", "-")
+            hook.write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8", newline="\n")
+            hook.chmod(0o755)
+        git.commit_all(self.repo, "chore: hooks")
+        git.run(self.repo, "config", "core.hooksPath", ".husky")
+
+    def finished(self) -> dict:
+        """A job with two tasks, ready to be merged."""
+        hooks.exclude_runtime_files(self.repo)
+        self.session.start("algo", level="L2", plan=plan(task("a"), task("b", after=["a"])))
+        self.start_engine()
+        self.question("merge")
+        return self.store.last_run()
+
+    def test_the_work_of_the_team_does_not_go_through_the_hooks_of_the_person(self):
+        """Each of these stopped the first task with an internal error, and "reintentar" did the same again."""
+        self.husky(commit_msg=REFUSES, pre_merge_commit="exit 1", prepare_commit_msg="exit 1", post_checkout="echo x > generado.txt; exit 1",
+                   post_commit="echo x > generado.txt", reference_transaction="exit 1")
+        run = self.finished()
+        self.assertEqual((self.on_branch("a.txt"), self.on_branch("b.txt")), ("Contenido de a\n", "Contenido de b\n"))
+        self.assertFalse(git.ok(self.repo, "cat-file", "-e", f"{run['branch']}:generado.txt"), "it is not the work of an agent")
+
+    def test_the_merge_into_their_branch_does_and_says_what_to_do_if_one_refuses(self):
+        run = self.finished()
+        self.husky(commit_msg=REFUSES)
+        before = git.head(self.repo)
+        with self.assertRaisesRegex(ValueError, f"(?s)no se ha cambiado nada.*mensaje no convencional.*git merge --no-verify {run['branch']}"):
+            self.session.merge()
+        self.assertEqual((git.head(self.repo), git.changed_files(self.repo, "HEAD")), (before, []))
+        git.run(self.repo, "merge", "--no-verify", "-q", "--no-edit", run["branch"])
+        self.session.merge()
+        self.assertEqual(self.store.last_run()["status"], "merged")

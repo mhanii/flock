@@ -53,9 +53,9 @@ def sync(worktree: Path, target: str) -> list[str]:
     return files
 
 
-def merge(into: Path, branch: str, message: str) -> list[str]:
+def merge(into: Path, branch: str, message: str, *, hooks: bool = False) -> list[str]:
     """Merge a finished branch. On conflict nothing changes, and the conflicting files are returned."""
-    merged = git.signing(into, "merge", "--no-ff", "-q", "-m", message, branch)
+    merged = git.signing(into, "merge", "--no-ff", "-q", "-m", message, branch, hooks=hooks)
     if merged.returncode == 0:
         return []
     files = git.conflicts(into)
