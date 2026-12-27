@@ -15,6 +15,7 @@ note = pathlib.Path(note).read_text(encoding="utf-8") if pathlib.Path(note).is_f
 if step == "brief":
     print("" if pathlib.Path(workspace, "CHOICE.md").exists() else json.dumps({"text": "SHELF", "images": []}))
 elif step == "check":
+    pathlib.Path(answer).with_name("heard.txt").write_text(note, encoding="utf-8")
     names = json.loads(pathlib.Path(answer).read_text(encoding="utf-8"))["names"]
     if "bad" in names:
         sys.exit("- bad is not allowed")
@@ -188,6 +189,15 @@ class Direction(TeamTest):
         self.session.answer("ok", second["id"])
         self.question("merge")
         self.assertEqual(self.on_branch("CHOICE.md"), "mar", "ok means the recommended one")
+
+    def test_the_check_reads_what_the_person_answered(self):
+        self.agents({"match": "The person answered:\nse llama Nube", "reply": {"names": ["Nube", "mar", "luz"]}},
+                    {"match": self.ASK, "reply": {"names": ["uno", "dos", "tres"]}}, *self.BUILD)
+        self.work("L1")
+        first = self.question("direction")
+        self.session.answer("se llama Nube", first["id"])
+        self.wait(lambda: next((q for q in self.session_questions() if q["kind"] == "direction" and q["id"] != first["id"]), None))
+        self.assertEqual(next((self.repo / ".flock").rglob("heard.txt")).read_text(encoding="utf-8"), "se llama Nube")
 
     def test_without_a_person_a_bad_answer_is_repaired_once(self):
         self.agents({"match": "was rejected.*bad is not allowed", "reply": {"names": ["uno", "dos", "tres"]}},

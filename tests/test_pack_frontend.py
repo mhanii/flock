@@ -25,7 +25,7 @@ for entry in (ROOT, PACK, PACK / "foundation"):
     if str(entry) not in sys.path:
         sys.path.insert(0, str(entry))
 
-from flock.common import schema  # noqa: E402
+from flock.common import proc, schema  # noqa: E402
 
 import catalog  # noqa: E402
 import context  # noqa: E402
@@ -40,7 +40,7 @@ import references  # noqa: E402
 import skills  # noqa: E402
 import taste  # noqa: E402
 
-TASTE_IS_HERE = taste.ready()
+TASTE_IS_HERE, TASTE_IDS = taste.ready(), taste.ids
 import slop_lint  # noqa: E402
 import visual_check  # noqa: E402
 
@@ -425,10 +425,67 @@ class PackTests(unittest.TestCase):
         faint = copy.deepcopy(ANSWER["options"][0]["palette"]) | {"text_secondary": "#CCCCCC", "accent": "#FFE9A8"}
         self.assertEqual(palette.contrast_errors(direction.tokens(faint)), [], "contrast is repaired, not argued about")
 
+    def test_the_check_of_a_direction_does_not_invent_orders(self):
+        def said(text, **more):
+            return " ".join(direction.problems({**ANSWER, "asked": [text]}, lookup=exists, **more))
+        still = copy.deepcopy(ANSWER)
+        for o in still["options"]:
+            o["motion"] = [{**m, "trigger": "drag"} for m in o["motion"]]
+        for text in ("Fondo blanco y que el fondo sea muy claro", "I want a white background", "Con el color de fondo de la marca", "Con música de fondo"):
+            self.assertEqual(said(text), "", text)
+        for text in ("El fondo se mueve", "An animated background", "Que la función esté de fondo, no en un recuadro"):
+            self.assertIn("stage must be", said(text), text)
+        self.assertEqual(direction.problems({**still, "asked": ["Una sola pantalla, sin scroll"]}, lookup=exists), [])
+        self.assertIn("answers the scroll", " ".join(direction.problems({**still, "asked": ["Que cambie con el scroll"]}, lookup=exists)))
+
+    def test_a_direction_hears_all_that_was_asked_and_answered(self):
+        self.assertEqual(direction.problems({**ANSWER, "asked": [f"Cosa {n}" for n in range(12)]}, lookup=exists), [])
+        answer = copy.deepcopy(ANSWER)
+        answer["brand"].update(given="Nube", suggestions=[])
+        for o in answer["options"]:
+            o["type"]["body_font"] = "Nope Sans"
+            o["motion"] = [{**m, "id": f"b-{n}", "duration_ms": 0} for n, m in enumerate(o["motion"])]
+        self.assertGreater(len(direction.problems(answer, lookup=exists)), 10, "it has one more try, so it hears everything")
+        self.write("goal.txt", "Una web de agentes")
+        self.write("note.txt", "La marca se llama Nube")
+        self.write("answer.json", json.dumps(answer))
+        argv = json.loads((PACK / "pack.json").read_text(encoding="utf-8"))["direction"]["check"]
+        files = {"python": sys.executable, "pack": PACK, "workspace": self.root, "history_file": self.root / "none.json", "goal_file": self.root / "goal.txt",
+                 "answer_file": self.root / "answer.json", "note_file": self.root / "note.txt"}
+        for key, value in files.items():
+            argv = [a.replace("{" + key + "}", str(value)) for a in argv]
+        done = proc.run(argv, cwd=self.root, timeout=120, env=proc.clean_env({"PYTHONPATH": str(PACK.parents[1])}))
+        self.assertIn("0 ms", done.output)
+        self.assertNotIn("the brief never says", done.output, "the name came in the answer to an earlier proposal")
+
+    def test_a_composition_belongs_to_its_format(self):
+        site, tool = [COMPOSITIONS[o["type"]["display_font"]] for o in ANSWER["options"]], "directory"
+        with mock.patch.object(taste, "ids", TASTE_IDS), mock.patch.object(taste, "options", lambda kind: [{"id": i} for i in ([tool] if kind == "dashboard" else site)]):
+            self.assertEqual(direction.problems(ANSWER, lookup=exists), [])
+            self.assertEqual(direction.problems({**ANSWER, "format": "place"}, lookup=exists), [])
+            self.assertIn("not one for the format 'dashboard'", " ".join(direction.problems({**ANSWER, "format": "dashboard"}, lookup=exists)))
+
+    def test_the_director_knows_if_the_project_is_react(self):
+        self.assertIn("does not use React", direction.brief(self.root, "una web", self.root / "h.json", self.root / "out", pictures=False)["text"])
+        self.write("package.json", '{"dependencies": {"react": "19"}}')
+        self.assertIn("already uses React", direction.brief(self.root, "una web", self.root / "h.json", self.root / "out", pictures=False)["text"])
+
+    def test_a_prototype_is_told_nothing_twice_nor_what_it_cannot_do(self):
+        [first] = [p for p in direction.prototypes(ANSWER, self.root / "out", exists) if p["choice"] == 2]
+        self.assertNotIn("npx", first["prompt"], "a page without a build installs nothing")
+        self.write("DESIGN.md", (Path(first["folder"]) / "DESIGN.md").read_text(encoding="utf-8"))
+        self.assertIn("npx", context.build(self.root, {"title": "Portada", "what": "La web", "scope": ["index.html"]}))
+        (Path(first["folder"]) / "index.html").write_text("x", encoding="utf-8")
+        words = "que el nombre aparezca de forma bonita " * 20
+        [again] = direction.prototypes(ANSWER, self.root / "out", exists, choice=2, note=words)
+        self.assertEqual(again["prompt"].count(words.strip()), 1)
+        self.assertIn("Avatares de animales muy graciosos", again["prompt"])
+        self.assertIn("Technique: css\n", direction.render({**ANSWER, "ambition": "utility", "options": [{**ANSWER["options"][0], "technique": ["gsap"]}]}, 1, exists))
+
     def test_the_words_of_the_person_reach_the_author_whole(self):
         """A planner once turned "alguna animación chula" into subtle animations."""
         answer = copy.deepcopy(ANSWER)
-        long = "Que la función vaya mutando según bajo, muy muy smooth, e interactúe con el ratón. " * 4
+        long = "Que la función vaya mutando según bajo, muy muy smooth, e interactúe con el ratón. " * 9
         answer["asked"] = ["Alguna animación chula", long, *(f"Cosa {n}" for n in range(8))]
         self.write("DESIGN.md", direction.render(answer, 1, exists))
         seen = context.build(self.root, {"title": "Portada", "what": "Animaciones sutiles", "scope": ["index.html"]})

@@ -17,6 +17,7 @@ import context
 import design_selector as selector
 import palette as colors
 import references
+import skills
 import taste
 import visual_check
 
@@ -28,6 +29,10 @@ RECENT = 6
 # What the person says when they want something alive, and what each option must then have.
 ALIVE = {"pointer": re.compile(r"\b(rat[oó]n|mouse|cursor|puntero|pointer)\b", re.I), "scroll": re.compile(r"\bscroll\w*", re.I)}
 BEHIND = re.compile(r"\b(de fondo|(?:el|al|del|como) fondo|background)\b", re.I)
+# The color of the ground, or what they do not want, asks for neither.
+_TONE = r"(?:blanc[oa]|negr[oa]|clar[oa]|oscur[oa]|gris|crema|beige|azul|verde|roj[oa]|amarill[oa]|naranja|ros[ao]|morad[oa]|lis[oa]|plan[oa]|white|black|light|dark|gr[ae]y|cream|blue|green|red|yellow|plain|solid)"
+NOT_ALIVE = re.compile(rf"\b(?:colou?r|m[uú]sica|sonido|tono)s? (?:de|del) fondo\b|\bfondo (?:\w+ ){{0,2}}?{_TONE}\b|\b{_TONE} background\b|\bbackground (?:colou?r|music|sound)s?\b"
+                       r"|\b(?:sin|no|nada de|without)\b[^.,;]{0,30}?\b(?:scroll\w*|rat[oó]n|mouse|cursor|puntero|pointer)", re.I)
 AMBITION = {"utility": "utilidad", "product": "producto", "showcase": "escaparate"}
 
 
@@ -59,6 +64,7 @@ def brief(workspace: Path, goal: str, history_file: Path, out: Path, *, pictures
     if mine:
         lines += ["References given by the person. They count more than the rest:"]
         lines += [f"- {m['id']}: {m['learn']}" + (f" ({m['facts']})" if m.get("facts") else "") for m in mine] + [""]
+    lines += ["The project already uses React." if skills.uses_react(workspace) else "The project does not use React yet.", ""]
     lines += ["Real sites" + (" in the contact sheets, by id:" if shelf else " (no pictures here: use what you know of them), by id:")]
     lines += [f"- {s['id']} [{s['tags']}]: {s['learn']}" for s in (shelf or library)]
     if recent := _history(history_file):
@@ -125,8 +131,9 @@ def problems(answer: dict, recent: list[dict] = (), lookup=_google, goal: str | 
     """What the director must correct, in its own terms. An empty list means the answer can be used."""
     out = schema.errors(answer, json.loads(SCHEMA.read_text(encoding="utf-8")))
     if out:
-        return out[:6]
+        return out[:12]
     asked = " ".join(answer["asked"]).lower()
+    alive = ". ".join(NOT_ALIVE.sub(" ", a) for a in answer["asked"])
     kind, given, ideas = answer["subject"]["kind"], (answer["brand"]["given"] or "").strip(), answer["brand"]["suggestions"]
     titles = {o["name"].strip().lower() for o in answer["options"]}
     if given and goal is not None and given.lower() not in goal.lower():
@@ -143,6 +150,8 @@ def problems(answer: dict, recent: list[dict] = (), lookup=_google, goal: str | 
             out.append(f"option {n}: a background has no box to fill, so composition_id must be null")
         if o["stage"] != "background" and known and o["composition_id"] not in known:
             out.append(f"option {n}: composition_id '{o['composition_id']}' is not in the list")
+        elif o["composition_id"] and known and o["composition_id"] not in taste.ids(*taste.public(answer["format"])):
+            out.append(f"option {n}: composition_id '{o['composition_id']}' is not one for the format '{answer['format']}'")
     if known:
         if len(set(used)) < len(used):
             out.append("two options use the same composition_id: choose clearly different ones")
@@ -166,8 +175,8 @@ def problems(answer: dict, recent: list[dict] = (), lookup=_google, goal: str | 
         triggers = {m["trigger"] for m in option["motion"]}
         if answer["ambition"] == "showcase" and not triggers & {"pointer", "scroll", "drag"}:
             bad.append("nothing answers the visitor: a showcase needs a beat with the trigger pointer, scroll or drag")
-        bad += [f"the person asked for something that answers the {t}: add a beat with that trigger" for t, said in ALIVE.items() if said.search(asked) and t not in triggers]
-        if BEHIND.search(asked) and option["stage"] != "background":
+        bad += [f"the person asked for something that answers the {t}: add a beat with that trigger" for t, said in ALIVE.items() if said.search(alive) and t not in triggers]
+        if BEHIND.search(alive) and option["stage"] != "background":
             bad.append("the person asked for a background, so stage must be 'background'")
         ids = [io.slugify(m["id"], 32) for m in option["motion"]]
         if len(set(ids)) < len(ids):
@@ -177,7 +186,7 @@ def problems(answer: dict, recent: list[dict] = (), lookup=_google, goal: str | 
     for a, b in ((0, 1), (0, 2), (1, 2)):
         if _alike(answer["options"][a], answer["options"][b]):
             out.append(f"options {a + 1} and {b + 1} share their display font or color world: make them clearly different")
-    return out[:10]
+    return out[:20]  # It has one more try: what is left out here would end it.
 
 
 def question(answer: dict) -> dict:
@@ -252,14 +261,14 @@ def render(answer: dict, choice: int, lookup=_google, note: str = "") -> str:
         pairing += f" + `{kind['mono_font'].strip()}` (figures and code)"
     lines = [
         f"Preset: {io.slugify(o['name'])}", "Source: director", f"Kind: {answer['subject']['kind']}", f"Ambition: {answer['ambition']}",
-        f"Technique: {', '.join(dict.fromkeys(o['technique']))}", f"Format: {answer['format']}", f"Stage: {o['stage']}",
+        f"Technique: {'css' if answer['ambition'] == 'utility' else ', '.join(dict.fromkeys(o['technique']))}", f"Format: {answer['format']}", f"Stage: {o['stage']}",
         *([f"Composition: {o['composition_id']}", f"Facts: {_flat(o['facts'], 300)}"] if o["composition_id"] else []),
         f"Opening: {json.dumps({**o['words'], 'brand': brand_name(answer, note)[0]}, ensure_ascii=False)}",
         f"Dials: variance={dials['variance']}/10 | motion={dials['motion']}/10 | density={dials['density']}/10",
         f"Recipes: {', '.join(dict.fromkeys([*(['living-background'] if o['stage'] == 'background' else []), *answer['recipes']]))}", f"References: {', '.join(o['references'])}", "",
         f"# Design Contract: {_flat(o['name'], 60)} (label of this look, not a brand)", "", "## 0. What this is",
         *_about(answer, note),
-        f"- Visual idea: {_flat(o['idea'], 500)}", *([f"- The person added when choosing: {_flat(note, 12000)}"] if note.strip() else []), *[f"- The person asked for: {_flat(a, 420)}" for a in answer["asked"]], "",
+        f"- Visual idea: {_flat(o['idea'], 500)}", *([f"- The person added when choosing: {_flat(note, 12000)}"] if note.strip() else []), *[f"- The person asked for: {_flat(a, 1200)}" for a in answer["asked"]], "",
         selector.SECTIONS[0], f"- Font pairing: {pairing}",
         f"- Source: Google Fonts (https://fonts.googleapis.com/css2?{'&'.join('family=' + f for f in families)}&display=swap)",
         f"- Display / Page title: `{size} / {_between(kind['display_leading'], 0.8, 1.4):g}`, weight `{_between(kind['display_weight'], 100, 900)}`, "
@@ -298,7 +307,7 @@ def _piece(answer: dict, choice: int, out: Path, lookup, note: str = "", small: 
         return {"choice": choice, "folder": str(folder), "prompt": (PACK / "small.md").read_text(encoding="utf-8") + "\n" + note, "open": "index.html", "aside": ASIDE}
     io.atomic_write_text(folder / "DESIGN.md", render(answer, choice, lookup, note))
     task = {"title": "Prototype of the page", "what": "The first screen and the passage to two more sections", "scope": ["index.html"]}
-    parts = [(PACK / name).read_text(encoding="utf-8") for name in ("RULES.md", "prototype.md", "PAGE.md")] + [context.build(folder, task)]
+    parts = [(PACK / name).read_text(encoding="utf-8") for name in ("RULES.md", "prototype.md", "PAGE.md")] + [context.build(folder, task, prototype=True, told=bool(note and ready))]
     if note and ready:
         _archive(folder)
         parts.append((PACK / "refine.md").read_text(encoding="utf-8") + "\n" + note)
@@ -389,7 +398,7 @@ def main() -> int:
         return 0
     if args.step == "check":
         goal = args.goal_file.read_text(encoding="utf-8") if args.goal_file else None
-        if wrong := problems(answer, _history(args.history_file), goal=goal):
+        if wrong := problems(answer, _history(args.history_file), goal=goal and f"{goal}\n{note}"):
             print("\n".join(f"- {w}" for w in wrong))
             return 1
         print(json.dumps(question(answer), ensure_ascii=False))
