@@ -701,7 +701,7 @@ class Engine(Sizing, Directing, Learning):
         logs = self._logs(run["id"], task["key"])
         values = gates.pack_values(task, [], logs)
         others = [t for t in self.store.tasks(run["id"]) if t["id"] != task["id"]]
-        note = task["note"]
+        note = "\n\n".join(filter(None, [lessons.text(self.store), task["note"]]))
         if task["failure"]:
             note += f"\nWork already done in this folder did not pass this check. Look at `git diff`, then fix it:\n{task['failure']}"
         dynamic = context.worker_first(
@@ -710,7 +710,7 @@ class Engine(Sizing, Directing, Learning):
                   + (f" [{', '.join(t['scope'][:4])}]" if t["scope"] else "") for t in others],
             done=[f"{t['key']}: {t['summary']}" for t in others if t["status"] == "done" and t["summary"]],
             repo_map=repo_map.build(tree, scope=task["scope"], max_chars=int(self.config["context"]["repo_map_chars"])),
-            extra=[*(p.hook("context", tree, values) for p in used), lessons.text(self.store)])
+            extra=[p.hook("context", tree, values) for p in used])
         return context.join(context.worker_static(role, used), dynamic)
 
     def _work(self, task_id: str, route: Route, why: str = "") -> None:
