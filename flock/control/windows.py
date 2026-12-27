@@ -10,7 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from flock.common import proc
+from flock.common import io, proc, ui
 
 TEAM, FLOCK = "@equipo", "@flock"  # Lanes that are not a task: the state of the whole, and who plans, directs and reviews.
 FIRST_TAB = 3   # Tasks that fit beside those two. The rest go to more tabs.
@@ -80,7 +80,7 @@ def show(root: Path, run_id: str, steps: list[tuple], titles: dict[str, str]) ->
 def wt_arguments(root: Path, run_id: str, steps: list[tuple], titles: dict[str, str]) -> list[str]:
     def pane(lane: str) -> list[str]:
         # Without the fixed title the tab would show the path of Python. A semicolon would start another order.
-        words = ["--title", titles.get(lane, lane), "--suppressApplicationTitle", "-d", str(root), *command(run_id, lane)]
+        words = ["--title", io.clip(ui.plain(titles.get(lane, lane)), 200), "--suppressApplicationTitle", "-d", str(root), *command(run_id, lane)]
         return [w.replace(";", "\\;") for w in words]
     new = steps[0] == ("tab", TEAM)
     parts = [] if new else [["focus-tab", "-t", "0"]]
@@ -105,8 +105,10 @@ def _wt(root: Path, run_id: str, steps: list[tuple], titles: dict[str, str]) -> 
 
 
 # ------------------------------------------------------------------ tmux
-def _run(*args: str) -> str:
-    done = subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=20)
+def _run(*args: str, cwd: Path | None = None) -> str:
+    # At the end of an argument, a semicolon would start another order.
+    args = [a[:-1] + "\\;" if a.endswith(";") else a for a in args]
+    done = subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=20, cwd=cwd)
     if done.returncode:
         raise ValueError(f"tmux: {done.stderr.strip()[:200]}")
     return done.stdout.strip()
@@ -124,16 +126,17 @@ def _tmux(root: Path, run_id: str, steps: list[tuple], titles: dict[str, str]) -
         if what == "focus":
             now = here[value]
             continue
-        tail = ["-c", str(root), "-P", "-F", "#{pane_id}", *command(run_id, value)]
+        # Not with -c: tmux runs what a path has between #( and ). Without it, a pane starts where the order was given.
+        tail = ["-P", "-F", "#{pane_id}", *command(run_id, value)]
         if what == "tab":
             here = []
-            now = _run("new-session", "-d", "-s", name, "-x", "200", "-y", "50", *tail) if new else _run(
-                "new-window", "-d", "-t", f"{name}:", *tail)
+            now = _run("new-session", "-d", "-s", name, "-x", "200", "-y", "50", *tail, cwd=root) if new else _run(
+                "new-window", "-d", "-t", f"{name}:", *tail, cwd=root)
         else:
             share = ["-l", "66%"] if value == FLOCK else []
-            now = _run("split-window", "-d", "-h" if what == "right" else "-v", *share, "-t", now, *tail)
+            now = _run("split-window", "-d", "-h" if what == "right" else "-v", *share, "-t", now, *tail, cwd=root)
         here.append(now)
-        _run("select-pane", "-t", now, "-T", titles.get(value, value))
+        _run("select-pane", "-t", now, "-T", io.clip(ui.plain(titles.get(value, value)), 200).replace("#", "##"))  # A title is a format too.
     for option in (("pane-border-status", "top"), ("pane-border-format", " #{pane_title} ")):
         for window in _run("list-windows", "-t", f"={name}", "-F", "#{window_id}").split():
             _run("set-option", "-w", "-t", window, *option)

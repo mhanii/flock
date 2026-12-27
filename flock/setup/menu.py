@@ -206,9 +206,9 @@ class Menu:
     def probe(self, *, max_age_s: float = 0, extra: dict | None = None, only: list[str] | None = None) -> None:
         accounts = {**(extra or {}), **self.data["accounts"]}
         if accounts:
-            print(ui.paint("Consultando tus cuentas...", "dim"), end="\r", flush=True)
+            ui.draw(ui.paint("Consultando tus cuentas...", "dim") + "\r")
             self.status |= snapshot(accounts, max_age_s, only)
-            print("\x1b[K" if ui.interactive() else "", end="\r" if ui.interactive() else "", flush=True)
+            ui.draw("\x1b[K\r" if ui.interactive() else "")
 
     def models(self, name: str) -> list[str]:
         return self.status.get(name, {}).get("models", [])

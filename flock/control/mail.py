@@ -92,7 +92,8 @@ def put_back(store: Store, rows: list[dict]) -> None:
 
 
 def render(rows: list[dict]) -> str:
-    return "\n".join(f"- {m['type']} from {m['sender']}{' (URGENT)' if m['urgent'] else ''}: {m['text']}"
+    """The lines of a message go indented: one of them could look like another message, from somebody else."""
+    return "\n".join(f"- {m['type']} from {m['sender']}{' (URGENT)' if m['urgent'] else ''}: " + "\n  ".join(m["text"].splitlines())
                      + (f" [{m['artifact']}]" if m["artifact"] else "") for m in rows)
 
 

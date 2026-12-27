@@ -9,8 +9,35 @@ import sys
 import time
 
 _CODES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "blue": "34", "cyan": "36", "reverse": "7"}
-_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[PX^_][^\x1b]*(?:\x1b\\)?|[@-Z\\-_])?")
+_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])?")
 _COLORS = re.compile(r"\x1b\[[\d;]*m")
+_CODE = r"(?:[0-47]|22|39|[39][1-6])"
+_READABLE = re.compile(rf"\x1b\[(?:{_CODE}(?:;{_CODE})*)?m")  # Not the ones that hide text: concealed, black, backgrounds.
+
+
+class _Clean:
+    """The way of everything that is printed to the terminal: whatever a text brings, only colours get through."""
+
+    def __init__(self, stream):
+        self.raw = stream
+
+    def write(self, text: str) -> int:
+        self.raw.write(plain(text, keep_color=True))
+        return len(text)
+
+    def writelines(self, lines) -> None:
+        for line in lines:
+            self.write(line)
+
+    def __getattr__(self, name: str):
+        return getattr(self.raw, name)
+
+
+def draw(text: str) -> None:
+    """Print what moves the cursor. Only for what Flock draws: any other text in it must have gone through `plain`."""
+    stream = sys.stdout.raw if isinstance(sys.stdout, _Clean) else sys.stdout
+    stream.write(text)
+    stream.flush()
 
 
 def setup() -> None:
@@ -19,6 +46,9 @@ def setup() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
     if os.name == "nt" and sys.stdout.isatty():
         os.system("")  # Turns on ANSI sequences in the classic console.
+    for name in ("stdout", "stderr"):
+        if not isinstance(getattr(sys, name), (_Clean, type(None))):
+            setattr(sys, name, _Clean(getattr(sys, name)))
 
 
 def _color() -> bool:
@@ -31,8 +61,16 @@ def paint(text: str, *styles: str) -> str:
 
 def plain(text: str, *, keep_color: bool = False) -> str:
     """Text of an agent, safe to print: a terminal obeys the control characters that it receives, wherever they come from."""
-    text = _ESCAPES.sub(lambda m: m[0] if keep_color and _COLORS.fullmatch(m[0]) else "", str(text or "").replace("\r\n", "\n").replace("\r", "\n"))
-    return "".join(c for c in text.expandtabs(4) if c in "\n\x1b" or c.isprintable())
+    text = str(text or "")
+    if text.isprintable():
+        return text
+    text = _ESCAPES.sub(lambda m: m[0] if keep_color and _READABLE.fullmatch(m[0]) else "", text.replace("\r\n", "\n").replace("\r", "\n"))
+    return "\n".join(line if line.isprintable() else "".join(map(_visible, line)) for line in text.expandtabs(4).split("\n"))
+
+
+def _visible(c: str) -> str:
+    # The two joiners are part of emoji and of some languages. The marks that change the direction of a line are not printable.
+    return c if c.isprintable() or c in "\x1b\u200c\u200d" else " " if c.isspace() else ""
 
 
 def wrap(line: str, width: int) -> list[str]:
@@ -118,6 +156,17 @@ def _key() -> str:
 keys = _keys
 
 
+def forget_typed() -> None:
+    """Throw away what was typed before a question was on the screen: it cannot be its answer."""
+    if os.name == "nt":
+        import msvcrt
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+    elif sys.stdin.isatty():
+        import termios
+        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+
+
 class Prompt:
     """A line that the person writes while the screen goes on changing. Use it inside `keys()`."""
 
@@ -186,14 +235,14 @@ _HELP = {"one": "↑↓ mover · intro elegir", "many": "↑↓ mover · espacio
 def _draw(title: str, options: list[tuple[str, str]], *, mode: str = "one", chosen: list[int] = (), cursor: int = 0,
           note: list[str] = (), back: bool = False, actions: set[int] = frozenset()) -> list[int] | None:
     """Choosing one of `actions` returns [that position] at once, whatever was marked."""
-    chosen = list(chosen)
+    chosen, title, note = list(chosen), plain(title, keep_color=True), [plain(line, keep_color=True) for line in note]
     size = shutil.get_terminal_size()
     width, height = max(30, size.columns - 2), max(3, min(len(options), size.lines - len(note) - 5))
     label_width = min(max((len(o[0]) for o in options), default=0), width // 2)
     head = [paint(title[:width], "bold"), *(line[:width] for line in note),
             paint((_HELP[mode] + (" · esc volver" if back else ""))[:width], "dim")]
     drawn = 0
-    sys.stdout.write("\x1b[?25l")
+    draw("\x1b[?25l")
     try:
         while True:
             top = max(0, min(cursor - height // 2, len(options) - height))
@@ -209,8 +258,7 @@ def _draw(title: str, options: list[tuple[str, str]], *, mode: str = "one", chos
                 text = f"{'›' if i == cursor else ' '} {mark}{label.ljust(label_width)}"[:width]
                 room = max(0, width - len(text) - 2)
                 lines.append((paint(text, "cyan") if i == cursor else text) + "  " + paint(hint[:room], "dim"))
-            sys.stdout.write((f"\x1b[{drawn}A" if drawn else "") + "".join(f"\r\x1b[K{line}\n" for line in lines))
-            sys.stdout.flush()
+            draw((f"\x1b[{drawn}A" if drawn else "") + "".join(f"\r\x1b[K{line}\n" for line in lines))
             drawn = len(lines)
             key = _key()
             if key in ("up", "down"):
@@ -224,8 +272,7 @@ def _draw(title: str, options: list[tuple[str, str]], *, mode: str = "one", chos
             elif key == "enter":
                 return [cursor] if mode == "one" else sorted(chosen) if mode == "many" else chosen
     finally:
-        sys.stdout.write((f"\x1b[{drawn}A\r\x1b[J" if drawn else "") + "\x1b[?25h")
-        sys.stdout.flush()
+        draw((f"\x1b[{drawn}A\r\x1b[J" if drawn else "") + "\x1b[?25h")
 
 
 def _numbered(title: str, options: list[tuple[str, str]], default: str, note: list[str]) -> str:
@@ -236,7 +283,7 @@ def _numbered(title: str, options: list[tuple[str, str]], default: str, note: li
 
 
 def _norm(options) -> list[tuple[str, str]]:
-    return [(o, "") if isinstance(o, str) else (o[0], o[1] or "") for o in options]
+    return [(plain(o), "") if isinstance(o, str) else (plain(o[0]), plain(o[1])) for o in options]
 
 
 def select(title: str, options: list, default: int = 0, *, note: list[str] = (), back: bool = False, echo: bool = False) -> int | None:
@@ -277,11 +324,11 @@ def multiselect(title: str, options: list, chosen=(), *, order: bool = False, no
 
 def ask(text: str, default: str = "") -> str:
     suffix = paint(f" [{default}]", "dim") if default else ""
-    return input(f"{text}{suffix}: ").strip() or default
+    return input(f"{plain(text, keep_color=True)}{plain(suffix, keep_color=True)}: ").strip() or default
 
 
 def confirm(text: str, default: bool = True) -> bool:
-    answer = input(f"{text} {paint('[S/n]' if default else '[s/N]', 'dim')} ").strip().lower()
+    answer = input(f"{plain(text, keep_color=True)} {paint('[S/n]' if default else '[s/N]', 'dim')} ").strip().lower()
     return default if not answer else answer in ("s", "si", "sí", "y", "yes")
 
 

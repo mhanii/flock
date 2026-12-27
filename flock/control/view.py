@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from collections import deque
 import shutil
-import sys
 import time
 
 from flock.adapters import registry, streams
@@ -242,27 +241,26 @@ class Screen:
         if self.size not in (None, size):  # What was drawn has been wrapped in another way: start again.
             text, lines = f"\x1b[2J\x1b[3J\x1b[{size.lines};1H", [*self.last, *lines]
             self.last.clear()
-        self.size = size
+        self.size, hint = size, ui.plain(hint).replace("\n", " ")
         self.last.extend(lines)
-        width = max(10, size.columns - 1)
+        width, state = max(10, size.columns - 1), ui.plain(state).replace("\n", " ")
         shown = typed.replace("\n", " ")
         shown = "…" + shown[-(width - 4):] if len(shown) > width - 3 else shown
-        text += "".join(f"{part}\x1b[K\n" for line in lines for part in ui.wrap(line, width))
+        text += "".join(f"{part}\x1b[K\n" for line in lines for part in ui.wrap(ui.plain(line, keep_color=True), width))
         text += ui.paint(io.clip(state, width).ljust(width), "reverse") + "\x1b[K\n" + ui.paint("› ", "cyan") + (shown or ui.paint(io.clip(hint, width - 3), "dim")) + "\x1b[K"
         if not shown:
             text += "\r\x1b[2C"
-        sys.stdout.write(text)
-        sys.stdout.flush()
+        ui.draw(text)
 
     def page(self, lines: list[str], typed: str, hint: str) -> None:
         """A whole page that is drawn again in the same place."""
         size = shutil.get_terminal_size()
         width, room = max(10, size.columns - 1), max(1, size.lines - 2)
+        lines, hint = [ui.plain(line, keep_color=True) for line in lines], ui.plain(hint).replace("\n", " ")
         lines = lines if len(lines) <= room else [*lines[:room - 1], ui.paint(f"… {len(lines) - room + 1} líneas más: agranda la ventana, o flk status", "dim")]
         shown = typed.replace("\n", " ")[-(width - 3):]
-        sys.stdout.write("\x1b[H" + "".join(f"{line}\x1b[K\n" for line in lines) + "\x1b[J" + f"\x1b[{size.lines};1H" + ui.paint("› ", "cyan")
-                         + (shown or ui.paint(io.clip(hint, width - 3), "dim") + "\r\x1b[2C"))
-        sys.stdout.flush()
+        ui.draw("\x1b[H" + "".join(f"{line}\x1b[K\n" for line in lines) + "\x1b[J" + f"\x1b[{size.lines};1H" + ui.paint("› ", "cyan")
+                + (shown or ui.paint(io.clip(hint, width - 3), "dim") + "\r\x1b[2C"))
 
 
 def follow(session: Session, run_id: str, lane: str) -> int:

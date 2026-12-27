@@ -58,7 +58,8 @@ def status(session: Session) -> str:
 def render_question(q: dict) -> str:
     head = ui.paint("ALERTA" if q["type"] == "blocker" else "Pregunta", "bold", "red" if q["type"] == "blocker" else "yellow")
     options = "".join(f"\n  {o}" if re.match(r"\d+\. ", o) else f"\n  {n}. {o}" for n, o in enumerate(q["options"], 1))
-    return f"{head} {ui.paint(q['id'], 'dim')}\n{q['text']}{options}"
+    who = f" · de {q['sender']}" if q.get("sender") not in (None, "", "flock") else ""  # What an agent asks must not pass for a question of Flock.
+    return f"{head} {ui.paint(q['id'] + who, 'dim')}\n{q['text']}{options}"
 
 
 def follow(session: Session, *, since: int | None = None) -> int:
@@ -86,6 +87,7 @@ def follow(session: Session, *, since: int | None = None) -> int:
                     print(f"\nResponde con: flk answer {q['id']} \"...\"")
                     return exit_codes.STALLED
                 hint = "número, texto libre o intro para decidir luego" if q["options"] else "respuesta, o intro para confirmar"
+                ui.forget_typed()
                 reply = input(ui.paint(f"{hint} › ", "cyan")).strip()
                 if q["type"] == "blocker":
                     reply = reply or "visto"
