@@ -193,6 +193,8 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
     shutil.rmtree(scratch, ignore_errors=True)
 
     parsed = parser.finish()
+    if turn.session_id and parsed.usage.whole_cost:
+        parsed.usage.cost_usd = None  # Earlier turns are in it, so it is worked out from the tokens of this one.
     error = parsed.error
     if unread and not error and not parsed.text and not parsed.structured:
         error = f"No se pudo leer lo que respondió: {unread[0]}"
