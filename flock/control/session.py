@@ -12,7 +12,7 @@ from flock.budget import routing
 from flock.budget.quota import Quota
 from flock.common import config as cfg, git, io, paths, proc
 from flock.control import direction, engine, mail, plan as plans, projects, size as sizes
-from flock.control.store import ACTIVE_RUN, Store
+from flock.control.store import ACTIVE_RUN, CLOSED, Store
 from flock.guards import hooks
 from flock.verify import packs
 
@@ -120,7 +120,7 @@ class Session:
             if question:
                 quota = Quota(self.config)
                 try:
-                    plan = {"summary": question["text"].split("\n", 1)[0], "tasks": self.store.tasks(run["id"]), "questions": [], "interfaces": self.store.interfaces(run["id"])}
+                    plan = {"summary": question["text"].split("\n", 1)[0], "tasks": [t for t in self.store.tasks(run["id"]) if t["status"] not in CLOSED], "questions": [], "interfaces": self.store.interfaces(run["id"])}
                     text = plans.render(plan, [], routing.Router(self.config, quota).preview)
                 finally:
                     quota.close()
