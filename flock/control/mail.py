@@ -18,6 +18,10 @@ _ALL, _HUMAN = ("all", "todos"), ("human", "parent", "main", "orchestrator", "hu
 RESERVED = {*_ALL, *_HUMAN}  # No task can have one of these names: its mail would go to somebody else.
 
 
+def is_human(name) -> bool:
+    return str(name or HUMAN).strip().lstrip("@").lower() in _HUMAN
+
+
 def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, text: str, urgent: bool = False,
          artifact: str | None = None, task_id: str | None = None, kind: str = "", options: list[str] = (),
          reply_to: str | None = None, quiet: bool = False) -> list[str]:
