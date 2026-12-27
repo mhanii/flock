@@ -453,3 +453,16 @@ class WrongSettings(TeamTest):
         self.assertFalse(watch.refresh())
         (self.repo / "flock.toml").write_text("[view]\nwindow = false\n", encoding="utf-8")
         self.assertTrue(watch.refresh())
+
+
+class SettingsElsewhere(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "Windows asks for a permission to create links")
+    def test_a_linked_file_is_changed_and_not_replaced(self):
+        """People keep their settings in a repo of their own and link them."""
+        with tempfile.TemporaryDirectory() as tmp:
+            real, link = Path(tmp) / "real.toml", Path(tmp) / "config.toml"
+            real.write_text('permissions = "auto"\n', encoding="utf-8")
+            link.symlink_to(real)
+            config.update(link, {"permissions": "sandbox"})
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(config.read(real)["permissions"], "sandbox")
