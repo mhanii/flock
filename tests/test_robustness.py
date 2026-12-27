@@ -790,3 +790,21 @@ class History(TeamTest):
                 self.assertNotIn(self.KEY, git.out(tree, "log", "-p", "-m", "main..HEAD"))
                 self.assertTrue(git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD"))
                 self.assertEqual((git.out(tree, "show", "HEAD:a.txt"), git.out(tree, "status", "--porcelain")), ("limpio", ""))
+
+
+class Subagents(TeamTest):
+    def test_those_of_a_resumed_conversation_count_once(self):
+        """Claude Code gives them apart, in a total since the conversation began. A turn that is cut off gives no total, but the next one includes it."""
+        eng = self.idle_engine()
+
+        def turn(own, total=None, usd=None, resumed=True):
+            usage = streams.Usage(*own, whole_cost=total is not None, with_helpers=total, whole_usd=usd)
+            if total and not resumed:
+                usage.input_tokens, usage.cached_tokens, usage.output_tokens, usage.cost_usd = *total, usd
+            eng._with_helpers("s", usage)
+            return usage.input_tokens, usage.cached_tokens, usage.output_tokens, usage.cost_usd and round(usage.cost_usd, 6)
+        self.assertEqual(turn((10, 0, 1), (100, 0, 10), 1.0, resumed=False), (100, 0, 10, 1.0))
+        self.assertEqual(turn((10, 0, 1), (150, 20, 16), 1.5), (50, 20, 6, 0.5))
+        self.assertEqual(turn((30, 0, 2))[:3], (30, 0, 2))
+        self.assertEqual(turn((10, 0, 1), (230, 20, 20))[:3], (50, 0, 2))
+        self.assertEqual(turn((10, 0, 1), (12, 0, 1))[:3], (10, 0, 1), "the CLI began to count again")

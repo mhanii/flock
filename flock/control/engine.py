@@ -481,6 +481,8 @@ class Engine(Sizing, Directing):
         usage, billing = result.usage, account.get("billing", "subscription")
         if usage.whole and result.session_id:
             self._only_this_turn(f"spent:{route.account}:{result.session_id}", usage)
+        elif result.session_id:
+            self._with_helpers(f"helpers:{route.account}:{result.session_id}", usage)
         usd = pricing.estimate(route.model, usage, self.config["pricing"])
         self.store.insert("turns", ts=time.time(), run_id=run_id, task_id=task_id, kind=kind, account=route.account,
                           tool=route.tool, model=route.model, effort=route.effort, billing=billing, input=usage.input_tokens,
@@ -511,6 +513,22 @@ class Engine(Sizing, Directing):
         self.store.meta(key, json.dumps(total))
         if all(now >= then for now, then in zip(total, before)):  # Otherwise the CLI began to count again.
             usage.input_tokens, usage.cached_tokens, usage.output_tokens = (now - then for now, then in zip(total, before))
+
+    def _with_helpers(self, key: str, usage) -> None:
+        """Count what its own subagents spent in this turn, for a CLI that only gives them in a total since the conversation began."""
+        own = [usage.input_tokens, usage.cached_tokens, usage.output_tokens]
+        before = json.loads(self.store.meta(key) or "null")
+        if usage.with_helpers is None:
+            if before:  # A turn that was cut off says nothing of the total, and the next total will include it.
+                self.store.meta(key, json.dumps([*(a + b for a, b in zip(before, own)), None]))
+            return
+        self.store.meta(key, json.dumps([*usage.with_helpers, usage.whole_usd]))
+        turn = [now - then for now, then in zip(usage.with_helpers, before or [])]
+        if not before or any(t < o for t, o in zip(turn, own)):  # Nothing to compare with, or the CLI began to count again.
+            return
+        usage.input_tokens, usage.cached_tokens, usage.output_tokens = turn
+        if usage.whole_usd is not None and before[3] is not None and usage.whole_usd >= before[3]:
+            usage.cost_usd = usage.whole_usd - before[3]
 
     def _ask_model(self, run_id: str, task_id: str | None, kind: str, make_turn, *, avoid_tool: str | None = None,
                    work: tuple[str, str] | None = None, insist: str = "", stay: str | None = None,

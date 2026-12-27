@@ -23,6 +23,7 @@ class Usage:
     context_tokens: int = 0  # What the last call had to read: how long the conversation is. 0 if the CLI does not say.
     whole: bool = False  # The CLI gave the total since the conversation began, earlier turns included.
     whole_cost: bool = False  # The same, but only for cost_usd and with_helpers.
+    whole_usd: float | None = None  # That cost, kept apart when cost_usd is only for this turn.
     with_helpers: tuple[int, int, int] | None = None  # Input, cached and output with those of its own subagents, if the CLI counts them apart.
 
     def add(self, input_tokens=0, cached_tokens=0, output_tokens=0) -> None:
@@ -210,6 +211,7 @@ class Claude(Stream):
             self.totalled = True
             if e.get("total_cost_usd"):  # Grok says 0 when it does not know.
                 self.out.usage.cost_usd = float(e["total_cost_usd"])
+                self.out.usage.whole_usd = self.out.usage.cost_usd if "modelUsage" in e else None
                 self.out.usage.whole_cost = "modelUsage" in e  # Claude Code: seen with 2.1.358. Its usage is only that of this turn.
             if models := [m for m in (e.get("modelUsage") or {}).values() if isinstance(m, dict)]:
                 fresh, read, wrote, output = (sum(m.get(k) or 0 for m in models) for k in (
