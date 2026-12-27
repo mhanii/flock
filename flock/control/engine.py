@@ -294,9 +294,10 @@ class Engine(Sizing, Directing):
         self.store.update("runs", run["id"], status="running")
 
     def _answer_budget(self, run: dict, answer: str) -> None:
-        if intent(answer) != "yes":
+        if intent(answer) == "no":
             self._close_run(run, "cancelled", "Detenido al agotar el presupuesto")
-            return
+        if intent(answer) != "yes":
+            return  # Not clear: with the budget still spent, it is asked again.
         # As much again as the person allowed for this job, or the general limit.
         first = float(self.store.meta(f"budget:{run['id']}") or 0)
         extra = first or float(self.config["limits"]["max_budget_usd"] or 0) or float(run["budget_usd"] or 0)

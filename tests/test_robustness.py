@@ -284,6 +284,20 @@ class Answers(TeamTest):
         self.wait(lambda: self.status("a") == "done", timeout=10, what="the answer to arrive")
 
 
+class Budget(TeamTest):
+    def test_only_a_no_ends_the_job(self):
+        """'sí, sigue' is not one of the short answers that Flock knows, and it cancelled everything."""
+        run_id = self.session.start("x", plan=plan(task("a")), budget=1)
+        self.store.insert("turns", ts=time.time(), run_id=run_id, kind="worker", billing="api", usd=2)
+        self.start_engine()
+        first = self.question("budget")["id"]
+        self.session.answer("sí, sigue")
+        again = self.wait(lambda: next((q for q in mail.open_questions(self.store) if q["id"] != first), None), timeout=5, what="the question again")
+        self.assertEqual((again["kind"], self.store.run(run_id)["status"]), ("budget", "running"))
+        self.session.answer("parar")
+        self.wait(lambda: self.store.run(run_id)["status"] == "cancelled")
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 
