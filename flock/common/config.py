@@ -228,11 +228,11 @@ def validate(config: dict) -> list[str]:
     if not isinstance(config["instructions"], dict) or set(config["instructions"]) != set(DEFAULTS["instructions"]) or not all(
             isinstance(v, str) for v in config["instructions"].values()):
         out.append("instructions solo tiene worker, planner y reviewer, cada una con la ruta de un archivo")
-    own = ("max_tasks", "max_diff_chars", "max_file_mb")  # These have their own limits, below.
+    own = ("max_tasks", "max_diff_chars", "max_file_mb", "max_replans")  # These have their own limits, below.
     for name in ("quota", "limits"):
         out += [f"{name}.{key} debe ser un número" for key, usual in DEFAULTS[name].items()
                 if key not in own and type(usual) in (int, float) and type(config[name].get(key)) not in (int, float)]
-    for name, least, most in (("max_tasks", 1, 50), ("max_diff_chars", 1000, 2_000_000)):
+    for name, least, most in (("max_tasks", 1, 50), ("max_replans", 0, 50), ("max_diff_chars", 1000, 2_000_000)):
         if type(value := config["limits"].get(name)) is not int or not least <= value <= most:
             out.append(f"limits.{name} debe ser un número entero de {least} a {most}")
     if type(value := config["limits"].get("max_file_mb")) not in (int, float) or not 0 < value <= 100:

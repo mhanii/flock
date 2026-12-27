@@ -34,9 +34,9 @@ def ancestors(tasks: list[dict], key: str) -> set[str]:
     return seen
 
 
-def form(config: dict, root: Path) -> str:
-    """The schema of a plan in this project."""
-    return schema.adapted("plan", paths.state_dir(root) / "schemas", list(cfg.kinds(config)), config["limits"]["max_tasks"])
+def form(config: dict, root: Path, most: int = 0) -> str:
+    """The schema of a plan in this project, with room for `most` tasks if they are more than usual."""
+    return schema.adapted("plan", paths.state_dir(root) / "schemas", list(cfg.kinds(config)), max(most, config["limits"]["max_tasks"]))
 
 
 def check(plan: dict | None, *, roles: set[str], packs: set[str], form: str = "plan", most: int = cfg.DEFAULTS["limits"]["max_tasks"],
