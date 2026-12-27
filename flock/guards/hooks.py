@@ -32,6 +32,9 @@ def exclude_runtime_files(root: Path) -> None:
 def install(root: Path) -> str:
     folder = Path(git.out(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
     hook = folder / "pre-commit"
+    own = [Path(git.out(root, "rev-parse", "--path-format=absolute", what)).resolve() for what in ("--show-toplevel", "--git-common-dir")]
+    if not any(folder.resolve().is_relative_to(place) for place in own):  # core.hooksPath, for all the projects of the person.
+        return f"Tus hooks de Git son comunes a todos tus proyectos ({folder}). Añade allí esta línea a pre-commit: flk guard"
     if hook.exists() and _MARK not in hook.read_text(encoding="utf-8", errors="replace"):
         return f"Ya hay un hook pre-commit propio en {hook}. Añade esta línea: flk guard"
     folder.mkdir(parents=True, exist_ok=True)

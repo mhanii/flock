@@ -730,3 +730,14 @@ class OldEncodings(Repo):
         """Windows PowerShell 5.1 writes a byte order mark, and npm accepts it."""
         (self.repo / "package.json").write_text('{"dependencies": {"a": "1"}}', encoding="utf-8-sig")
         self.assertEqual((commands._install_command(self.repo) or [""])[0], "npm")
+
+
+class SharedHooks(Repo):
+    def test_the_hook_of_one_project_does_not_go_to_all(self):
+        shared = self.tmp / "hooks"
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": str(shared)}):
+            self.assertIn("flk guard", hooks.install(self.repo))
+        self.assertFalse(shared.exists())
+        git.run(self.repo, "config", "core.hooksPath", ".husky")
+        self.assertIn("instalado", hooks.install(self.repo))
+        self.assertTrue((self.repo / ".husky" / "pre-commit").is_file())
