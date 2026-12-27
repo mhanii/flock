@@ -225,7 +225,7 @@ function detail(task) {
     const text = (drafts.get(id) || "").trim();
     if (!text) return;
     const urgent = $(`${id}-urgent`).checked;
-    if (await act({ action: "send", to: task.key, text, urgent }, urgent ? "Interrumpido con tu mensaje" : "Lo leerá en su próximo turno")) drafts.delete(id);
+    if (await act({ action: "send", to: task.key, text, urgent }, urgent ? "Interrumpido con tu mensaje" : "Lo leerá en su próximo turno")) { drafts.delete(id); drafts.delete(`${id}-urgent`); }
   };
   const open = OPEN.includes(state.run.status) && task.status !== "cancelled";
   return h("div", { class: "detail" },
@@ -237,7 +237,8 @@ function detail(task) {
     open && h("form", { onsubmit: send },
       h("div", { class: "talk" }, field(id, `Mensaje para ${task.key}`, `Escribe a ${task.key}`), h("button", {}, "Enviar")),
       h("div", { class: "talk-more" },
-        h("label", {}, h("input", { type: "checkbox", id: `${id}-urgent` }), "Interrumpir su turno"),
+        h("label", {}, h("input", { type: "checkbox", id: `${id}-urgent`, checked: drafts.get(`${id}-urgent`),
+          onchange: (e) => drafts.set(e.target.id, e.target.checked) }), "Interrumpir su turno"),
         !["done", "failed"].includes(task.status)
           && h("button", { type: "button", class: "quiet", onclick: () => act({ action: "cancel", key: task.key }, `${task.key} cancelada`) }, "Cancelar tarea"))));
 }
