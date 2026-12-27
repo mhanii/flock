@@ -487,3 +487,12 @@ class BrokenPack(unittest.TestCase):
             res = pack.run_gate({"id": "g", "command": ["{python}", "-c", "raise SystemExit('boom')"]}, Path(tmp), {})
         self.assertEqual(res["verdict"], "ESCALATE")
         self.assertIn("boom", res["summary"])
+
+
+class OldEncodings(Repo):
+    def test_the_ignore_rules_of_the_person_can_be_in_any_encoding(self):
+        path = self.repo / ".git" / "info" / "exclude"
+        path.write_bytes("contraseñas.txt\n".encode("cp1252"))
+        hooks.exclude_runtime_files(self.repo)
+        self.assertTrue(path.read_bytes().startswith("contraseñas.txt\n".encode("cp1252")))
+        self.assertIn(b".flock/", path.read_bytes())
