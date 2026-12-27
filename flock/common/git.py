@@ -58,8 +58,11 @@ def changed_files(cwd: Path, base: str) -> list[str]:
 
 def snapshot_diff(cwd: Path, base: str, *paths: str, context: int = 3) -> str:
     """Diff against base with untracked files included. Only marks them as intent-to-add."""
-    run(cwd, "add", "--intent-to-add", "--all", check=False)
-    return run(cwd, "diff", f"-U{context}", "--no-color", "--no-ext-diff", *PREFIXES, base, "--", *(paths or ("."))).stdout
+    # A repository inside this one is listed as a folder. One without commits makes Git refuse, now or at the diff, and all the rest is not seen.
+    others = run(cwd, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
+    inner = [f":(exclude,literal){name}" for name in others if name.endswith("/")]
+    run(cwd, "add", "--intent-to-add", "--all", "--", ".", *inner, check=False)
+    return run(cwd, "diff", f"-U{context}", "--no-color", "--no-ext-diff", *PREFIXES, base, "--", *(paths or (".",)), *inner).stdout
 
 
 def conflicts(cwd: Path) -> list[str]:

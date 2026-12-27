@@ -609,6 +609,11 @@ class RepoInside(Repo):
                 shutil.rmtree(self.repo / "web")
                 git.run(self.repo, "reset", "-q")
 
+    def test_it_does_not_hide_a_credential_next_to_it(self):
+        self.nested(False)
+        (self.repo / "b.txt").write_text("ghp_" + "a1B2" * 9, encoding="utf-8")
+        self.assertEqual(self.guard()["verdict"], "ABORT")
+
     def test_a_submodule_is_not_a_mistake(self):
         git.run(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(self.new("other")), "libs/other")
         self.assertEqual(self.guard()["verdict"], "PASS")
