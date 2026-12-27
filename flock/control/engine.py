@@ -13,6 +13,7 @@ from fnmatch import fnmatch
 import hashlib
 import json
 from pathlib import Path
+import queue
 import re
 import threading
 import time
@@ -60,6 +61,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         self.pick_lock, self.merge_lock = threading.Lock(), threading.Lock()
         self.env = ""
         self.stopping, self.lost = threading.Event(), False
+        self.ended: queue.SimpleQueue[threading.Thread] = queue.SimpleQueue()
         self._refreshed = 0.0
         self.idle = False  # There was no open job. One that is reopened then has tasks that nobody is on.
         self.watch = cfg.Watch(config, self.root)
@@ -87,7 +89,10 @@ class Engine(Sizing, Directing, Learning, Replanning):
                     seen = now
                 if not self.tick():
                     break
-                self.stopping.wait(TICK)
+                try:  # What follows the end of a job does not wait for the next pass.
+                    self.ended.get(timeout=TICK).join(1)
+                except queue.Empty:
+                    pass
         finally:
             for job in self.jobs.values():
                 job.why = job.why or "shutdown"
@@ -180,6 +185,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 run_id = ident
                 self.store.update("runs", run_id, status="failed", finished_at=time.time(), summary=text)
                 mail.tell_human(self.store, run_id=run_id, text=text)
+        finally:
+            self.ended.put(threading.current_thread())
 
     def _stop_jobs(self, which, why: str) -> None:
         for key, job in self.jobs.items():
