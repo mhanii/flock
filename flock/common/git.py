@@ -39,6 +39,8 @@ def toplevel(cwd: Path) -> Path | None:
     if proc.returncode:
         return None
     common = Path(proc.stdout.strip())
+    if module := run(common, "config", "--file", "config", "core.worktree", check=False).stdout.strip():  # A submodule.
+        return (common / module).resolve()
     return common.parent if common.name == ".git" else common
 
 

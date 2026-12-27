@@ -466,3 +466,14 @@ class SettingsElsewhere(unittest.TestCase):
             config.update(link, {"permissions": "sandbox"})
             self.assertTrue(link.is_symlink())
             self.assertEqual(config.read(real)["permissions"], "sandbox")
+
+
+class Submodules(Repo):
+    def test_the_root_of_a_submodule_is_its_folder(self):
+        """It was a folder inside .git, so Flock worked on Git's own files."""
+        git.run(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(self.new("other")), "libs/other")
+        inside = self.repo / "libs" / "other"
+        self.assertEqual(git.toplevel(inside / "docs"), inside)
+        git.run(inside, "worktree", "add", "-q", str(self.tmp / "linked"))
+        self.assertEqual(git.toplevel(self.tmp / "linked"), inside)
+        self.assertEqual(git.toplevel(self.repo / "docs"), self.repo)
