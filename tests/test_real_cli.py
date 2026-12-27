@@ -9,9 +9,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from flock.adapters import invoke, registry
+from flock.control.engine import Engine
 from tests.fake_model import Fake
 
 KEY = "fake-key-000000"
@@ -55,7 +57,7 @@ class RealCli:
         again = self.turn(f"WRITE b.txt TEXT adios\nREPLY {self.REPLY}", schema="worker_reply", permission="auto", session_id=first.session_id)
         self.assertEqual((self.work / "b.txt").read_text().strip(), "adios")
         self.assertEqual(again.session_id, first.session_id)
-        self.assertTrue(any("a.txt" in text and "b.txt" in text for text in (json.dumps(r["body"].get("messages")) for r in self.fake.requests)),
+        self.assertTrue(any("a.txt" in text and "b.txt" in text for text in (json.dumps(r["body"].get("messages") or r["body"].get("input")) for r in self.fake.requests)),
                         "it remembers the first turn")
 
     def test_read_only_cannot_write(self):
@@ -70,6 +72,28 @@ class RealCli:
     def test_every_permission_mode_is_accepted(self):
         for mode in ("auto", "bypass"):
             self.turn(f"REPLY {self.REPLY}", permission=mode)
+
+
+class Codex(RealCli, unittest.TestCase):
+    tool = "codex"
+
+    def env(self):
+        (self.home / "config.toml").write_text(
+            f'model_provider = "fake"\n[analytics]\nenabled = false\n[model_providers.fake]\nname = "fake"\nbase_url = "{self.fake.url}/v1"\n'
+            'wire_api = "responses"\nenv_key = "FAKE_KEY"\nrequest_max_retries = 1\nstream_max_retries = 1\n')
+        return {"CODEX_HOME": str(self.home), "FAKE_KEY": KEY}
+
+    def test_each_turn_of_a_conversation_counts_only_its_own_tokens(self):
+        notes: dict[str, str] = {}
+        engine = SimpleNamespace(store=SimpleNamespace(meta=lambda key, *value: notes.update({key: value[0]}) if value else notes.get(key)))
+        session, spent = None, []
+        for name in ("a.txt", "b.txt", "c.txt"):
+            result = self.turn(f"WRITE {name} TEXT hola\nREPLY {self.REPLY}", session_id=session)
+            session, usage = result.session_id, result.usage
+            if usage.whole:
+                Engine._only_this_turn(engine, session, usage)
+            spent.append((usage.input_tokens, usage.cached_tokens, usage.output_tokens))
+        self.assertEqual(spent, [(200, 120, 20)] * 3, "two requests in each turn")
 
 
 class Grok(RealCli, unittest.TestCase):

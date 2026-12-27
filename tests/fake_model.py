@@ -1,7 +1,7 @@
-"""A pretend model server that speaks the OpenAI and Anthropic protocols.
+"""A pretend model server that speaks the OpenAI (chat and responses) and Anthropic protocols.
 
 The vendors' real CLIs connect to it, so their flags, streams, tools and sessions are tested without an
-account or a token. It does what the prompt says: "WRITE name TEXT text" uses the CLI's own tools, and
+account or a token. It does what the prompt says: "WRITE name TEXT text" and "RUN command" use the CLI's own tools, and
 "REPLY {json}" is the final answer.
 """
 from __future__ import annotations
@@ -11,13 +11,27 @@ import json
 import re
 import threading
 
-WRITERS = ("create", "write", "Write", "write_file", "search_replace", "bash", "Bash", "run_terminal_cmd", "run_terminal_command", "shell")
+SHELLS = ("bash", "Bash", "run_terminal_cmd", "run_terminal_command", "shell", "exec_command")
+WRITERS = ("create", "write", "Write", "write_file", "search_replace", *SHELLS)
 
 
 def _text(content) -> str:
     if isinstance(content, str):
         return content
     return "\n".join(p.get("text") or _text(p.get("content") or "") for p in content or [] if isinstance(p, dict))
+
+
+def _messages(items) -> list[dict]:
+    """The input of the responses protocol, as the messages of the chat one."""
+    out = []
+    for i in items or []:
+        if i.get("type") == "message":
+            out.append({"role": "system" if i["role"] == "developer" else i["role"], "content": i["content"]})
+        elif str(i.get("type")).endswith("_call"):
+            out.append({"role": "assistant", "content": "", "tool_calls": [i]})
+        elif str(i.get("type")).endswith("_call_output"):
+            out.append({"role": "tool", "content": ""})
+    return out
 
 
 def _arguments(name: str, schema: dict, file: str, text: str) -> dict:
@@ -31,7 +45,7 @@ def _arguments(name: str, schema: dict, file: str, text: str) -> dict:
             out[key] = text
         elif low in ("oldstring", "oldstr"):
             out[key] = ""
-        elif low == "command":
+        elif low in ("command", "cmd"):
             out[key] = f"printf %s '{text}' > {file}"
         elif key in schema.get("required", []):
             out[key] = {"boolean": False, "integer": 1000, "number": 1000, "array": [], "object": {}}.get(spec.get("type"), "write a file")
@@ -44,7 +58,8 @@ class Fake(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.requests: list[dict] = []
-        self.refuse = ""  # When set, every request gets a 429 with this text.
+        self.refuse: str | dict = ""  # When set, every request is refused with this text (or whole error), code and headers.
+        self.refuse_code, self.refuse_headers = 429, {}
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def handle_error(self, request, client_address) -> None:
@@ -63,7 +78,7 @@ class Fake(ThreadingHTTPServer):
             if f.get("name"):
                 tools[f["name"]] = f.get("parameters") or f.get("input_schema") or {}
         everything = "\n".join(_text(m.get("content")) for m in turns if m["role"] == "user")
-        start = max((i for i, m in enumerate(turns) if m["role"] == "user" and re.search(r"WRITE|REPLY", _text(m.get("content")))), default=0)
+        start = max((i for i, m in enumerate(turns) if m["role"] == "user" and re.search(r"(?m)WRITE|^RUN |REPLY", _text(m.get("content")))), default=0)
         used = any(m["role"] == "tool" or m.get("tool_calls") or (isinstance(m.get("content"), list) and any(
             p.get("type") in ("tool_use", "tool_result") for p in m["content"])) for m in turns[start + 1:])
         current = _text(turns[start].get("content")) if turns else ""
@@ -71,6 +86,11 @@ class Fake(ThreadingHTTPServer):
         writer = next((w for w in WRITERS if w in tools), None)
         if order and writer and not used:
             return {"tool": writer, "arguments": _arguments(writer, tools[writer], order[1], order[2])}
+        command = re.search(r"(?m)^RUN (.+)", current)
+        shell = next((w for w in SHELLS if w in tools), None)
+        if command and shell and not used:
+            return {"tool": shell, "arguments": {k: command[1] if k in ("command", "cmd") else v
+                                                 for k, v in _arguments(shell, tools[shell], "", "").items()}}
         reply = re.findall(r"REPLY (\{.*\})", current) or re.findall(r"REPLY (\{.*\})", everything)
         text = reply[-1] if reply else "ok"
         structured = next((n for n in tools if "structured" in n.lower()), None)
@@ -87,8 +107,10 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *args) -> None:
         pass
 
-    def _send(self, body: bytes, kind: str, code: int = 200) -> None:
+    def _send(self, body: bytes, kind: str, code: int = 200, headers: dict | None = None) -> None:
         self.send_response(code)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -104,13 +126,17 @@ class _Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         self.server.requests.append({"path": self.path, "body": body})
         if self.server.refuse:
-            self._send(json.dumps({"error": {"message": self.server.refuse, "type": "limit"}}).encode(), "application/json", 429)
+            error = self.server.refuse if isinstance(self.server.refuse, dict) else {"message": self.server.refuse, "type": "limit"}
+            self._send(json.dumps({"type": "error", "error": error}).encode(), "application/json",
+                       self.server.refuse_code, self.server.refuse_headers)
         elif "count_tokens" in self.path:
             self._send(b'{"input_tokens": 10}', "application/json")
         elif "/messages" in self.path:
             self._anthropic(body, self.server.answer(body))
         elif "/chat/completions" in self.path:
             self._openai(body, self.server.answer(body))
+        elif self.path.endswith("/responses"):
+            self._responses(self.server.answer({**body, "messages": _messages(body.get("input"))}))
         else:
             self._send(b"{}", "application/json", 404)
 
@@ -132,6 +158,20 @@ class _Handler(BaseHTTPRequestHandler):
         self._events([(None, {**chunk, "choices": [{"index": 0, "delta": message, "finish_reason": None}]}),
                       (None, {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}),
                       (None, {**chunk, "choices": [], "usage": usage}), (None, "[DONE]")])
+
+    def _responses(self, answer: dict) -> None:
+        number = len(self.server.requests)
+        if "tool" in answer:
+            item = {"type": "function_call", "id": f"fc_{number}", "call_id": f"call_{number}", "name": answer["tool"],
+                    "arguments": json.dumps(answer["arguments"])}
+        else:
+            item = {"type": "message", "id": f"msg_{number}", "role": "assistant", "content": [{"type": "output_text", "text": answer["text"]}]}
+        usage = {"input_tokens": 100, "input_tokens_details": {"cached_tokens": 60}, "output_tokens": 10,
+                 "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 110}
+        response = {"id": f"resp_{number}", "object": "response", "status": "completed", "output": [item], "usage": usage}
+        self._events([("response.created", {"type": "response.created", "response": {**response, "status": "in_progress", "output": [], "usage": None}}),
+                      ("response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": item}),
+                      ("response.completed", {"type": "response.completed", "response": response})])
 
     def _anthropic(self, body: dict, answer: dict) -> None:
         usage = {"input_tokens": 40, "cache_read_input_tokens": 60, "cache_creation_input_tokens": 0, "output_tokens": 10}
