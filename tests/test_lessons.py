@@ -79,6 +79,13 @@ class Lessons(TeamTest):
         self.assertEqual(self.turns("learn"), 0)
         self.assertEqual(mail.open_questions(self.store), [])
 
+    def test_the_planner_knows_the_rules(self):
+        lessons.add(self.store, RULE)
+        self.agents({"match": "You plan work.*corrected this before.*Nada de azul", "reply": plan(task("con-reglas"))}, {"match": "You plan work", "reply": plan(task("sin"))})
+        self.session.start("una web", size="full")
+        self.start_engine()
+        self.assertIn("con-reglas", self.question("plan")["text"])
+
     # ---------------------------------------------------------------- changes by hand
     def test_what_the_person_changes_by_hand_is_a_correction(self):
         self.agents(learns(RULE), {"match": "Task: web", "write": {"web.css": BLUE}, "reply": reply()})

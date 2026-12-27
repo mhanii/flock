@@ -573,9 +573,10 @@ class Engine(Sizing, Directing, Learning):
             extra = f"Your previous plan:\n{old}\n\nThe human asked for these changes:\n{notes}"
         prompt = context.planner(
             run["goal"], repo_map=repo_map.build(tree, max_chars=int(self.config["context"]["repo_map_chars"])),
-            env=self._environment(), roles=roles, packs=self.packs, always=self.config["verify"]["commands"],
-            notes="\n\n".join(filter(None, [lessons.text(self.store), extra])))
+            env=self._environment(), roles=roles, packs=self.packs, always=self.config["verify"]["commands"], notes=extra)
         self.store.event("plan", "Preparando el plan", run_id)
+        if learned := lessons.text(self.store):
+            prompt += f"\n{learned}\n"
         for attempt in range(2):
             result, problem = self._ask_model(run_id, None, "plan", lambda r: invoke.Turn(
                 prompt, tree, model=r.model, effort=r.effort, schema="plan", permission="read_only", timeout_s=900,
