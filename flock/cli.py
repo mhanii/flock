@@ -689,7 +689,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, git.GitError) as exc:
         print(ui.paint(str(exc), "red"), file=sys.stderr)
         return exit_codes.FAIL
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):  # Ctrl+C, or Ctrl+D at a question.
         print()
         return 130
 
