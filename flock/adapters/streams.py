@@ -37,6 +37,7 @@ class Parsed:
     structured: dict | None = None
     usage: Usage = field(default_factory=Usage)
     error: str = ""
+    status: int = 0  # The HTTP code behind the error, if the CLI says it. Its words change from one version to the next.
 
 
 def _detail(args) -> str:
@@ -207,6 +208,7 @@ class Claude(Stream):
                 self.out.usage.whole_cost = "modelUsage" in e  # Claude Code: seen with 2.1.358. Its usage is only that of this turn.
             if e.get("is_error"):
                 self.out.error = str(e.get("errors") or e.get("result") or e.get("subtype") or "turn failed")
+                self.out.status = e.get("api_error_status") or 0
         return None
 
 
@@ -245,6 +247,7 @@ class Copilot(Stream):
             return f"{data.get('toolName') or 'tool'}: {_detail(data.get('arguments'))}"
         elif kind == "session.error":
             self.out.error = str(data.get("message") or "copilot failed")
+            self.out.status = data.get("statusCode") or 0
         elif kind == "result":
             self.out.session_id = e.get("sessionId") or self.out.session_id
         return None

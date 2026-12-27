@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 
@@ -89,7 +90,16 @@ class RealCli:
         self.assertEqual(costs, costs[:1] * 3)
 
 
-class Codex(RealCli, unittest.TestCase):
+class Refused:
+    """What each CLI says when the provider refuses to answer."""
+
+    def refused(self, error, code=429, headers=None, **env):
+        self.fake.refuse, self.fake.refuse_code, self.fake.refuse_headers = error, code, headers or {}
+        env = {k: v for k, v in {**self.env(), **env}.items() if v}
+        return invoke.invoke(self.tool, invoke.Turn("hola", self.work, model=self.model, timeout_s=80), env=env)
+
+
+class Codex(Refused, RealCli, unittest.TestCase):
     tool = "codex"
 
     def env(self):
@@ -107,15 +117,18 @@ class Grok(RealCli, unittest.TestCase):
         return {"GROK_HOME": str(self.home), "GROK_DISABLE_AUTOUPDATER": "1"}
 
 
-class Copilot(RealCli, unittest.TestCase):
+class Copilot(Refused, RealCli, unittest.TestCase):
     tool = "copilot"
 
     def env(self):
         return {"COPILOT_HOME": str(self.home), "COPILOT_OFFLINE": "true", "COPILOT_PROVIDER_BASE_URL": f"{self.fake.url}/v1",
                 "COPILOT_PROVIDER_API_KEY": KEY, "COPILOT_MODEL": "fake"}
 
+    def test_a_used_up_quota_is_noticed(self):
+        self.assertEqual(self.refused("You have exceeded your monthly allowance", 402).error_kind, "quota")
 
-class Claude(RealCli, unittest.TestCase):
+
+class Claude(Refused, RealCli, unittest.TestCase):
     tool, model = "claude", "sonnet"
 
     def test_it_has_no_tools_that_leave_its_task(self):
@@ -123,6 +136,23 @@ class Claude(RealCli, unittest.TestCase):
         names = {t["name"] for r in self.fake.requests for t in r["body"].get("tools") or []}
         self.assertIn("Edit", names)
         self.assertFalse(names & {"SendMessage", "CronCreate", "EnterWorktree", "RemoteTrigger", "ScheduleWakeup"}, names)
+
+    def limited(self, claim, wait):
+        """A subscription that has no quota left, as the provider tells Claude Code."""
+        reset = int(time.time() + wait)
+        return self.refused({"type": "rate_limit_error", "message": "This request would exceed your account's rate limit."}, headers={
+            "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-representative-claim": claim,
+            "anthropic-ratelimit-unified-reset": str(reset), "retry-after": str(wait)},
+            ANTHROPIC_API_KEY="", CLAUDE_CODE_OAUTH_TOKEN="fake-token", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+
+    def test_a_used_up_subscription_is_noticed(self):
+        for claim in ("five_hour", "seven_day"):
+            result = self.limited(claim, 7500)
+            self.assertEqual(result.error_kind, "quota", result.error)
+
+    def test_an_api_account_without_credit_is_noticed(self):
+        result = self.refused({"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API."}, 400)
+        self.assertEqual(result.error_kind, "quota", result.error)
 
     def env(self):
         return {"CLAUDE_CONFIG_DIR": str(self.home), "ANTHROPIC_BASE_URL": self.fake.url, "ANTHROPIC_API_KEY": KEY}

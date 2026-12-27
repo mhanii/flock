@@ -21,7 +21,7 @@ _ARG_LIMIT = 24_000  # Windows allows 32,767 characters for the whole command li
 _QUOTA = re.compile(
     r"\bHTTP\s*429\b|\bstatus[:\s]+429\b|\b429\s+too\s+many|error_code[\"'\s:=]+429|resource[\s_-]*exhausted|"
     r"rate[\s_-]*limit|quota[\s_-]*(?:exceeded|reached|exhausted)|usage[\s_-]*(?:cap|limit)|too\s+many\s+requests|"
-    r"insufficient[\s_-]*quota|provider\.quota|credits?\s+exhausted|out\s+of\s+credits", re.I)
+    r"insufficient[\s_-]*quota|provider\.quota|credits?\s+exhausted|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits", re.I)
 _AUTH = re.compile(
     r"not\s+logged\s+in|please\s+(?:log|sign)\s*in|login\s+required|unauthori[sz]ed|\b401\b|authentication[\s_-]*"
     r"(?:failed|error|required)|invalid\s+api\s+key|token\s+(?:has\s+)?expired", re.I)
@@ -201,7 +201,7 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
     if error_kind == "none" and (code or error):
         # Never look for quota errors in the model's own words: it may be writing about them.
         error = error or stderr.strip()[-1500:] or f"exit code {code}"
-        error_kind = _classify(error + "\n" + stderr[-1500:])
+        error_kind = "quota" if parsed.status in (402, 429) else _classify(error + "\n" + stderr[-1500:])
     elif error_kind == "timeout":
         error = f"Sin terminar tras {io.human_duration(turn.timeout_s)}"
     return TurnResult(
