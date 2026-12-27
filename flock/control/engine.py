@@ -42,6 +42,10 @@ class Job:
     why: str = ""
 
 
+class Stopped(Exception):
+    """The work of this thread is no longer wanted, or will be done again later."""
+
+
 class Engine(Sizing, Directing):
     def __init__(self, root: Path, config: dict, store: Store, quota: Quota):
         self.root, self.config, self.store, self.quota = Path(root), config, store, quota
@@ -148,6 +152,9 @@ class Engine(Sizing, Directing):
     def _guarded(self, name: str, target, args) -> None:
         try:
             target(*args)
+        except Stopped:
+            if name.startswith("task:"):  # Its review did not end. If the task goes on, it is checked again.
+                self._set({"id": name.partition(":")[2]}, status="to_check")
         except Exception as exc:  # A bug or a full disk must reach the person, not vanish with the thread.
             io.atomic_write_text(paths.state_dir(self.root) / "last-error.txt", traceback.format_exc())
             kind, _, ident = name.partition(":")
@@ -1067,6 +1074,8 @@ class Engine(Sizing, Directing):
             "SELECT tool FROM turns WHERE run_id=? AND kind='worker' AND (? IS NULL OR task_id=?)",
             run["id"], task and task["id"], task and task["id"]))
         author = writers.most_common(1)[0][0] if writers else None
+        # A direction looks at its own order to stop.
+        stop = next((j.stop for k, j in list(self.jobs.items()) if j.thread is threading.current_thread() and k.startswith(("task:", "final:"))), None)
         logs = self._logs(run["id"], task["key"] if task else "final")
         with review.workspace(tree, files) as folder:
             copies = []
@@ -1076,7 +1085,9 @@ class Engine(Sizing, Directing):
                 copies.append(str(copy))
             result, problem = self._ask_model(run["id"], task["id"] if task else None, "review", lambda r: invoke.Turn(
                 prompt, folder, model=r.model, effort=r.effort, schema="review", permission="read_only", images=copies,
-                timeout_s=600, log_path=logs / f"{int(time.time())}_{io.slugify(name)}.log"), avoid_tool=author, insist=review.INSIST)
+                timeout_s=600, log_path=logs / f"{int(time.time())}_{io.slugify(name)}.log"), avoid_tool=author, insist=review.INSIST, stop=stop)
+        if stop and stop.is_set() and (result is None or result.error_kind == "interrupted"):
+            raise Stopped
         if result is None or not result.ok:
             return gate.result(name, "ESCALATE", f"No hubo revisión: {problem}")
         return review.to_gate(name, result.data, duration_s=result.duration_s, cost_usd=0.0)

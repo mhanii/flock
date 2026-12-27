@@ -826,3 +826,25 @@ class LeftByACrash(TeamTest):
         self.assertTrue(running(server))
         self.idle_engine().recover()
         self.assertFalse(running(server))
+
+
+class ReviewAfterCancelling(TeamTest):
+    settings = {"critic": {"mode": "task"}}
+
+    def reviewing(self) -> None:
+        self.agents({"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()},
+                    {"match": ".", "sleep": 60, "reply": {"verdict": "PASS", "summary": "", "issues": []}})
+        self.session.start("x", plan=plan(task("a")))
+        self.eng = self.start_engine()
+        self.wait(lambda: self.store.one("SELECT 1 x FROM chats WHERE kind='review' AND ended_at IS NULL"), what="the review")
+
+    def test_nobody_goes_on_reviewing_what_was_cancelled(self):
+        self.reviewing()
+        self.session.stop()
+        self.wait(lambda: not self.store.one("SELECT 1 x FROM chats WHERE ended_at IS NULL"), timeout=15, what="the review to stop")
+
+    def test_a_review_cut_off_is_not_an_approval(self):
+        """Closing the supervisor also stops it. The next one has to review again."""
+        self.reviewing()
+        self.eng.end()
+        self.assertIn(self.status("a"), ("checking", "to_check"))
