@@ -42,6 +42,10 @@ class Job:
     why: str = ""
 
 
+class Stopped(Exception):
+    """The work of this thread is no longer wanted, or will be done again later."""
+
+
 class Engine(Sizing, Directing):
     def __init__(self, root: Path, config: dict, store: Store, quota: Quota):
         self.root, self.config, self.store, self.quota = Path(root), config, store, quota
@@ -55,6 +59,7 @@ class Engine(Sizing, Directing):
         self.env = ""
         self.stopping, self.lost = threading.Event(), False
         self._refreshed = 0.0
+        self.idle = False  # There was no open job. One that is reopened then has tasks that nobody is on.
         self.watch = cfg.Watch(config, self.root)
         self.stamp, self.outdated = paths.code_stamp(), False  # Flock was updated while this was running.
 
@@ -103,10 +108,16 @@ class Engine(Sizing, Directing):
         self._apply_answers()
         run = self.store.active_run()
         if run is None:
+            self.idle = True
             self._stop_jobs(lambda key: key != "quota", "cancel")
             if any(key != "quota" for key in self.jobs):
                 return True
             return start_next(self.store, self.root) or bool(self.jobs) or self.store.has_timers()
+        if self.idle:
+            if any(key != "quota" for key in self.jobs):
+                return True  # What was stopped is still ending.
+            self.idle = False
+            self.recover()
         if run["status"] == "paused":
             self._stop_jobs(lambda key: not key.startswith(("quota", "final:")), "pause")
             return bool(self.jobs) or self.store.has_timers()
@@ -141,6 +152,9 @@ class Engine(Sizing, Directing):
     def _guarded(self, name: str, target, args) -> None:
         try:
             target(*args)
+        except Stopped:
+            if name.startswith("task:"):  # Its review did not end. If the task goes on, it is checked again.
+                self._set({"id": name.partition(":")[2]}, status="to_check")
         except Exception as exc:  # A bug or a full disk must reach the person, not vanish with the thread.
             io.atomic_write_text(paths.state_dir(self.root) / "last-error.txt", traceback.format_exc())
             kind, _, ident = name.partition(":")
@@ -197,7 +211,9 @@ class Engine(Sizing, Directing):
             if t["pid"] and not proc.WINDOWS and t["status"] == "running" and proc.alive(t["pid"]):
                 proc.kill_group(t["pid"])  # On Windows the job object already ended it.
             if t["status"] == "running":
-                if not t["session_id"]:
+                if mark := self.store.meta(f"mark:{t['id']}"):  # What it left in the background, even if the agent itself has ended.
+                    proc.kill_marked(mark)
+                if not t["session_id"] or not t["step"]:  # It had not begun: a conversation from before knows nothing of this mail.
                     self.store.execute("UPDATE messages SET delivered_at=NULL WHERE run_id=? AND recipient=? AND delivered_at>=?",
                                        run["id"], t["key"], t["started_at"] or 0)
                 self.store.update("tasks", t["id"], status="ready", pid=None, note=(
@@ -215,18 +231,28 @@ class Engine(Sizing, Directing):
             run = self.store.run(q["run_id"]) if q["run_id"] else None
             if run and run["status"] == "paused":
                 continue  # It will be read when the job goes on.
-            if run and q["type"] == "question" and q["kind"] != "merge" and intent(q["answer"] or "") == "later":
+            if run and q["type"] == "question" and q["kind"] != "merge" and q["answer"] not in q["options"] \
+                    and intent(q["answer"] or "") == "later":
                 self.store.update("messages", q["id"], closed_at=None, answer=None)  # Nothing is decided: the question stays open.
                 continue
-            self.store.update("messages", q["id"], kind=q["kind"] + "/handled")
-            if not run or not q["answer"]:
+            if run and q["kind"] == "merge":  # Apart: Git takes its time, and a merge cannot be undone with the rest.
+                self.store.update("messages", q["id"], kind="merge/handled")
+                if q["answer"]:
+                    self._answer_merge(run, q["answer"])
                 continue
-            handler = {"plan": self._answer_plan, "merge": self._answer_merge, "budget": self._answer_budget,
-                       "direction": self._answer_direction}.get(q["kind"])
-            if handler:
-                handler(run, q["answer"])
-            elif q["task_id"] and (task := self.store.task(q["task_id"])):
-                self._answer_task(run, task, q["kind"], q["answer"])
+            with self.store.tx():
+                self._apply_answer(run, q)
+
+    def _apply_answer(self, run: dict | None, q: dict) -> None:
+        self.store.update("messages", q["id"], kind=q["kind"] + "/handled")
+        if not run or not q["answer"]:
+            return
+        handler = {"plan": self._answer_plan, "budget": self._answer_budget,
+                   "direction": self._answer_direction}.get(q["kind"])
+        if handler:
+            handler(run, q["answer"])
+        elif q["task_id"] and (task := self.store.task(q["task_id"])):
+            self._answer_task(run, task, q["kind"], q["answer"])
 
     def _answer_plan(self, run: dict, answer: str) -> None:
         if run["status"] != "awaiting_plan":
@@ -286,9 +312,10 @@ class Engine(Sizing, Directing):
         self.store.update("runs", run["id"], status="running")
 
     def _answer_budget(self, run: dict, answer: str) -> None:
-        if intent(answer) != "yes":
+        if intent(answer) == "no":
             self._close_run(run, "cancelled", "Detenido al agotar el presupuesto")
-            return
+        if intent(answer) != "yes":
+            return  # Not clear: with the budget still spent, it is asked again.
         # As much again as the person allowed for this job, or the general limit.
         first = float(self.store.meta(f"budget:{run['id']}") or 0)
         extra = first or float(self.config["limits"]["max_budget_usd"] or 0) or float(run["budget_usd"] or 0)
@@ -463,6 +490,8 @@ class Engine(Sizing, Directing):
         usage, billing = result.usage, account.get("billing", "subscription")
         if usage.whole and result.session_id:
             self._only_this_turn(f"spent:{route.account}:{result.session_id}", usage)
+        elif result.session_id:
+            self._with_helpers(f"helpers:{route.account}:{result.session_id}", usage)
         usd = pricing.estimate(route.model, usage, self.config["pricing"])
         self.store.insert("turns", ts=time.time(), run_id=run_id, task_id=task_id, kind=kind, account=route.account,
                           tool=route.tool, model=route.model, effort=route.effort, billing=billing, input=usage.input_tokens,
@@ -493,6 +522,22 @@ class Engine(Sizing, Directing):
         self.store.meta(key, json.dumps(total))
         if all(now >= then for now, then in zip(total, before)):  # Otherwise the CLI began to count again.
             usage.input_tokens, usage.cached_tokens, usage.output_tokens = (now - then for now, then in zip(total, before))
+
+    def _with_helpers(self, key: str, usage) -> None:
+        """Count what its own subagents spent in this turn, for a CLI that only gives them in a total since the conversation began."""
+        own = [usage.input_tokens, usage.cached_tokens, usage.output_tokens]
+        before = json.loads(self.store.meta(key) or "null")
+        if usage.with_helpers is None:
+            if before:  # A turn that was cut off says nothing of the total, and the next total will include it.
+                self.store.meta(key, json.dumps([*(a + b for a, b in zip(before, own)), None]))
+            return
+        self.store.meta(key, json.dumps([*usage.with_helpers, usage.whole_usd]))
+        turn = [now - then for now, then in zip(usage.with_helpers, before or [])]
+        if not before or any(t < o for t, o in zip(turn, own)):  # Nothing to compare with, or the CLI began to count again.
+            return
+        usage.input_tokens, usage.cached_tokens, usage.output_tokens = turn
+        if usage.whole_usd is not None and before[3] is not None and usage.whole_usd >= before[3]:
+            usage.cost_usd = usage.whole_usd - before[3]
 
     def _ask_model(self, run_id: str, task_id: str | None, kind: str, make_turn, *, avoid_tool: str | None = None,
                    work: tuple[str, str] | None = None, insist: str = "", stay: str | None = None,
@@ -605,6 +650,8 @@ class Engine(Sizing, Directing):
             return False
         used = [p.id for p in self.packs if now["touches"] and p.applies({"packs": []}, now["touches"])]
         with self.store.tx():
+            if self.store.run(run["id"])["status"] != "planning":
+                return True  # The person stopped it meanwhile.
             self.store.execute("DELETE FROM tasks WHERE run_id=?", run["id"])
             self.store.add_task(run["id"], {"key": "cambio", "title": now["title"], "what": run["goal"], "kind": now["kind"], "packs": used})
             self.store.update("runs", run["id"], status="running", title=io.clip(now["title"], 120))
@@ -613,6 +660,8 @@ class Engine(Sizing, Directing):
     def accept_plan(self, run: dict, plan: dict, remarks: list[str]) -> None:
         text = plans.render(plan, remarks, self.router.preview)
         with self.store.tx():
+            if self.store.run(run["id"])["status"] != "planning":
+                return  # The person stopped it meanwhile.
             self.store.execute("DELETE FROM tasks WHERE run_id=?", run["id"])
             for spec in plan["tasks"]:
                 self.store.add_task(run["id"], spec)
@@ -621,9 +670,9 @@ class Engine(Sizing, Directing):
             level = self.store.run(run["id"])["level"]
             ask = level in ("L0", "L1") or level == "L2" and bool(plan["questions"])
             self.store.update("runs", run["id"], status="awaiting_plan" if ask else "running", title=io.clip(plan["summary"], 120))
-        self.store.event("plan", f"Plan listo: {len(plan['tasks'])} tarea(s). " + ", ".join(t["key"] for t in plan["tasks"]), run["id"])
-        if ask:
-            mail.ask_human(self.store, run_id=run["id"], kind="plan", text=text, options=["aprobar", "cancelar"])
+            self.store.event("plan", f"Plan listo: {len(plan['tasks'])} tarea(s). " + ", ".join(t["key"] for t in plan["tasks"]), run["id"])
+            if ask:
+                mail.ask_human(self.store, run_id=run["id"], kind="plan", text=text, options=["aprobar", "cancelar"])
 
     # ================================================================ one worker turn
     def _set(self, task: dict, **values) -> bool:
@@ -638,9 +687,10 @@ class Engine(Sizing, Directing):
             return True
 
     def _pause(self, task: dict, kind: str, text: str, options: list[str]) -> None:
-        if self._set(task, status="waiting_human", reason=io.clip(text, 300), pid=None):
-            mail.ask_human(self.store, run_id=task["run_id"], kind=kind, task_id=task["id"], sender=task["key"], text=text,
-                           options=options)
+        with self.store.tx():  # Without its question, it would wait for ever.
+            if self._set(task, status="waiting_human", reason=io.clip(text, 300), pid=None):
+                mail.ask_human(self.store, run_id=task["run_id"], kind=kind, task_id=task["id"], sender=task["key"], text=text,
+                               options=options)
 
     @staticmethod
     def _history(pack) -> Path:
@@ -740,8 +790,12 @@ class Engine(Sizing, Directing):
                     timeout_s=float(self.config["limits"]["task_timeout_m"]) * 60,
                     log_path=self._logs(run["id"], task["key"]) / f"{int(time.time())}.log"),
                 escalated=bool(task["escalated"]), stop=job.stop, on_session=on_session,
-                on_start=lambda pid: self.store.update("tasks", task_id, pid=pid),
+                on_start=lambda pid: self._began(task_id, pid),
                 on_step=lambda step: self.store.update("tasks", task_id, step=step, step_at=time.time()))
+        except Exception:
+            if not sessions:
+                mail.put_back(self.store, inbox)
+            raise
         finally:
             self._release(route)
         self.store.update("tasks", task_id, pid=None)
@@ -752,6 +806,10 @@ class Engine(Sizing, Directing):
         if not sessions:
             mail.put_back(self.store, inbox)
         self._turn_failed(task, result, job.why)
+
+    def _began(self, task_id: str, pid: int) -> None:
+        self.store.update("tasks", task_id, pid=pid)
+        self.store.meta(f"mark:{task_id}", proc.mark_of(pid))
 
     def _turn_failed(self, task: dict, result: invoke.TurnResult, why: str) -> None:
         kind = result.error_kind
@@ -958,6 +1016,12 @@ class Engine(Sizing, Directing):
         if not merging and git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD") \
                 and not git.out(tree, "rev-list", "--merges", f"{base}..HEAD"):
             git.run(tree, "reset", "--soft", base)
+        elif not merging and task["head_sha"] and git.ok(tree, "merge-base", "--is-ancestor", task["head_sha"], "HEAD"):
+            # The work of the team was merged into this folder, and that stays. Only what the agent committed since then becomes one.
+            joined = git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD") and not git.ok(tree, "merge-base", "--is-ancestor", base, task["head_sha"])
+            git.run(tree, "reset", "--soft", task["head_sha"])
+            if joined:  # It closed the merge itself. Newer versions of Git do not let update-ref write this.
+                Path(git.out(tree, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD")).write_text(base + "\n", encoding="utf-8", newline="\n")
         git.commit_all(tree, f"{task['title']}\n\nFlock-Task: {task['key']}")
         self.store.update("tasks", task["id"], head_sha=git.head(tree))
 
@@ -1010,6 +1074,8 @@ class Engine(Sizing, Directing):
             "SELECT tool FROM turns WHERE run_id=? AND kind='worker' AND (? IS NULL OR task_id=?)",
             run["id"], task and task["id"], task and task["id"]))
         author = writers.most_common(1)[0][0] if writers else None
+        # A direction looks at its own order to stop.
+        stop = next((j.stop for k, j in list(self.jobs.items()) if j.thread is threading.current_thread() and k.startswith(("task:", "final:"))), None)
         logs = self._logs(run["id"], task["key"] if task else "final")
         with review.workspace(tree, files) as folder:
             copies = []
@@ -1019,7 +1085,9 @@ class Engine(Sizing, Directing):
                 copies.append(str(copy))
             result, problem = self._ask_model(run["id"], task["id"] if task else None, "review", lambda r: invoke.Turn(
                 prompt, folder, model=r.model, effort=r.effort, schema="review", permission="read_only", images=copies,
-                timeout_s=600, log_path=logs / f"{int(time.time())}_{io.slugify(name)}.log"), avoid_tool=author, insist=review.INSIST)
+                timeout_s=600, log_path=logs / f"{int(time.time())}_{io.slugify(name)}.log"), avoid_tool=author, insist=review.INSIST, stop=stop)
+        if stop and stop.is_set() and (result is None or result.error_kind == "interrupted"):
+            raise Stopped
         if result is None or not result.ok:
             return gate.result(name, "ESCALATE", f"No hubo revisión: {problem}")
         return review.to_gate(name, result.data, duration_s=result.duration_s, cost_usd=0.0)
@@ -1030,10 +1098,11 @@ class Engine(Sizing, Directing):
         text, limits = gate.render(res), self.config["limits"]
         rules = {i["rule"] for i in res["issues"]}
         if res["verdict"] == "ABORT":
-            if self._set(task, status="waiting_human", reason=text[:300], failure=text):
-                mail.alert(self.store, run_id=task["run_id"], task_id=task["id"], sender=task["key"], text=(
-                    f"{task['key']} ha roto una regla de seguridad. No se ha guardado nada en Git.\n{text}\n"
-                    "Al confirmar, el agente recibirá este aviso para corregirlo."))
+            with self.store.tx():
+                if self._set(task, status="waiting_human", reason=text[:300], failure=text):
+                    mail.alert(self.store, run_id=task["run_id"], task_id=task["id"], sender=task["key"], text=(
+                        f"{task['key']} ha roto una regla de seguridad. No se ha guardado nada en Git.\n{text}\n"
+                        "Al confirmar, el agente recibirá este aviso para corregirlo."))
             return
         strikes = task["scope_strikes"] + ("guard.scope" in rules)
         mark = compact.fingerprint(text)
@@ -1101,6 +1170,9 @@ class Engine(Sizing, Directing):
                                   "is now in your folder.\n" + res["summary"])
                 self._gate_failed(self.store.task(task_id), res)
                 return
+            if self.store.task(task_id)["status"] != "integrating":  # Cancelled meanwhile: its work must not be delivered.
+                git.run(tree, "reset", "--hard", "-q", before)
+                return
             tip = git.head(tree)
             self.store.meta(f"good:{run['id']}", tip)
             self.store.meta(f"merged:{task_id}", "1")
@@ -1150,6 +1222,8 @@ class Engine(Sizing, Directing):
                 verdict = f"\nRevisión independiente: {res['summary']}"
                 if res["verdict"] == "FAIL":
                     verdict += "\nNo quedan vueltas y aún pide:\n" + "\n".join(gate.issue_line(i) for i in res["issues"])
+        if self.store.run(run_id)["status"] != "running":
+            return  # The person stopped it during the checks.
         missing = [t for t in tasks if t["status"] != "done"]
         lines = [f"- {t['key']}: {t['summary']}" for t in done] + [f"- {t['key']}: SIN TERMINAR. {t['reason']}" for t in missing]
         summary = "\n".join(lines) + (f"\n{stat}" if stat else "\nSin cambios en los archivos.") + verdict + self._effort(run)
@@ -1210,10 +1284,11 @@ class Engine(Sizing, Directing):
         return True
 
     def _ask_merge(self, run: dict, problem: str = "") -> None:
-        self.store.update("runs", run["id"], status="review")
-        mail.ask_human(self.store, run_id=run["id"], kind="merge", options=["fusionar", "ahora no"], text=(
-            (problem + "\n\n" if problem else "") + f"Trabajo listo en la rama {run['branch']}.\n{run['summary']}\n"
-            f"Fusiona en {run['base_branch']} o escribe qué cambiarías."))
+        with self.store.tx():
+            self.store.update("runs", run["id"], status="review")
+            mail.ask_human(self.store, run_id=run["id"], kind="merge", options=["fusionar", "ahora no"], text=(
+                (problem + "\n\n" if problem else "") + f"Trabajo listo en la rama {run['branch']}.\n{run['summary']}\n"
+                f"Fusiona en {run['base_branch']} o escribe qué cambiarías."))
 
     def _close_run(self, run: dict, status: str, summary: str) -> None:
         self._stop_jobs(lambda key: key.startswith("task:"), "cancel")

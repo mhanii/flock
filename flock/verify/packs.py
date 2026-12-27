@@ -79,7 +79,7 @@ class Pack:
         res = io.find_json_object(lines[-1]) if lines else None
         problems = schema.check(res, "gate_result") if res else ["sin resultado"]
         if problems:
-            return gate.result(spec["id"], "FAIL", f"El gate no devolvió un resultado válido ({problems[0]}).\n"
+            return gate.result(spec["id"], "ESCALATE", f"El gate no devolvió un resultado válido ({problems[0]}).\n"
                                + done.output[-1500:], issues=[gate.issue("pack.broken", problems[0])])
         return res
 

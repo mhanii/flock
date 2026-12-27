@@ -98,6 +98,7 @@ def deliver(store: Store, message: dict, me: str) -> None:
 
 def poll(store: Store, root: Path, me: str, items: list[dict] | None = None) -> int:
     """One pass. The cursor overlaps by two minutes, and `seen` removes the repeats."""
+    first = store.meta("github") is None
     saved = json.loads(store.meta("github") or '{"since": "", "seen": []}')
     if items is None:
         since = f"&since={saved['since']}" if saved["since"] else ""
@@ -119,7 +120,6 @@ def poll(store: Store, root: Path, me: str, items: list[dict] | None = None) -> 
         if key not in seen and message["id"] + "!" not in seen:
             seen.add(key)
             fresh.append((key, message))
-    first = not saved["since"] and not saved["seen"]
     if any((m["artifact"] or "").startswith("origin/") for _, m in fresh) and not first:
         git.run(root, "fetch", "-q", "origin", check=False)
     with store.tx():

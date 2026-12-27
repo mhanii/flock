@@ -44,7 +44,7 @@ def sync(worktree: Path, target: str) -> list[str]:
     """Merge `target` into a worker's branch. Returns the files in conflict, left for the worker to resolve."""
     if git.ok(worktree, "merge-base", "--is-ancestor", target, "HEAD"):
         return []
-    merged = git.run(worktree, *git.identity(worktree), "merge", "--no-edit", "-q", target, check=False)
+    merged = git.signing(worktree, "merge", "--no-edit", "-q", target)
     if merged.returncode == 0:
         return []
     files = git.conflicts(worktree)
@@ -55,7 +55,7 @@ def sync(worktree: Path, target: str) -> list[str]:
 
 def merge(into: Path, branch: str, message: str) -> list[str]:
     """Merge a finished branch. On conflict nothing changes, and the conflicting files are returned."""
-    merged = git.run(into, *git.identity(into), "merge", "--no-ff", "-q", "-m", message, branch, check=False)
+    merged = git.signing(into, "merge", "--no-ff", "-q", "-m", message, branch)
     if merged.returncode == 0:
         return []
     files = git.conflicts(into)

@@ -38,6 +38,16 @@ def _text(value: str) -> str:
     return sys.stdin.read() if value == "-" else value
 
 
+def _plan_file(name: str) -> dict:
+    try:
+        plan = json.loads(Path(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"No puedo leer el plan {name}: {exc}") from exc
+    if not isinstance(plan, dict):
+        raise ValueError(f"No puedo leer el plan {name}: debe ser un objeto JSON con summary y tasks")
+    return plan
+
+
 # ------------------------------------------------------------------ work
 def cmd_run(a) -> int:
     from flock.control import console
@@ -46,23 +56,23 @@ def cmd_run(a) -> int:
             raise ValueError("Falta la configuración inicial: flk config")
         from flock.setup import menu
         menu.first_time()
-    s = _session(create=True)
     goal = _text(a.goal) if a.goal else ""
     if not goal and a.plan is None and ui.interactive():
         goal = ui.ask("¿Qué quieres construir?").strip()
     if not goal and a.plan is None:
         raise ValueError("Di qué quieres construir: flk run \"...\"")
-    if dirty := s.uncommitted():
-        print(ui.paint(f"Aviso: {len(dirty)} archivo(s) sin confirmar en Git. Los agentes no los verán.", "yellow"))
-    plan = json.loads(Path(a.plan).read_text(encoding="utf-8")) if a.plan else None
+    plan = _plan_file(a.plan) if a.plan else None
     single = None
     if a.single:
         single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": [shlex.split(v) for v in a.verify],
                   "role": a.role, "packs": a.pack, "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}
-    since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
     if sum(map(bool, (a.small, a.full))) + sum(map(bool, (a.plan, a.single))) > 1:
         raise ValueError("Elige solo una: --small, --full, --plan o --single")
-    run_id = s.start(goal or plan["summary"], level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds,
+    s = _session(create=True)  # Only now: an order that is rejected must not turn the folder into a repository.
+    if dirty := s.uncommitted():
+        print(ui.paint(f"Aviso: {len(dirty)} archivo(s) sin confirmar en Git. Los agentes no los verán.", "yellow"))
+    since = s.store.one("SELECT MAX(id) n FROM events")["n"] or 0
+    run_id = s.start(goal or str(plan.get("summary", "")), level=a.level, budget=a.budget, plan=plan, single=single, rounds=a.rounds,
                      size="small" if a.small else "full" if a.full else None)
     s.ensure_supervisor()
     if s.store.run(run_id)["status"] == "queued":
@@ -338,6 +348,10 @@ def _quota_set(a) -> int:
     account = data.get("accounts", {}).get(a.account or "")
     if account is None:
         raise ValueError(f"No existe la cuenta '{a.account}'")
+    if a.used is not None and not 0 <= a.used <= 100:
+        raise ValueError("--used es un porcentaje, de 0 a 100")
+    if a.hours is not None and not a.hours > 0 or a.limit_tokens is not None and a.limit_tokens <= 0:
+        raise ValueError("--hours y --limit-tokens deben ser mayores que 0")
     windows = [w for w in account.get("windows", []) if not (w.get("name") == a.window and w.get("pool", "default") == a.pool)]
     old = next((w for w in account.get("windows", []) if w not in windows), {})
     new = {**old, "name": a.window, "pool": a.pool, "set_at": io.utc_now()}
@@ -531,7 +545,10 @@ def cmd_pack(a) -> int:
         print(f"{a.name} activado ({pack_admin.install(a.name, a.variant, project=project)})")
     else:
         pack_admin.enable(a.name, "off", project=project)
-        print(f"{a.name} desactivado")
+        if not a.project and (cfg.load(_root())["packs"].get(a.name) or "off") != "off":
+            print(f"{a.name} desactivado para ti, pero sigue activo en este proyecto por su flock.toml. Para quitarlo aquí: flk pack disable {a.name} --project")
+        else:
+            print(f"{a.name} desactivado")
     return exit_codes.PASS
 
 
@@ -679,7 +696,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, git.GitError) as exc:
         print(ui.paint(str(exc), "red"), file=sys.stderr)
         return exit_codes.FAIL
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):  # Ctrl+C, or Ctrl+D at a question.
         print()
         return 130
 

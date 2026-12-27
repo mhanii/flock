@@ -21,7 +21,7 @@ _ARG_LIMIT = 24_000  # Windows allows 32,767 characters for the whole command li
 _QUOTA = re.compile(
     r"\bHTTP\s*429\b|\bstatus[:\s]+429\b|\b429\s+too\s+many|error_code[\"'\s:=]+429|resource[\s_-]*exhausted|"
     r"rate[\s_-]*limit|quota[\s_-]*(?:exceeded|reached|exhausted)|usage[\s_-]*(?:cap|limit)|too\s+many\s+requests|"
-    r"insufficient[\s_-]*quota|provider\.quota|credits?\s+exhausted|out\s+of\s+credits", re.I)
+    r"insufficient[\s_-]*quota|provider\.quota|credits?\s+exhausted|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits", re.I)
 _AUTH = re.compile(
     r"not\s+logged\s+in|please\s+(?:log|sign)\s*in|login\s+required|unauthori[sz]ed|\b401\b|authentication[\s_-]*"
     r"(?:failed|error|required)|invalid\s+api\s+key|token\s+(?:has\s+)?expired", re.I)
@@ -32,10 +32,19 @@ _MODEL = re.compile(
     r"selected\s+model\b.{0,90}may\s+not\s+exist", re.I)
 _RETRY = re.compile(
     r"(?:retry[-_\s]*after\s*[:=]?\s*|try\s+again\s+in\s+|resets?\s+in\s+)((?:\d+(?:\.\d+)?\s*[a-z]*\s*)+)", re.I)
+_UNTIL = re.compile(r"try\s+again\s+at\s+(?:([a-z]{3})\s+(\d{1,2})[a-z]{2},\s+(\d{4})\s+)?(\d{1,2}:\d{2}\s+[ap]m)", re.I)
 _PART = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|milli|d|h|m|s)?", re.I)
 
 
-def retry_after(text: str) -> float | None:
+def retry_after(text: str, now: float | None = None) -> float | None:
+    if match := _UNTIL.search(text):  # Codex: a local time, without its date if it is today.
+        now = now or time.time()
+        month, day, year, clock = match.groups()
+        date = f"{month} {day} {year}" if month else time.strftime("%b %d %Y", time.localtime(now))
+        try:  # The next minute, because it does not say the seconds.
+            return max(1.0, time.mktime(time.strptime(f"{date} {clock}", "%b %d %Y %I:%M %p")) + 60 - now)
+        except ValueError:
+            return None
     match = _RETRY.search(text)
     if not match:
         return None
@@ -193,21 +202,33 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
     shutil.rmtree(scratch, ignore_errors=True)
 
     parsed = parser.finish()
+    if turn.session_id and parsed.usage.whole_cost:
+        parsed.usage.cost_usd = None  # Earlier turns are in it, so it is worked out from the tokens of this one.
+    elif not turn.session_id and parsed.usage.with_helpers:
+        parsed.usage.input_tokens, parsed.usage.cached_tokens, parsed.usage.output_tokens = parsed.usage.with_helpers
     error = parsed.error
     if unread and not error and not parsed.text and not parsed.structured:
         error = f"No se pudo leer lo que respondió: {unread[0]}"
     if error_kind == "none" and (code or error):
         # Never look for quota errors in the model's own words: it may be writing about them.
         error = error or stderr.strip()[-1500:] or f"exit code {code}"
-        error_kind = _classify(error + "\n" + stderr[-1500:])
+        error_kind = "quota" if parsed.status in (402, 429) else _classify(error + "\n" + stderr[-1500:])
     elif error_kind == "timeout":
         error = f"Sin terminar tras {io.human_duration(turn.timeout_s)}"
+    wait = None
+    if error_kind == "quota":
+        wait = parsed.resets_at - time.time() if parsed.resets_at else retry_after(error)
     return TurnResult(
-        ok=error_kind == "none", text=parsed.text,
-        data=parsed.structured or (io.find_json_object(parsed.text) if turn.schema else None),
+        ok=error_kind == "none", text=_storable(parsed.text),
+        data=_storable(parsed.structured or (io.find_json_object(parsed.text) if turn.schema else None)),
         session_id=parsed.session_id, usage=parsed.usage, duration_s=time.monotonic() - start, exit_code=code,
-        error_kind=error_kind, error=error, retry_after_s=retry_after(error) if error_kind == "quota" else None,
+        error_kind=error_kind, error=error, retry_after_s=wait,
         wrong_model=error_kind == "unknown" and bool(_MODEL.search(error)))
+
+
+def _storable(data):
+    """Without the halves of emojis that a model may write in its JSON: neither files nor the database take them."""
+    return json.loads(json.dumps(data, ensure_ascii=False).encode("utf-8", errors="replace"))
 
 
 def _plain_schema(name: str) -> dict:

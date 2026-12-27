@@ -34,7 +34,7 @@ class Session:
             root = Path.cwd()
         if create and git.head(root) is None:
             # Worktrees need a commit to start from. Existing files stay untouched and uncommitted.
-            git.run(root, *git.identity(root), "commit", "--allow-empty", "--no-verify", "-q", "-m", "chore: inicio del proyecto")
+            git.signing(root, "commit", "--allow-empty", "--no-verify", "-q", "-m", "chore: inicio del proyecto")
         hooks.exclude_runtime_files(root)
         projects.register(root)
         return cls(root)
@@ -205,6 +205,8 @@ class Session:
             return bool(self.store.queue())
         if run["status"] == "paused":
             return False
+        if self.store.one("SELECT 1 x FROM messages WHERE run_id=? AND type='question' AND answer!='' AND kind NOT LIKE '%/handled'", run["id"]):
+            return True
         return run["status"] != "review" or any(
             mail.pending(self.store, run["id"], t["key"], waking_only=True) for t in self.store.tasks(run["id"]))
 
@@ -272,7 +274,11 @@ class Session:
                 self.store.update("runs", run["id"], status="running")
                 return "Se revisa entero, como los trabajos grandes."
             if task and not task["summary"]:
-                self.store.update("runs", run["id"], status="planning")
+                mail.cancel_questions(self.store, run["id"])  # Its task is about to go away.
+                if run["status"] == "paused":
+                    self.store.meta(f"paused:{run['id']}", "planning")
+                else:
+                    self.store.update("runs", run["id"], status="planning")
                 return "Se planifica desde el principio, con el proceso completo."
         return f"Desde ahora va como {words}."
 
