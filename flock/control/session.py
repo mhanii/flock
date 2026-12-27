@@ -156,17 +156,23 @@ class Session:
             options = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP | 0x01000000}
         env = {**proc.clean_env(), "PYTHONPATH": os.pathsep.join(filter(None, (
             str(Path(__file__).resolve().parents[2]), os.environ.get("PYTHONPATH"))))}
-        log = open(paths.state_dir(self.root) / "supervisor.log", "ab")
+        written = paths.state_dir(self.root) / "supervisor.log"
+        log = open(written, "ab")
+        before = log.seek(0, os.SEEK_END)
         argv = [sys.executable, "-m", "flock", "supervise"]
         try:
-            subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
+            started = subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
         except PermissionError:  # The caller's job does not allow children to leave it.
             options["creationflags"] &= ~0x01000000
-            subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
+            started = subprocess.Popen(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **options)
         finally:
             log.close()
         deadline = time.time() + 15
         while time.time() < deadline and not self.store.supervisor_alive():
+            if started.poll():  # It could not even begin. Saying that it is at work would leave the person waiting for nothing.
+                said = written.read_bytes()[before:].decode("utf-8", errors="replace").strip().splitlines()
+                raise ValueError(f"El supervisor no ha podido arrancar: {said[-1] if said else f'mira {written}'}\n"
+                                 "El trabajo está guardado. Cuando lo arregles, sigue con: flk resume")
             time.sleep(0.1)
         return True
 

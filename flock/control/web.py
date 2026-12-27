@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import sqlite3
 import threading
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -21,7 +22,7 @@ import webbrowser
 from flock import __version__
 from flock.budget import probes
 from flock.budget.quota import Quota
-from flock.common import config as cfg, exit_codes, git, io, paths, proc
+from flock.common import config as cfg, db, exit_codes, git, io, paths, proc
 from flock.control import mail, projects, results
 from flock.control.session import Session
 
@@ -31,6 +32,10 @@ _PAGE = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".j
          ".jpg": "image/jpeg", ".webp": "image/webp", ".woff2": "font/woff2"}
 MAX_BODY = 200_000
 _READS = {f"/api/{name}" for name in ("overview", "flow", "results", "diff", "file", "log", "picture")}
+
+
+def _database(exc: sqlite3.Error, root: Path | None = None) -> str:
+    return db.explain(exc, root and paths.state_dir(root) / "flock.db", paths.user_home() / "quota.db")
 
 
 class Hub:
@@ -72,6 +77,8 @@ class Hub:
                     card |= self._card(self.session(p["id"]))
                 except (ValueError, OSError, git.GitError) as exc:  # A broken project must not hide the others.
                     card["error"] = str(exc)
+                except sqlite3.Error as exc:
+                    card["error"] = _database(exc, Path(p["path"]))
             flows.append(card)
         return {"now": time.time(), "version": __version__, "flows": flows, "quota": self.quota.snapshot(), "levels": list(cfg.LEVELS),
                 "level": self.config["autonomy"]["level"]}
@@ -273,6 +280,8 @@ def handler(hub: Hub):
                 self.json(404, {"error": "No existe"})
             except (ValueError, OSError, git.GitError) as exc:
                 self.json(400, {"error": str(exc)})
+            except sqlite3.Error as exc:
+                self.json(400, {"error": _database(exc)})
             else:
                 self.reply(200, got[1], got[0]) if isinstance(got, tuple) else self.json(200, got)
 

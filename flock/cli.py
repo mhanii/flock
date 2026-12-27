@@ -6,12 +6,13 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sqlite3
 import subprocess
 import sys
 import time
 
 from flock import __version__
-from flock.common import config as cfg, exit_codes, git, io, paths, ui
+from flock.common import config as cfg, db, exit_codes, git, io, paths, ui
 
 EPILOG = """\
 Lo habitual:
@@ -757,6 +758,12 @@ def main(argv: list[str] | None = None) -> int:
         return a.func(a) or 0
     except (ValueError, git.GitError) as exc:
         print(ui.paint(str(exc), "red"), file=sys.stderr)
+        return exit_codes.FAIL
+    except (sqlite3.Error, OSError) as exc:
+        if isinstance(exc, OSError) and not db.no_room(exc):
+            raise
+        root = git.toplevel(Path.cwd())
+        print(ui.paint(db.explain(exc, root and paths.state_dir(root) / "flock.db", paths.user_home() / "quota.db"), "red"), file=sys.stderr)
         return exit_codes.FAIL
     except (KeyboardInterrupt, EOFError):  # Ctrl+C, or Ctrl+D at a question.
         print()
