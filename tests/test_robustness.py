@@ -394,6 +394,21 @@ class DeathWhileAnswering(TeamTest):
         self.assertEqual(self.store.run(run_id)["status"], "running")
 
 
+class LateAnswer(TeamTest):
+    def test_an_answer_given_as_the_supervisor_closes_is_applied(self):
+        """`flk answer` still sees it alive and starts no other."""
+        run_id, serve, times = self.session.start("x", plan=plan(task("a"))), engine.Engine.serve, []
+
+        def closing(eng):
+            serve(eng)
+            times.append(1)
+            if len(times) == 1:
+                self.session.answer("fusionar")
+        with mock.patch.object(engine.Engine, "serve", closing):
+            self.session.supervise()
+        self.assertEqual(self.store.run(run_id)["status"], "merged")
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 

@@ -205,6 +205,8 @@ class Session:
             return bool(self.store.queue())
         if run["status"] == "paused":
             return False
+        if self.store.one("SELECT 1 x FROM messages WHERE run_id=? AND type='question' AND answer!='' AND kind NOT LIKE '%/handled'", run["id"]):
+            return True
         return run["status"] != "review" or any(
             mail.pending(self.store, run["id"], t["key"], waking_only=True) for t in self.store.tasks(run["id"]))
 
