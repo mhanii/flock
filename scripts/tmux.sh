@@ -7,6 +7,11 @@ dir="/tmp/teamwork-$(id -u)"
 socket="${TEAM_TMUX_SOCKET:-$dir/team}"
 sock_dir="$(dirname "$socket")"
 [ -d "$sock_dir" ] || mkdir -p -m 700 "$sock_dir" 2>/dev/null || true
+# Anybody can make this name in /tmp first and wait there with a server of their own, that would get our environment and keys.
+if [ -z "${TEAM_TMUX_SOCKET:-}" ] && [ -e "$dir" ]; then
+  if [ -L "$dir" ] || [ ! -O "$dir" ]; then echo "tmux.sh: $dir belongs to somebody else: remove it, or set TEAM_TMUX_SOCKET" >&2; exit 1; fi
+  chmod 700 "$dir" 2>/dev/null || true # a sandbox may not allow it
+fi
 case "${1:-}:${TMUX:-}" in
   attach:"$socket",*|attach:"/private$socket",*)
     shift; exec tmux -S "$socket" switch-client "$@" ;; # already inside: switch, do not nest

@@ -28,6 +28,20 @@ class Scripts(unittest.TestCase):
     def run_it(self, *argv: str) -> subprocess.CompletedProcess:
         return subprocess.run(argv, cwd=self.tmp, env=self.env, capture_output=True, text=True, timeout=60)
 
+    def test_the_folder_of_the_team_tmux_must_be_ours(self):
+        user = f"test-{os.getpid()}"
+        folder = Path(f"/tmp/teamwork-{user}")
+        self.fake("id", f"echo {user}")
+        self.fake("tmux", f'touch "{self.tmp}/connected"')
+        self.addCleanup(lambda: folder.unlink() if folder.is_symlink() else shutil.rmtree(folder, True))
+        folder.symlink_to(self.tmp)
+        self.assertIn("belongs to somebody else", self.run_it("bash", str(SCRIPTS / "tmux.sh"), "list-sessions").stderr)
+        self.assertFalse((self.tmp / "connected").exists())
+        folder.unlink()
+        self.assertEqual(self.run_it("bash", str(SCRIPTS / "tmux.sh"), "list-sessions").returncode, 0)
+        self.assertTrue((self.tmp / "connected").exists())
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+
     def test_a_credential_does_not_reach_an_issue(self):
         self.fake("gh", f'echo "$@" >> "{self.tmp}/posted"')
         post = ("bash", str(SCRIPTS / "gh_bus.sh"), "post", "@main", "--label", "fyi", "--from", "main")
