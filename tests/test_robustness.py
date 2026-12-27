@@ -382,6 +382,18 @@ class DeathBetweenTwoWrites(TeamTest):
         self.assertEqual(self.store.run(run_id)["status"], "planning")
 
 
+class DeathWhileAnswering(TeamTest):
+    def test_an_answer_that_was_not_applied_is_read_again(self):
+        run_id, eng = self.session.start("x", plan=plan(task("a"))), self.idle_engine()
+        self.store.update("runs", run_id, status="awaiting_plan")
+        mail.ask_human(self.store, run_id=run_id, kind="plan", text="¿Vale?")
+        self.session.answer("ok")
+        with mock.patch.object(eng, "_answer_plan", side_effect=SystemExit), self.assertRaises(SystemExit):
+            eng._apply_answers()
+        self.idle_engine()._apply_answers()
+        self.assertEqual(self.store.run(run_id)["status"], "running")
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 

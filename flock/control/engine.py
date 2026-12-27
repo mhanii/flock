@@ -226,15 +226,24 @@ class Engine(Sizing, Directing):
                     and intent(q["answer"] or "") == "later":
                 self.store.update("messages", q["id"], closed_at=None, answer=None)  # Nothing is decided: the question stays open.
                 continue
-            self.store.update("messages", q["id"], kind=q["kind"] + "/handled")
-            if not run or not q["answer"]:
+            if run and q["kind"] == "merge":  # Apart: Git takes its time, and a merge cannot be undone with the rest.
+                self.store.update("messages", q["id"], kind="merge/handled")
+                if q["answer"]:
+                    self._answer_merge(run, q["answer"])
                 continue
-            handler = {"plan": self._answer_plan, "merge": self._answer_merge, "budget": self._answer_budget,
-                       "direction": self._answer_direction}.get(q["kind"])
-            if handler:
-                handler(run, q["answer"])
-            elif q["task_id"] and (task := self.store.task(q["task_id"])):
-                self._answer_task(run, task, q["kind"], q["answer"])
+            with self.store.tx():
+                self._apply_answer(run, q)
+
+    def _apply_answer(self, run: dict | None, q: dict) -> None:
+        self.store.update("messages", q["id"], kind=q["kind"] + "/handled")
+        if not run or not q["answer"]:
+            return
+        handler = {"plan": self._answer_plan, "budget": self._answer_budget,
+                   "direction": self._answer_direction}.get(q["kind"])
+        if handler:
+            handler(run, q["answer"])
+        elif q["task_id"] and (task := self.store.task(q["task_id"])):
+            self._answer_task(run, task, q["kind"], q["answer"])
 
     def _answer_plan(self, run: dict, answer: str) -> None:
         if run["status"] != "awaiting_plan":
