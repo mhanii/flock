@@ -361,6 +361,27 @@ class MailAfterAnError(TeamTest):
         self.assertIn("y.txt", git.out(self.repo, "ls-tree", "--name-only", self.store.last_run()["branch"]).split())
 
 
+class DeathBetweenTwoWrites(TeamTest):
+    """The process can die at any point. SystemExit stands for that: nothing after it runs."""
+
+    def dies(self, what: str, action, *args) -> None:
+        with mock.patch.object(mail, what, side_effect=SystemExit), self.assertRaises(SystemExit):
+            action(*args)
+
+    def test_nothing_waits_for_a_question_that_was_never_asked(self):
+        run_id, eng = self.session.start("x", plan=plan(task("a"))), self.idle_engine()
+        a = self.store.find_task(run_id, "a")
+        self.dies("ask_human", eng._pause, a, "stalled", "algo", ["reintentar"])
+        self.assertEqual(self.status("a"), "pending")
+        self.dies("alert", eng._gate_failed, a, gate.result("guard", "ABORT", "una clave"))
+        self.assertEqual(self.status("a"), "pending")
+        self.dies("ask_human", eng._ask_merge, self.store.run(run_id))
+        self.assertEqual(self.store.run(run_id)["status"], "running")
+        self.store.update("runs", run_id, status="planning")
+        self.dies("ask_human", eng.accept_plan, self.store.run(run_id), plan(task("b")), [])
+        self.assertEqual(self.store.run(run_id)["status"], "planning")
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 

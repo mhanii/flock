@@ -634,9 +634,9 @@ class Engine(Sizing, Directing):
             level = self.store.run(run["id"])["level"]
             ask = level in ("L0", "L1") or level == "L2" and bool(plan["questions"])
             self.store.update("runs", run["id"], status="awaiting_plan" if ask else "running", title=io.clip(plan["summary"], 120))
-        self.store.event("plan", f"Plan listo: {len(plan['tasks'])} tarea(s). " + ", ".join(t["key"] for t in plan["tasks"]), run["id"])
-        if ask:
-            mail.ask_human(self.store, run_id=run["id"], kind="plan", text=text, options=["aprobar", "cancelar"])
+            self.store.event("plan", f"Plan listo: {len(plan['tasks'])} tarea(s). " + ", ".join(t["key"] for t in plan["tasks"]), run["id"])
+            if ask:
+                mail.ask_human(self.store, run_id=run["id"], kind="plan", text=text, options=["aprobar", "cancelar"])
 
     # ================================================================ one worker turn
     def _set(self, task: dict, **values) -> bool:
@@ -651,9 +651,10 @@ class Engine(Sizing, Directing):
             return True
 
     def _pause(self, task: dict, kind: str, text: str, options: list[str]) -> None:
-        if self._set(task, status="waiting_human", reason=io.clip(text, 300), pid=None):
-            mail.ask_human(self.store, run_id=task["run_id"], kind=kind, task_id=task["id"], sender=task["key"], text=text,
-                           options=options)
+        with self.store.tx():  # Without its question, it would wait for ever.
+            if self._set(task, status="waiting_human", reason=io.clip(text, 300), pid=None):
+                mail.ask_human(self.store, run_id=task["run_id"], kind=kind, task_id=task["id"], sender=task["key"], text=text,
+                               options=options)
 
     @staticmethod
     def _history(pack) -> Path:
@@ -1047,10 +1048,11 @@ class Engine(Sizing, Directing):
         text, limits = gate.render(res), self.config["limits"]
         rules = {i["rule"] for i in res["issues"]}
         if res["verdict"] == "ABORT":
-            if self._set(task, status="waiting_human", reason=text[:300], failure=text):
-                mail.alert(self.store, run_id=task["run_id"], task_id=task["id"], sender=task["key"], text=(
-                    f"{task['key']} ha roto una regla de seguridad. No se ha guardado nada en Git.\n{text}\n"
-                    "Al confirmar, el agente recibirá este aviso para corregirlo."))
+            with self.store.tx():
+                if self._set(task, status="waiting_human", reason=text[:300], failure=text):
+                    mail.alert(self.store, run_id=task["run_id"], task_id=task["id"], sender=task["key"], text=(
+                        f"{task['key']} ha roto una regla de seguridad. No se ha guardado nada en Git.\n{text}\n"
+                        "Al confirmar, el agente recibirá este aviso para corregirlo."))
             return
         strikes = task["scope_strikes"] + ("guard.scope" in rules)
         mark = compact.fingerprint(text)
@@ -1232,10 +1234,11 @@ class Engine(Sizing, Directing):
         return True
 
     def _ask_merge(self, run: dict, problem: str = "") -> None:
-        self.store.update("runs", run["id"], status="review")
-        mail.ask_human(self.store, run_id=run["id"], kind="merge", options=["fusionar", "ahora no"], text=(
-            (problem + "\n\n" if problem else "") + f"Trabajo listo en la rama {run['branch']}.\n{run['summary']}\n"
-            f"Fusiona en {run['base_branch']} o escribe qué cambiarías."))
+        with self.store.tx():
+            self.store.update("runs", run["id"], status="review")
+            mail.ask_human(self.store, run_id=run["id"], kind="merge", options=["fusionar", "ahora no"], text=(
+                (problem + "\n\n" if problem else "") + f"Trabajo listo en la rama {run['branch']}.\n{run['summary']}\n"
+                f"Fusiona en {run['base_branch']} o escribe qué cambiarías."))
 
     def _close_run(self, run: dict, status: str, summary: str) -> None:
         self._stop_jobs(lambda key: key.startswith("task:"), "cancel")
