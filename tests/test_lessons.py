@@ -128,7 +128,7 @@ class Lessons(TeamTest):
         self.question("merge")
         self.say("fusionar")
         self.learning_ends()
-        (self.repo / "web.css").write_text("key = AKIA" + "Q3EXAMPLE7XYZ2LM"[:16] + "\n")
+        (self.repo / "web.css").write_text("key = AKIA" + "Q3RSTUVW7XYZ2LMN" + "\n")
         self.assertFalse(lessons.ask_now(self.store))
 
     # ---------------------------------------------------------------- the check
