@@ -65,7 +65,7 @@ def send(store: Store, root: Path, config: dict, *, to: str, text: str, type: st
 
 # ------------------------------------------------------------------ receiving
 def parse(item: dict) -> dict:
-    """Reduce an issue or comment to a message. Only collaborators can reach an agent."""
+    """Reduce an issue or comment of a collaborator to a message."""
     fields, lines = {}, (item.get("body") or "").strip().splitlines()
     while lines and (match := _HEADER.match(lines[0].strip())):
         fields[match[1].lower()] = match[2].strip()
@@ -73,9 +73,7 @@ def parse(item: dict) -> dict:
     labels = {label["name"].lower() for label in item.get("labels", [])}
     sender, _, origin = fields.get("from", item["user"]["login"]).partition("@")
     kind = fields.get("type", "").lower() or next((k for k in ROUTED if k in labels), "fyi")
-    if item.get("author_association") not in TRUSTED:
-        kind = "fyi"
-    elif labels & ALERTS or kind in ALERTS:
+    if labels & ALERTS or kind in ALERTS:
         kind = "blocker"
     elif kind not in ROUTED:
         kind = "fyi"
@@ -114,6 +112,9 @@ def poll(store: Store, root: Path, me: str, items: list[dict] | None = None) -> 
         if updated:
             with_overlap = (datetime.strptime(updated, "%Y-%m-%dT%H:%M:%SZ") - _OVERLAP).strftime("%Y-%m-%dT%H:%M:%SZ")
             newest = max(newest, with_overlap)
+        # Anybody can write in a public repo. An fyi does not wake an agent, but it is in the prompt of its next turn.
+        if item.get("author_association") not in TRUSTED:
+            continue
         message = parse(item)
         # An issue already read can still become an alert, once.
         key = message["id"] + ("!" if message["type"] == "blocker" else "")
