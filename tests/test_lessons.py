@@ -24,6 +24,12 @@ class Lessons(TeamTest):
         self.session.start(goal, plan=plan(task("web")))
         self.start_engine()
 
+    def say(self, text: str, message_id: str | None = None):
+        """Like the commands of the person: the supervisor rests while a job waits for them, and their answer starts it again."""
+        self.wait(lambda: not self.store.supervisor_alive(), what="the supervisor to rest")
+        self.session.answer(text, message_id)
+        self.start_engine()
+
     def learning_ends(self):
         self.wait(lambda: not lessons.due(self.store) and not self.store.supervisor_alive(), what="the end of the learning")
 
@@ -33,9 +39,9 @@ class Lessons(TeamTest):
                     {"match": "Task: web", "write": {"web.css": BLUE}, "reply": reply()})
         self.job()
         first = self.question("merge")
-        self.session.answer("web: nada de azul", first["id"])
+        self.say("web: nada de azul", first["id"])
         self.wait(lambda: any(q["kind"] == "merge" and q["id"] != first["id"] for q in mail.open_questions(self.store)))
-        self.session.answer("fusionar")
+        self.say("fusionar")
         self.learning_ends()
 
     def turns(self, kind: str) -> int:
@@ -74,7 +80,7 @@ class Lessons(TeamTest):
         self.agents(learns(RULE))
         self.job()
         self.question("merge")
-        self.session.answer("fusionar")
+        self.say("fusionar")
         self.learning_ends()
         self.assertEqual(self.turns("learn"), 0)
         self.assertEqual(mail.open_questions(self.store), [])
@@ -91,7 +97,7 @@ class Lessons(TeamTest):
         self.agents(learns(RULE), {"match": "Task: web", "write": {"web.css": BLUE}, "reply": reply()})
         self.job()
         self.question("merge")
-        self.session.answer("fusionar")
+        self.say("fusionar")
         self.learning_ends()
         with self.assertRaises(ValueError):
             self.session.learn_now()
@@ -106,21 +112,21 @@ class Lessons(TeamTest):
         self.agents(learns(RULE), {"match": "Task: web", "write": {"web.css": BLUE}, "reply": reply()})
         self.job()
         self.question("merge")
-        self.session.answer("fusionar")
+        self.say("fusionar")
         self.learning_ends()
         (self.repo / "web.css").write_text(GREEN)
         git.commit_all(self.repo, "a mano")
         self.session.start("otra cosa", plan=plan(task("otra")))
         self.start_engine()
         self.question("merge")
-        self.session.answer("fusionar")
+        self.say("fusionar")
         self.assertIn("La comprueba el código", self.question("lesson")["text"])
 
     def test_a_password_written_by_hand_reaches_no_model(self):
         self.agents({"match": "Task: web", "write": {"web.css": BLUE}, "reply": reply()})
         self.job()
         self.question("merge")
-        self.session.answer("fusionar")
+        self.say("fusionar")
         self.learning_ends()
         (self.repo / "web.css").write_text("key = AKIA" + "Q3EXAMPLE7XYZ2LM"[:16] + "\n")
         self.assertFalse(lessons.ask_now(self.store))
@@ -175,7 +181,7 @@ class Lessons(TeamTest):
         self.corrected_job(RULE)
         self.job("otra")
         self.question("merge")
-        self.session.answer("fusionar")
+        self.say("fusionar")
         self.wait(lambda: self.store.last_run()["status"] == "merged")
         self.assertEqual(lessons.read(self.store), [])
         self.assertEqual([q["kind"] for q in mail.open_questions(self.store)], ["lesson"])
