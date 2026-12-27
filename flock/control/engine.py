@@ -1020,8 +1020,8 @@ class Engine(Sizing, Directing):
             # The work of the team was merged into this folder, and that stays. Only what the agent committed since then becomes one.
             joined = git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD") and not git.ok(tree, "merge-base", "--is-ancestor", base, task["head_sha"])
             git.run(tree, "reset", "--soft", task["head_sha"])
-            if joined:  # It closed the merge itself.
-                git.run(tree, "update-ref", "MERGE_HEAD", base)
+            if joined:  # It closed the merge itself. Newer versions of Git do not let update-ref write this.
+                Path(git.out(tree, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD")).write_text(base + "\n", encoding="utf-8", newline="\n")
         git.commit_all(tree, f"{task['title']}\n\nFlock-Task: {task['key']}")
         self.store.update("tasks", task["id"], head_sha=git.head(tree))
 
