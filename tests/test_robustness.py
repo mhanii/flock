@@ -11,8 +11,8 @@ from unittest import mock
 
 from flock.adapters import invoke, registry, streams
 from flock.budget.quota import Quota
-from flock.common import config, git, paths
-from flock.control import handoff, mail
+from flock.common import config, gate, git, paths
+from flock.control import engine, github_bus, handoff, mail, plan as plans, size as sizes, worktrees
 from flock.control.store import Store
 from flock.guards import secrets
 from flock.verify import context, repo_map
@@ -255,6 +255,21 @@ class InstalledSkills(TeamTest):
         off = self.tools_off()
         self.assertNotIn("Skill", off)
         self.assertLessEqual({"Workflow", "ReportFindings"}, off)
+
+
+class Reopened(TeamTest):
+    def test_a_job_reopened_while_its_supervisor_is_alive_goes_on(self):
+        """A reminder keeps the supervisor alive after `flk stop`. The task said running, nobody was on it, and the job ended as failed."""
+        self.agents({"match": "Task: a", "times": 1, "sleep": 60, "reply": reply()}, {"match": "Task: a", "write": {"a.txt": "x"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        mail.add_timer(self.store, run_id=None, to="human", text="mira", delay_s=3600)
+        eng = self.start_engine()
+        self.wait(lambda: self.store.find_task(self.store.last_run()["id"], "a")["session_id"])
+        self.session.stop()
+        self.wait(lambda: not any(k.startswith("task:") for k in eng.jobs), what="its agent to end")
+        self.session.resume()
+        self.question("merge")
+        self.assertEqual(self.on_branch("a.txt"), "x")
 
 
 class Guard(unittest.TestCase):

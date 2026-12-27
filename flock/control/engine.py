@@ -55,6 +55,7 @@ class Engine(Sizing, Directing):
         self.env = ""
         self.stopping, self.lost = threading.Event(), False
         self._refreshed = 0.0
+        self.idle = False  # There was no open job. One that is reopened then has tasks that nobody is on.
         self.watch = cfg.Watch(config, self.root)
         self.stamp, self.outdated = paths.code_stamp(), False  # Flock was updated while this was running.
 
@@ -103,10 +104,16 @@ class Engine(Sizing, Directing):
         self._apply_answers()
         run = self.store.active_run()
         if run is None:
+            self.idle = True
             self._stop_jobs(lambda key: key != "quota", "cancel")
             if any(key != "quota" for key in self.jobs):
                 return True
             return start_next(self.store, self.root) or bool(self.jobs) or self.store.has_timers()
+        if self.idle:
+            if any(key != "quota" for key in self.jobs):
+                return True  # What was stopped is still ending.
+            self.idle = False
+            self.recover()
         if run["status"] == "paused":
             self._stop_jobs(lambda key: not key.startswith(("quota", "final:")), "pause")
             return bool(self.jobs) or self.store.has_timers()
