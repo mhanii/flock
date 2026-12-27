@@ -136,7 +136,7 @@ class Child:
             else:
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.pid)], capture_output=True)
         else:
-            kill_group(self.pid)
+            kill_group(self.pid, reap=self.popen.poll)
             kill_marked(self._mark)
         try:
             self.popen.wait(timeout=10)
@@ -189,7 +189,8 @@ def kill_marked(mark: str, grace: float = 0.5) -> None:
             time.sleep(0.05)
 
 
-def kill_group(pid: int, grace: float = 2.0) -> None:
+def kill_group(pid: int, grace: float = 2.0, reap=lambda: None) -> None:
+    """`reap` collects our own child: until then it counts as one of its group, even if it has ended."""
     for sig, wait in ((signal.SIGTERM, grace), (getattr(signal, "SIGKILL", signal.SIGTERM), 0)):
         try:
             os.killpg(pid, sig)
@@ -197,6 +198,7 @@ def kill_group(pid: int, grace: float = 2.0) -> None:
             return
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
+            reap()
             try:
                 os.killpg(pid, 0)
             except (ProcessLookupError, PermissionError):
