@@ -26,7 +26,7 @@ def exclude_runtime_files(root: Path) -> None:
         return
     path.parent.mkdir(exist_ok=True)
     block = "\n".join([_BEGIN, *_IGNORED, _END])
-    path.write_text(text.rstrip("\n") + ("\n" if text.strip() else "") + block + "\n", encoding="utf-8", errors="surrogateescape")
+    path.write_text(text.rstrip("\n") + ("\n" if text.strip() else "") + block + "\n", encoding="utf-8", errors="surrogateescape", newline="\n")
 
 
 def install(root: Path) -> str:
