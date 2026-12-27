@@ -272,6 +272,18 @@ class Reopened(TeamTest):
         self.assertEqual(self.on_branch("a.txt"), "x")
 
 
+class Answers(TeamTest):
+    def test_an_option_that_sounds_like_later_is_an_answer(self):
+        """The question was opened again each time, for ever."""
+        ask = reply("question", question={"text": "¿Se guarda antes o después de avisar?", "options": ["antes", "después"]})
+        self.agents({"match": "human: después", "write": {"a.txt": "x"}, "reply": reply()}, {"match": "Task: a", "reply": ask})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("worker")
+        self.session.answer("2")
+        self.wait(lambda: self.status("a") == "done", timeout=10, what="the answer to arrive")
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 

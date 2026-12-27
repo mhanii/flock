@@ -222,7 +222,8 @@ class Engine(Sizing, Directing):
             run = self.store.run(q["run_id"]) if q["run_id"] else None
             if run and run["status"] == "paused":
                 continue  # It will be read when the job goes on.
-            if run and q["type"] == "question" and q["kind"] != "merge" and intent(q["answer"] or "") == "later":
+            if run and q["type"] == "question" and q["kind"] != "merge" and q["answer"] not in q["options"] \
+                    and intent(q["answer"] or "") == "later":
                 self.store.update("messages", q["id"], closed_at=None, answer=None)  # Nothing is decided: the question stays open.
                 continue
             self.store.update("messages", q["id"], kind=q["kind"] + "/handled")
