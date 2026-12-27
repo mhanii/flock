@@ -11,8 +11,8 @@ from unittest import mock
 
 from flock.adapters import invoke, registry, streams
 from flock.budget.quota import Quota
-from flock.common import config, git, paths
-from flock.control import handoff, mail
+from flock.common import config, gate, git, paths
+from flock.control import engine, github_bus, handoff, mail, plan as plans, size as sizes, worktrees
 from flock.control.store import Store
 from flock.guards import secrets
 from flock.verify import context, repo_map
@@ -255,6 +255,193 @@ class InstalledSkills(TeamTest):
         off = self.tools_off()
         self.assertNotIn("Skill", off)
         self.assertLessEqual({"Workflow", "ReportFindings"}, off)
+
+
+class Reopened(TeamTest):
+    def test_a_job_reopened_while_its_supervisor_is_alive_goes_on(self):
+        """A reminder keeps the supervisor alive after `flk stop`. The task said running, nobody was on it, and the job ended as failed."""
+        self.agents({"match": "Task: a", "times": 1, "sleep": 60, "reply": reply()}, {"match": "Task: a", "write": {"a.txt": "x"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        mail.add_timer(self.store, run_id=None, to="human", text="mira", delay_s=3600)
+        eng = self.start_engine()
+        self.wait(lambda: self.store.find_task(self.store.last_run()["id"], "a")["session_id"])
+        self.session.stop()
+        self.wait(lambda: not any(k.startswith("task:") for k in eng.jobs), what="its agent to end")
+        self.session.resume()
+        self.question("merge")
+        self.assertEqual(self.on_branch("a.txt"), "x")
+
+
+class Answers(TeamTest):
+    def test_an_option_that_sounds_like_later_is_an_answer(self):
+        """The question was opened again each time, for ever."""
+        ask = reply("question", question={"text": "¿Se guarda antes o después de avisar?", "options": ["antes", "después"]})
+        self.agents({"match": "human: después", "write": {"a.txt": "x"}, "reply": reply()}, {"match": "Task: a", "reply": ask})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("worker")
+        self.session.answer("2")
+        self.wait(lambda: self.status("a") == "done", timeout=10, what="the answer to arrive")
+
+
+class Budget(TeamTest):
+    def test_only_a_no_ends_the_job(self):
+        """'sí, sigue' is not one of the short answers that Flock knows, and it cancelled everything."""
+        run_id = self.session.start("x", plan=plan(task("a")), budget=1)
+        self.store.insert("turns", ts=time.time(), run_id=run_id, kind="worker", billing="api", usd=2)
+        self.start_engine()
+        first = self.question("budget")["id"]
+        self.session.answer("sí, sigue")
+        again = self.wait(lambda: next((q for q in mail.open_questions(self.store) if q["id"] != first), None), timeout=5, what="the question again")
+        self.assertEqual((again["kind"], self.store.run(run_id)["status"]), ("budget", "running"))
+        self.session.answer("parar")
+        self.wait(lambda: self.store.run(run_id)["status"] == "cancelled")
+
+
+class Stopped(TeamTest):
+    def cancelled(self) -> None:
+        eng = self.start_engine()
+        self.wait(lambda: self.store.last_run()["finished_at"], what="the person to stop it")
+        self.wait(lambda: not eng.jobs or self.store.last_run()["status"] != "cancelled", what="everything to end")
+        self.assertEqual((self.store.last_run()["status"], mail.open_questions(self.store)), ("cancelled", []))
+
+    def test_a_job_stopped_during_the_last_checks_stays_stopped(self):
+        """The checks of a pack take minutes. Then it asked to merge a job that had been cancelled."""
+        self.session.start("x", plan=plan(task("a")))
+        with mock.patch.object(engine.Engine, "_packs_on_the_whole", lambda *_: self.session.stop() or True):
+            self.cancelled()
+
+    def test_a_plan_that_arrives_after_stopping_does_not_start_the_job(self):
+        self.session.start("x", level="L2")
+        check = plans.check
+        with mock.patch.object(plans, "check", lambda *a, **k: self.session.stop() and check(*a, **k)):
+            self.cancelled()
+
+
+class CancelledTask(TeamTest):
+    def test_what_is_cancelled_while_it_is_being_integrated_is_not_delivered(self):
+        merge = worktrees.merge
+
+        def slow(into, branch, message):
+            files = merge(into, branch, message)
+            if branch.endswith("/b"):  # The checks of the whole run now, and the person does not want it any more.
+                self.session.cancel_task("b")
+            return files
+        self.session.start("x", plan=plan(task("a"), task("b", after=["a"])))
+        with mock.patch.object(worktrees, "merge", slow):
+            self.start_engine()
+            text = self.question("merge")["text"]
+        self.assertIn("b: SIN TERMINAR", text)
+        self.assertEqual(git.out(self.repo, "ls-tree", "--name-only", self.store.last_run()["branch"]).split(), ["README.md", "a.txt"])
+
+
+class LostMail(TeamTest):
+    def test_a_supervisor_that_dies_before_the_agent_starts_does_not_lose_its_mail(self):
+        """With a conversation from before, the message was marked as read, and nobody had read it."""
+        run_id = self.session.start("x", plan=plan(task("a")))
+        a = self.store.find_task(run_id, "a")
+        self.store.update("tasks", a["id"], status="running", session_id="de-antes", session_account="uno", started_at=time.time(), step="")
+        self.session.send("a", "cambia el puerto")
+        mail.take(self.store, run_id, "a")
+        self.idle_engine().recover()
+        self.assertEqual([m["text"] for m in mail.pending(self.store, run_id, "a")], ["cambia el puerto"])
+
+
+class MailAfterAnError(TeamTest):
+    def test_an_internal_error_before_the_agent_starts_does_not_lose_its_mail(self):
+        self.agents({"match": r"\(continued\)(?s:.*)pon y", "write": {"y.txt": "y"}, "reply": reply()}, {"match": "Task: a", "write": {"a.txt": "x"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.question("merge")
+        with mock.patch.object(invoke, "invoke", side_effect=OSError("No space left on device")):
+            self.session.send("a", "pon y")
+            self.question("stalled")
+        self.session.answer("reintentar")
+        self.question("merge")
+        self.assertIn("y.txt", git.out(self.repo, "ls-tree", "--name-only", self.store.last_run()["branch"]).split())
+
+
+class DeathBetweenTwoWrites(TeamTest):
+    """The process can die at any point. SystemExit stands for that: nothing after it runs."""
+
+    def dies(self, what: str, action, *args) -> None:
+        with mock.patch.object(mail, what, side_effect=SystemExit), self.assertRaises(SystemExit):
+            action(*args)
+
+    def test_nothing_waits_for_a_question_that_was_never_asked(self):
+        run_id, eng = self.session.start("x", plan=plan(task("a"))), self.idle_engine()
+        a = self.store.find_task(run_id, "a")
+        self.dies("ask_human", eng._pause, a, "stalled", "algo", ["reintentar"])
+        self.assertEqual(self.status("a"), "pending")
+        self.dies("alert", eng._gate_failed, a, gate.result("guard", "ABORT", "una clave"))
+        self.assertEqual(self.status("a"), "pending")
+        self.dies("ask_human", eng._ask_merge, self.store.run(run_id))
+        self.assertEqual(self.store.run(run_id)["status"], "running")
+        self.store.update("runs", run_id, status="planning")
+        self.dies("ask_human", eng.accept_plan, self.store.run(run_id), plan(task("b")), [])
+        self.assertEqual(self.store.run(run_id)["status"], "planning")
+
+
+class DeathWhileAnswering(TeamTest):
+    def test_an_answer_that_was_not_applied_is_read_again(self):
+        run_id, eng = self.session.start("x", plan=plan(task("a"))), self.idle_engine()
+        self.store.update("runs", run_id, status="awaiting_plan")
+        mail.ask_human(self.store, run_id=run_id, kind="plan", text="¿Vale?")
+        self.session.answer("ok")
+        with mock.patch.object(eng, "_answer_plan", side_effect=SystemExit), self.assertRaises(SystemExit):
+            eng._apply_answers()
+        self.idle_engine()._apply_answers()
+        self.assertEqual(self.store.run(run_id)["status"], "running")
+
+
+class LateAnswer(TeamTest):
+    def test_an_answer_given_as_the_supervisor_closes_is_applied(self):
+        """`flk answer` still sees it alive and starts no other."""
+        run_id, serve, times = self.session.start("x", plan=plan(task("a"))), engine.Engine.serve, []
+
+        def closing(eng):
+            serve(eng)
+            times.append(1)
+            if len(times) == 1:
+                self.session.answer("fusionar")
+        with mock.patch.object(engine.Engine, "serve", closing):
+            self.session.supervise()
+        self.assertEqual(self.store.run(run_id)["status"], "merged")
+
+
+class NewBus(TeamTest):
+    def test_the_first_message_of_a_repo_without_issues_is_not_history(self):
+        github_bus.poll(self.store, self.repo, "mio", [])
+        github_bus.poll(self.store, self.repo, "mio", [{
+            "node_id": "n1", "number": 1, "title": "t", "body": "to: human\nfrom: web@otro\ntype: request\n\nhola", "user": {"login": "ana"}, "labels": [],
+            "author_association": "OWNER", "updated_at": "2026-12-24T10:01:00Z", "created_at": "2026-12-24T10:01:00Z"}])
+        self.assertEqual([m["text"] for m in self.store.all("SELECT text FROM messages")], ["hola (#1)"])
+
+
+class ChangeOfSize(TeamTest):
+    def setUp(self):
+        super().setUp()
+        self.run_id = self.session.start("x", single=task("cambio"))
+        sizes.write(self.store, self.run_id, size="small")
+
+    def test_the_question_of_a_task_that_goes_away_goes_with_it(self):
+        """It stayed open next to that of the plan, so `flk ok` did not know which one was meant."""
+        a = self.store.find_task(self.run_id, "cambio")
+        self.idle_engine()._pause(a, "worker", "¿rojo o azul?", ["rojo", "azul"])
+        self.session.set_size("full")
+        self.assertEqual((self.store.run(self.run_id)["status"], mail.open_questions(self.store)), ("planning", []))
+
+
+class ChangeOfSizeInPause(TeamTest):
+    def test_a_paused_job_stays_paused(self):
+        run_id = self.session.start("x", single=task("cambio"))
+        sizes.write(self.store, run_id, size="small")
+        self.session.pause()
+        self.session.set_size("full")
+        self.assertEqual(self.store.run(run_id)["status"], "paused")
+        with mock.patch.object(self.session, "ensure_supervisor", return_value=True):
+            self.session.resume()
+        self.assertEqual(self.store.run(run_id)["status"], "planning")
 
 
 class Guard(unittest.TestCase):

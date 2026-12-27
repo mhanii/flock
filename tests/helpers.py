@@ -60,6 +60,12 @@ class TeamTest(unittest.TestCase):
     def agents(self, *rules: dict) -> None:
         self.script.write_text(json.dumps(list(rules)), encoding="utf-8")
 
+    def idle_engine(self) -> engine.Engine:
+        """One that does nothing by itself."""
+        quota = Quota(self.session.config)
+        self.addCleanup(quota.close)
+        return engine.Engine(self.repo, self.session.config, self.store, quota)
+
     def start_engine(self) -> engine.Engine:
         quota = Quota(self.session.config)
         self.addCleanup(quota.close)
