@@ -193,6 +193,14 @@ class Terminal(unittest.TestCase):
         self.press("\x03")
         self.assertEqual(self.close(), 130)
 
+    def test_ctrl_d_at_a_question_leaves_like_ctrl_c(self):
+        (self.home / ".flock").mkdir()
+        (self.home / ".flock" / "config.toml").write_text('[accounts.uno]\ntool = "mock"\n')
+        self.open("run")
+        self.expect("¿Qué quieres construir?")
+        self.press("\x04")
+        self.assertEqual(self.close(), 130, "an error of Python ends with 1")
+
 
 if __name__ == "__main__":
     unittest.main()

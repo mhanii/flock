@@ -81,7 +81,7 @@ def work_table(config: dict) -> str:
     rows = []
     for kind, title in cfg.WORK.items():
         prefs = config["work"].get(kind, {})
-        usual = "todas las cuentas" if kind == "general" else "como General"
+        usual = "todas las cuentas" if kind == "general" else "mejor de otro proveedor" if kind == "review" else "como General"
         hard = "" if kind in ("plan", "review") else _chain(prefs.get("advanced", [])) or ui.paint("con más esfuerzo", "dim")
         then = "" if kind == "general" else "espera" if prefs.get("only") else "sigue con General"
         rows.append([title, _chain(prefs.get("normal", [])) or ui.paint(usual, "dim"), hard, then])
@@ -625,7 +625,8 @@ def run(section: str | None = None) -> None:
 def automatic(*, level: str | None, permission: str | None, chosen_packs: dict, only: list[str] | None) -> None:
     """flk config --yes: detect everything, ask nothing. Accounts that do not answer stay off."""
     data = cfg.read(paths.user_config())
-    accounts = {**detect.accounts(), **data.get("accounts", {})}
+    known = data.get("accounts", {})
+    accounts = {**detect.accounts(), **known}
     if only and (unknown := [n for n in only if n not in accounts]):
         raise ValueError(f"No encuentro estas cuentas: {', '.join(unknown)}. Detectadas: {', '.join(accounts) or 'ninguna'}")
     status = snapshot(accounts) if accounts else {}
@@ -636,9 +637,11 @@ def automatic(*, level: str | None, permission: str | None, chosen_packs: dict, 
     if not active:
         raise ValueError("No hay ninguna cuenta utilizable. Inicia sesión en alguna CLI y repite: flk config")
     data |= {"accounts": accounts, "permissions": permission or data.get("permissions", "auto"),
-             "autonomy": {"level": level or data.get("autonomy", {}).get("level", "L1")}}
+             "autonomy": {**data.get("autonomy", {}), "level": level or data.get("autonomy", {}).get("level", "L1")}}
     if not data.get("work", {}).get("general"):
         data.setdefault("work", {})["general"] = {"normal": [suggested(n, accounts[n], status[n]["models"]) for n in active]}
+    for name in (n for n in active if n not in known):
+        join_general(data, name, {name: status[name]["models"]})
     _write(data)
     for name, variant in chosen_packs.items():
         pack_admin.enable(name, "off") if variant == "off" else pack_admin.install(name, variant)
