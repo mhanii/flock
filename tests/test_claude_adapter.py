@@ -41,3 +41,9 @@ class Stream(unittest.TestCase):
     def test_a_limit_that_ended_is_forgotten(self):
         self.assertIsNone(parse(limit("rejected", "five_hour", 100), limit("allowed", "five_hour", 900)).resets_at)
         self.assertIsNone(parse(limit("rejected", "five_hour", 100), limit("rejected")).resets_at, "too many requests at once, which has no date")
+
+    def test_an_error_that_a_later_turn_overcame_does_not_count(self):
+        """When a background subagent ends, Claude Code goes on by itself and prints a second result."""
+        out = parse(ended("API Error: 529 Overloaded", 529), ended("final answer"))
+        self.assertEqual((out.text, out.error, out.status), ("final answer", "", 0))
+        self.assertEqual(parse(ended("waiting"), ended("API Error: 529 Overloaded", 529)).status, 529, "but the last one does")

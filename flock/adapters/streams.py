@@ -221,6 +221,7 @@ class Claude(Stream):
                 fresh, read, wrote, output = (sum(m.get(k) or 0 for m in models) for k in (
                     "inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens"))
                 self.out.usage.with_helpers = fresh + read + wrote, read, output
+            self.out.error, self.out.status = "", 0  # It goes on when a background subagent ends, with one more result: the last one counts.
             if e.get("is_error"):
                 self.out.error = str(e.get("errors") or e.get("result") or e.get("subtype") or "turn failed")
                 self.out.status = e.get("api_error_status") or 0
