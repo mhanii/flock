@@ -63,6 +63,8 @@ def _decode(row: sqlite3.Row) -> dict:
 
 
 class Store:
+    UNQUEUED = "Quitado de la cola"  # The summary of a job that never began.
+
     def __init__(self, root: Path):
         self.root = Path(root)
         folder = paths.state_dir(self.root)
@@ -142,7 +144,8 @@ class Store:
         return self.one(f"SELECT * FROM runs WHERE status IN ({marks}) ORDER BY created_at DESC LIMIT 1", *ACTIVE_RUN)
 
     def last_run(self) -> dict | None:
-        return self.active_run() or self.one("SELECT * FROM runs WHERE status!='queued' ORDER BY created_at DESC LIMIT 1")
+        """The open job or, without one, the last that began. One that was taken out of the queue never did."""
+        return self.active_run() or self.one("SELECT * FROM runs WHERE status!='queued' AND summary IS NOT ? ORDER BY created_at DESC LIMIT 1", self.UNQUEUED)
 
     def queue(self) -> list[dict]:
         """Jobs that wait for the open one to end, in order."""

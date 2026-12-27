@@ -73,6 +73,23 @@ class Cli(TeamTest):
         self.flk("accounts", "remove", "dos")
         self.assertEqual(config.load()["work"]["data"]["advanced"], [])
 
+    def test_models_and_queue_say_what_is_missing(self):
+        self.assertIn("No existe la cuenta 'nadie'", self.flk("models", "nadie", code=1))
+        self.flk("accounts", "disable", "uno")
+        self.assertIn("flk accounts enable uno", self.flk("models", "uno"))
+        self.flk("accounts", "disable", "dos")
+        self.assertIn("No hay cuentas activas", self.flk("models"))
+        self.assertIn("No hay nada en cola", self.flk("queue", "first"))
+        first = self.session.start("abierto", plan=plan(task("a")))
+        waits = self.session.start("espera", plan=plan(task("b")))
+        self.assertIn("flk queue first TRABAJO", self.flk("queue", "first", code=1))
+        self.flk("queue", "remove", waits)
+        self.session.stop()
+        self.assertEqual(self.store.last_run()["id"], first, "one that never began is not the last job")
+        self.flk("resume")
+        self.assertEqual(self.store.run(first)["status"], "running")
+        self.session.stop()
+
     def test_a_task_can_be_corrected_before_approving_the_plan(self):
         config.update(paths.user_config(), {"work": {"frontend": {"advanced": ["dos/mock@high"]}}})
         self.agents({"match": "Goal:", "reply": plan(task("a"))}, {"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
