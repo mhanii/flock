@@ -32,10 +32,19 @@ _MODEL = re.compile(
     r"selected\s+model\b.{0,90}may\s+not\s+exist", re.I)
 _RETRY = re.compile(
     r"(?:retry[-_\s]*after\s*[:=]?\s*|try\s+again\s+in\s+|resets?\s+in\s+)((?:\d+(?:\.\d+)?\s*[a-z]*\s*)+)", re.I)
+_UNTIL = re.compile(r"try\s+again\s+at\s+(?:([a-z]{3})\s+(\d{1,2})[a-z]{2},\s+(\d{4})\s+)?(\d{1,2}:\d{2}\s+[ap]m)", re.I)
 _PART = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|milli|d|h|m|s)?", re.I)
 
 
-def retry_after(text: str) -> float | None:
+def retry_after(text: str, now: float | None = None) -> float | None:
+    if match := _UNTIL.search(text):  # Codex: a local time, without its date if it is today.
+        now = now or time.time()
+        month, day, year, clock = match.groups()
+        date = f"{month} {day} {year}" if month else time.strftime("%b %d %Y", time.localtime(now))
+        try:  # The next minute, because it does not say the seconds.
+            return max(1.0, time.mktime(time.strptime(f"{date} {clock}", "%b %d %Y %I:%M %p")) + 60 - now)
+        except ValueError:
+            return None
     match = _RETRY.search(text)
     if not match:
         return None
@@ -204,11 +213,14 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         error_kind = "quota" if parsed.status in (402, 429) else _classify(error + "\n" + stderr[-1500:])
     elif error_kind == "timeout":
         error = f"Sin terminar tras {io.human_duration(turn.timeout_s)}"
+    wait = None
+    if error_kind == "quota":
+        wait = parsed.resets_at - time.time() if parsed.resets_at else retry_after(error)
     return TurnResult(
         ok=error_kind == "none", text=parsed.text,
         data=parsed.structured or (io.find_json_object(parsed.text) if turn.schema else None),
         session_id=parsed.session_id, usage=parsed.usage, duration_s=time.monotonic() - start, exit_code=code,
-        error_kind=error_kind, error=error, retry_after_s=retry_after(error) if error_kind == "quota" else None,
+        error_kind=error_kind, error=error, retry_after_s=wait,
         wrong_model=error_kind == "unknown" and bool(_MODEL.search(error)))
 
 

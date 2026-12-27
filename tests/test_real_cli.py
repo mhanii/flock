@@ -108,6 +108,12 @@ class Codex(Refused, RealCli, unittest.TestCase):
             'wire_api = "responses"\nenv_key = "FAKE_KEY"\nrequest_max_retries = 1\nstream_max_retries = 1\n')
         return {"CODEX_HOME": str(self.home), "FAKE_KEY": KEY}
 
+    def test_a_used_up_subscription_says_until_when(self):
+        for wait in (3000, 300_000):  # Within the day it only says the time.
+            result = self.refused({"type": "usage_limit_reached", "message": "x", "plan_type": "plus", "resets_at": int(time.time() + wait)})
+            self.assertEqual(result.error_kind, "quota", result.error)
+            self.assertAlmostEqual(result.retry_after_s, wait, delta=90, msg=result.error)
+
 
 class Grok(RealCli, unittest.TestCase):
     tool = "grok"
@@ -149,6 +155,7 @@ class Claude(Refused, RealCli, unittest.TestCase):
         for claim in ("five_hour", "seven_day"):
             result = self.limited(claim, 7500)
             self.assertEqual(result.error_kind, "quota", result.error)
+            self.assertAlmostEqual(result.retry_after_s, 7500, delta=60, msg="the account rests until the provider says")
 
     def test_an_api_account_without_credit_is_noticed(self):
         result = self.refused({"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API."}, 400)

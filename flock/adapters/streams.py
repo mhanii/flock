@@ -38,6 +38,7 @@ class Parsed:
     usage: Usage = field(default_factory=Usage)
     error: str = ""
     status: int = 0  # The HTTP code behind the error, if the CLI says it. Its words change from one version to the next.
+    resets_at: float | None = None  # When the used-up limit starts again, if the CLI says it apart from the error.
 
 
 def _detail(args) -> str:
@@ -196,6 +197,9 @@ class Claude(Stream):
             for name, call in (e.get("tool_call") or {}).items():
                 if isinstance(call, dict):
                     return f"{name.removesuffix('ToolCall')}: {_detail(call.get('args'))}"
+        if kind == "rate_limit_event":
+            limit = e.get("rate_limit_info") or {}
+            self.out.resets_at = limit.get("resetsAt") if limit.get("status") == "rejected" else None
         if kind == "result":
             if isinstance(e.get("result"), str) and e["result"]:
                 self.out.text = e["result"]

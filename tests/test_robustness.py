@@ -26,6 +26,14 @@ class Turns(unittest.TestCase):
         self.assertAlmostEqual(invoke.retry_after("try again in 1m 30.5s"), 90.5)
         self.assertEqual(invoke.retry_after("resets in 2 days 3 hours"), 183600)
 
+    def test_a_wait_until_a_time_is_understood(self):
+        """Codex 0.180 says when with a local time, without the date if it is today."""
+        now = time.mktime((2026, 12, 27, 13, 0, 0, 0, 0, -1))
+        self.assertEqual(invoke.retry_after("purchase more credits or try again at 3:11 PM.", now), 2 * 3600 + 12 * 60)
+        self.assertEqual(invoke.retry_after("or try again at Dec 28th, 2026 12:26 AM.", now), 11 * 3600 + 27 * 60)
+        self.assertEqual(invoke.retry_after("or try again at 12:59 PM.", now), 1, "it has just passed")
+        self.assertIsNone(invoke.retry_after("try again at 99:99 PM", now))
+
     def test_an_event_that_cannot_be_read_does_not_hang_the_agent(self):
         """Nobody empties the pipe if the reader dies, so the agent stops writing and waits until the time limit."""
         def broken(step):
