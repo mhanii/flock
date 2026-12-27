@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import copy
-import json
+import itertools
 from pathlib import Path, PureWindowsPath
 import re
+import shutil
+import sys
 import tomllib
 
 from flock.common import git, io, paths
+from flock.common.toml_edit import dumps, edit, same
 
 HEADER = "Configuración de Flock. Cámbiala con: flk config"
 LEVELS = ("L0", "L1", "L2", "L3")
@@ -292,48 +295,23 @@ def validate(config: dict) -> list[str]:
 
 
 # ------------------------------------------------------------------ writing
-_BARE = re.compile(r"^[A-Za-z0-9_-]+$")
-
-
-def _key(name: str) -> str:
-    return name if _BARE.match(name) else json.dumps(name, ensure_ascii=False)
-
-
-def _value(v) -> str:
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if isinstance(v, (int, float)):
-        return repr(v)
-    if isinstance(v, str):
-        return json.dumps(v, ensure_ascii=False)
-    if isinstance(v, list):
-        return "[" + ", ".join(_value(i) for i in v) + "]"
-    if isinstance(v, dict):
-        return "{ " + ", ".join(f"{_key(k)} = {_value(i)}" for k, i in v.items()) + " }"
-    raise TypeError(f"No se puede escribir {type(v).__name__} en TOML")
-
-
-def dumps(data: dict, prefix: str = "") -> str:
-    lines, tables = [], []
-    for key, value in data.items():
-        if value is None:
-            continue
-        name = f"{prefix}.{_key(key)}" if prefix else _key(key)
-        if isinstance(value, dict) and key != "env":
-            tables.append(f"\n[{name}]\n{dumps(value, name)}" if any(
-                not isinstance(v, dict) for v in value.values()) or not value else dumps(value, name))
-        elif isinstance(value, list) and value and all(isinstance(i, dict) for i in value):
-            tables += [f"\n[[{name}]]\n{dumps(i, name)}" for i in value]
-        else:
-            lines.append(f"{_key(key)} = {_value(value)}")
-    return "\n".join([*lines, *(t.rstrip("\n") for t in tables)]) + "\n"
-
-
 def save(path: Path, data: dict, header: str = "") -> None:
-    text = dumps(data)
-    if tomllib.loads(text) != json.loads(json.dumps(data)):
+    """What a person wrote in the file stays as it is, except for what changes. `header` is only for a new file."""
+    path = Path(path).resolve()
+    old = path.read_bytes().decode("utf-8") if path.is_file() else ""  # read_text would change the ends of line.
+    mark = "\ufeff" if old.startswith("\ufeff") else ""
+    if old.removeprefix(mark).strip():
+        if (text := edit(old.removeprefix(mark), data)) is not None:
+            io.atomic_write_text(path, mark + text)
+            return
+    text = dumps(data).lstrip("\n")
+    if not same(tomllib.loads(text), data):
         raise ValueError("La configuración no se puede guardar sin pérdidas")
-    io.atomic_write_text(Path(path).resolve(), (f"# {header}\n" if header else "") + text.lstrip("\n"))
+    if old.strip():
+        copies = (path.with_name(f"{path.name}.bak{n or ''}") for n in itertools.count())
+        shutil.copy2(path, backup := next(c for c in copies if not c.exists()))
+        print(f"No se han podido conservar los comentarios de {path}. Como estaba antes: {backup}", file=sys.stderr)
+    io.atomic_write_text(path, (f"# {header}\n" if header else "") + text)
 
 
 def update(path: Path, changes: dict, header: str = "") -> dict:
