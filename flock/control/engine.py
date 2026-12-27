@@ -961,7 +961,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
             self._gate_failed(task, gate.result("merge", "FAIL", "Quedan conflictos sin resolver", issues=[
                 gate.issue("merge.markers", "The file still has conflict markers", file=f) for f in left]))
             return
-        if not git.changed_files(tree, base):
+        if not git.changed_files(tree, base) and not git.buried(tree, base):
             may_be_empty = "1" in (self.store.meta(f"merged:{task_id}"), self.store.meta(f"optional:{task_id}"))
             if may_be_empty or task["attempt"]:
                 self._done(task)  # It only had to answer, or it insists that nothing is missing.

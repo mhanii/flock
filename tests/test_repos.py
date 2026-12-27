@@ -200,3 +200,45 @@ class Hooks(TeamTest):
         git.run(self.repo, "merge", "--no-verify", "-q", "--no-edit", run["branch"])
         self.session.merge()
         self.assertEqual(self.store.last_run()["status"], "merged")
+
+
+class RepositoryLayouts(TeamTest):
+    def other(self, name: str = "other", text: str = "hola\n") -> Path:
+        """Another repository, with one file."""
+        folder = self.tmp / name
+        folder.mkdir()
+        git.run(folder, "init", "-q", "-b", "main")
+        (folder / "a.txt").write_text(text, encoding="utf-8")
+        git.commit_all(folder, "inicio")
+        return folder
+
+    def with_submodule(self) -> None:
+        git.run(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(self.other()), "libs/other")
+        git.commit_all(self.repo, "submódulo")
+
+    def rules(self, tree: Path) -> list[str]:
+        return [i["rule"] for i in gates.guard(tree, "HEAD", {}, git.changed_files(tree, "HEAD"))["issues"]]
+
+    def test_what_is_written_in_a_submodule_does_not_vanish(self):
+        """A new worktree has its folder empty. Git does not see what is put there, and the task ended as done without it."""
+        self.with_submodule()
+        self.agents({"match": "Task: a", "write": {"libs/other/new.txt": "trabajo\n"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        self.start_engine()
+        self.assertIn("guard.submodule libs/other", self.question("stalled")["text"])
+
+    def test_a_commit_that_only_exists_in_a_submodule_is_not_delivered(self):
+        """It goes away with the folder of the task, and the person was left with a number that leads nowhere."""
+        self.with_submodule()
+        inner = self.repo / "libs" / "other"
+        self.assertEqual(self.rules(self.repo), [])
+        (inner / "__pycache__").mkdir()
+        (inner / "__pycache__" / "a.pyc").write_text("x", encoding="utf-8")
+        hooks.exclude_runtime_files(self.repo)
+        self.assertEqual(self.rules(self.repo), [])
+        (inner / "a.txt").write_text("otra cosa\n", encoding="utf-8")
+        self.assertEqual(self.rules(self.repo), ["guard.submodule"])
+        git.run(inner, *git.identity(inner), "commit", "-qam", "mío")
+        self.assertEqual(self.rules(self.repo), ["guard.submodule"])
+        git.run(inner, "update-ref", "refs/remotes/origin/main", "HEAD")  # As a push does.
+        self.assertEqual(self.rules(self.repo), [])

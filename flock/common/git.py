@@ -76,6 +76,23 @@ def changed_files(cwd: Path, base: str) -> list[str]:
     return sorted({p for p in (*tracked, *untracked) if p})
 
 
+def buried(cwd: Path, base: str) -> list[str]:
+    """Submodules with work that would go away with this folder: a commit here only keeps the number of a commit of theirs.
+    In one that was not brought, which is how they are in a new worktree, Git does not even see the files."""
+    found, rules = [], ["--exclude-standard", "-X", str(Path(out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info" / "exclude")]
+    for row in run(cwd, "ls-files", "--stage", "-z").stdout.split("\0"):
+        folder = cwd / (name := row.partition("\t")[2])
+        if not row.startswith("160000 ") or not folder.is_dir():
+            continue
+        if not (folder / ".git").exists():
+            lost = any(folder.iterdir())
+        elif not (lost := not ok(folder, "diff", "--quiet", "HEAD") or bool(out(folder, "ls-files", "--others", *rules))):
+            now = head(folder)
+            lost = now != run(cwd, "rev-parse", "-q", "--verify", f"{base}:{name}", check=False).stdout.strip() and bool(out(folder, "rev-list", "-1", now, "--not", "--remotes"))
+        found += [name] if lost else []
+    return found
+
+
 def snapshot_diff(cwd: Path, base: str, *paths: str, context: int = 3) -> str:
     """Diff against base with untracked files included. Only marks them as intent-to-add."""
     # A repository inside this one is listed as a folder. One without commits makes Git refuse, now or at the diff, and all the rest is not seen.
