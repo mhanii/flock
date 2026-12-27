@@ -20,7 +20,7 @@ const SIZES = { small: ["Pequeño", "Cambio pequeño: un agente y dos vueltas co
 const KINDS = { general: "General", frontend: "Frontend", backend: "Backend", data: "Datos", tests: "Pruebas", docs: "Documentación" };
 const DIFFICULTY = { normal: "Normal", advanced: "Avanzado" };
 const TITLES = { plan: "Aprueba el plan", direction: "Elige la dirección visual", merge: "Listo para fusionar", budget: "Presupuesto agotado", worker: "Un agente te pregunta",
-  delivery: "Revisa esta entrega", stalled: "Un agente está atascado", alert: "Alerta" };
+  delivery: "Revisa esta entrega", stalled: "Un agente está atascado", alert: "Alerta", lesson: "Aprender de tu corrección" };
 const OPEN = ["planning", "awaiting_plan", "running", "review"];
 
 let state = null;
@@ -160,7 +160,7 @@ function need(q) {
     h("div", { class: "row" }, options.map((option, n) =>
       h("button", { type: "button", class: n === 0 ? "main" : null, onclick: () => reply(option) }, option[0].toUpperCase() + option.slice(1)))),
     h("form", { onsubmit: (e) => { e.preventDefault(); const text = (drafts.get(id) || "").trim(); if (text) reply(text); } },
-      field(id, "Respuesta", ["merge", "plan", "direction"].includes(q.kind) ? "O escribe qué cambiarías" : "O responde con tus palabras"),
+      field(id, "Respuesta", ["merge", "plan", "direction"].includes(q.kind) ? "O escribe qué cambiarías" : q.kind === "lesson" ? "O escribe la regla con tus palabras" : "O responde con tus palabras"),
       h("button", {}, "Enviar")));
 }
 

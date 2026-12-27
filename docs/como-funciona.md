@@ -189,6 +189,26 @@ hasta que la confirmes con `flk ack`.
 Todo se reúne en una rama aparte, donde se ha probado en conjunto. `flk merge` la lleva a la tuya. Si tienes cambios sin guardar
 en los mismos archivos, o si hay un conflicto, no toca nada y te lo dice.
 
+## 9. Aprender de lo que corriges
+
+Al cerrar un trabajo, Flock reúne lo que dijiste para cambiar el resultado y lo que retocaste a mano en los archivos del trabajo anterior. Si no hubo
+correcciones, no gasta nada. Si las hubo, un modelo propone una regla con su motivo, dos como mucho, y tú decides: `guardar`, `no guardar` o escribirla con
+tus palabras. Sin tu sí no se guarda ninguna.
+
+- **Mejor una comprobación que una frase.** Si el fallo se ve en una línea de un archivo, la regla lleva un patrón que comprueba el código, sin gastar tokens.
+  Antes de proponértelo se prueba: debe encontrar lo que rechazaste y dejar pasar lo que aceptaste. Si no, la regla se queda en frase.
+- **Las reciben todos:** quien planifica, quien propone el diseño, los agentes y la revisión final.
+- **Tu petición manda.** Si un agente insiste tras dos avisos, quizá porque esta vez has pedido otra cosa, la regla deja de bloquear y te lo dice antes de fusionar.
+- **Son diez como máximo.** Una lista larga empeora a los agentes. Se guardan en `.flock`, dentro del proyecto y fuera de Git.
+
+```bash
+flk learn             # las reglas y las propuestas que esperan
+flk learn now         # mira ya el último trabajo, con lo que has cambiado a mano desde que lo fusionaste
+flk learn remove 2
+```
+
+Para apagarlo: `learn = false` en `[context]`.
+
 ## Dónde se ahorra
 
 | Mecanismo | Por qué ahorra |
