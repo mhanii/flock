@@ -31,7 +31,7 @@ def guard(worktree: Path, base: str, task: dict, changed: list[str],
         path = worktree / name
         if path.is_file() and path.stat().st_size > max_file_mb * 1e6:
             verdict = verdict if verdict == "ABORT" else "FAIL"
-            issues.append(gate.issue("guard.large_file", f"{path.stat().st_size / 1e6:.0f} MB: no pertenece al repo",
+            issues.append(gate.issue("guard.large_file", f"{path.stat().st_size / 1e6:.3g} MB: no pertenece al repo",
                                      file=name, fix_hint="Delete it or add it to .gitignore."))
     outside = [f for f in changed if not scope.allowed(f, task.get("scope") or [])]
     if outside:

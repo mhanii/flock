@@ -122,7 +122,7 @@ def save_work(kind: str, level: str, routes: list[str] | None, only: bool | None
             prefs["only"] = True
     if not any(prefs.get(k) for k in cfg.DIFFICULTY):
         del data["work"][kind]
-    elif kind not in cfg.compose(data)["kinds"] and kind not in cfg.OWN_WORK:
+    elif kind not in cfg.compose(data)["kinds"] and kind not in cfg.OWN_WORK and kind not in cfg.profile_kinds():
         data.setdefault("kinds", {})[kind] = False  # Only this project has it. In the others the name is known, and off.
     _write(data)
 
