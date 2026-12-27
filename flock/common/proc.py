@@ -165,6 +165,15 @@ def _marked(mark: str) -> list[int]:
     return found
 
 
+def mark_of(pid: int) -> str:
+    """The mark of a child, to find later what it leaves behind. Empty where there is no /proc."""
+    try:
+        env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except OSError:
+        return ""
+    return next((e.decode() for e in env if e.startswith(f"{_MARK}=".encode())), "")
+
+
 def kill_marked(mark: str, grace: float = 0.5) -> None:
     for sig, wait in ((signal.SIGTERM, grace), (getattr(signal, "SIGKILL", signal.SIGTERM), 1.0)):
         deadline, told = time.monotonic() + wait, set()

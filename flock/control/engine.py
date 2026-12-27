@@ -204,6 +204,8 @@ class Engine(Sizing, Directing):
             if t["pid"] and not proc.WINDOWS and t["status"] == "running" and proc.alive(t["pid"]):
                 proc.kill_group(t["pid"])  # On Windows the job object already ended it.
             if t["status"] == "running":
+                if mark := self.store.meta(f"mark:{t['id']}"):  # What it left in the background, even if the agent itself has ended.
+                    proc.kill_marked(mark)
                 if not t["session_id"] or not t["step"]:  # It had not begun: a conversation from before knows nothing of this mail.
                     self.store.execute("UPDATE messages SET delivered_at=NULL WHERE run_id=? AND recipient=? AND delivered_at>=?",
                                        run["id"], t["key"], t["started_at"] or 0)
@@ -781,7 +783,7 @@ class Engine(Sizing, Directing):
                     timeout_s=float(self.config["limits"]["task_timeout_m"]) * 60,
                     log_path=self._logs(run["id"], task["key"]) / f"{int(time.time())}.log"),
                 escalated=bool(task["escalated"]), stop=job.stop, on_session=on_session,
-                on_start=lambda pid: self.store.update("tasks", task_id, pid=pid),
+                on_start=lambda pid: self._began(task_id, pid),
                 on_step=lambda step: self.store.update("tasks", task_id, step=step, step_at=time.time()))
         except Exception:
             if not sessions:
@@ -797,6 +799,10 @@ class Engine(Sizing, Directing):
         if not sessions:
             mail.put_back(self.store, inbox)
         self._turn_failed(task, result, job.why)
+
+    def _began(self, task_id: str, pid: int) -> None:
+        self.store.update("tasks", task_id, pid=pid)
+        self.store.meta(f"mark:{task_id}", proc.mark_of(pid))
 
     def _turn_failed(self, task: dict, result: invoke.TurnResult, why: str) -> None:
         kind = result.error_kind

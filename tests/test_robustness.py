@@ -808,3 +808,21 @@ class Subagents(TeamTest):
         self.assertEqual(turn((30, 0, 2))[:3], (30, 0, 2))
         self.assertEqual(turn((10, 0, 1), (230, 20, 20))[:3], (50, 0, 2))
         self.assertEqual(turn((10, 0, 1), (12, 0, 1))[:3], (10, 0, 1), "the CLI began to count again")
+
+
+@unittest.skipUnless(Path("/proc/self/environ").exists(), "Only Linux has /proc")
+class LeftByACrash(TeamTest):
+    def test_what_an_agent_left_running_ends_when_another_supervisor_continues(self):
+        """The supervisor died, the agent ended, and its server, in a session of its own, kept the port."""
+        run_id = self.session.start("x", plan=plan(task("a")))
+        a = self.store.find_task(run_id, "a")
+        child = proc.Child([sys.executable, "-c", "import subprocess, sys; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+                            "start_new_session=True, stdout=subprocess.DEVNULL).pid, flush=True)"], cwd=self.repo)
+        self.idle_engine()._began(a["id"], child.pid)
+        server = int(child.popen.stdout.readline())
+        child.popen.wait()
+        child.popen.stdout.close()
+        self.store.update("tasks", a["id"], status="running", started_at=time.time())
+        self.assertTrue(running(server))
+        self.idle_engine().recover()
+        self.assertFalse(running(server))
