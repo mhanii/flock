@@ -4,23 +4,27 @@ from __future__ import annotations
 from pathlib import Path
 import time
 
-from flock.common import gate, git, io
+from flock.common import config as cfg, gate, git, io
 from flock.guards import hooks, secrets
 from flock.verify import commands, scope
 from flock.verify.packs import Pack
 
-MAX_FILE_BYTES = 5_000_000
 
-
-def guard(worktree: Path, base: str, task: dict, changed: list[str]) -> dict:
+def guard(worktree: Path, base: str, task: dict, changed: list[str],
+          max_file_mb: float = cfg.DEFAULTS["limits"]["max_file_mb"]) -> dict:
     """Credentials, damaged accents, the shared contract, oversized files and scope. Takes well under a second."""
     start, issues, verdict = time.monotonic(), [], "PASS"
+    if inner := [n.rstrip("/") for n in changed if (worktree / n / ".git").exists() and not _submodule(worktree, base, n.rstrip("/"))]:
+        # First and alone: Git may refuse to compare a folder like this, and the rest is checked once it is solved.
+        return gate.result("guard", "FAIL", f"{len(changed)} archivo(s) cambiados", duration_s=time.monotonic() - start, issues=[
+            gate.issue("guard.nested_repo", "Es otro repositorio de Git: sus archivos no se guardarían", file=name,
+                       fix_hint="Delete the .git folder inside it and keep its files.") for name in inner])
     diff = git.snapshot_diff(worktree, base, context=0)
     for name, line in secrets.broken_text(diff)[:5]:
         verdict = "FAIL"
         issues.append(gate.issue("guard.encoding", "Accents were saved with the wrong encoding", file=name, line=line, fix_hint=(
             "Rewrite the damaged text as UTF-8. In PowerShell pass -Encoding utf8 when reading and writing.")))
-    for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(worktree, base)]:
+    for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(worktree, base, most=max_file_mb * 1e6)]:
         if hit["severity"] == "P0":
             verdict = "ABORT"
         issues.append(gate.issue("guard.secret", f"posible {hit['label']}", severity=hit["severity"],
@@ -30,14 +34,10 @@ def guard(worktree: Path, base: str, task: dict, changed: list[str]) -> dict:
             verdict = "ABORT"
             issues.append(gate.issue("guard.contract", "Solo un humano puede cambiar el contrato", file=name))
         path = worktree / name
-        if path.is_file() and path.stat().st_size > MAX_FILE_BYTES:
+        if path.is_file() and path.stat().st_size > max_file_mb * 1e6:
             verdict = verdict if verdict == "ABORT" else "FAIL"
-            issues.append(gate.issue("guard.large_file", f"{path.stat().st_size / 1e6:.0f} MB: no pertenece al repo",
+            issues.append(gate.issue("guard.large_file", f"{path.stat().st_size / 1e6:.3g} MB: no pertenece al repo",
                                      file=name, fix_hint="Delete it or add it to .gitignore."))
-        if (path / ".git").exists() and not _submodule(worktree, base, name.rstrip("/")):
-            verdict = verdict if verdict == "ABORT" else "FAIL"
-            issues.append(gate.issue("guard.nested_repo", "Es otro repositorio de Git: sus archivos no se guardarían", file=name.rstrip("/"),
-                                     fix_hint="Delete the .git folder inside it and keep its files."))
     outside = [f for f in changed if not scope.allowed(f, task.get("scope") or [])]
     if outside:
         verdict = verdict if verdict == "ABORT" else "FAIL"
@@ -71,7 +71,7 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
     restore_protected(worktree, base, task, changed, packs)
     changed = git.changed_files(worktree, base)
     on_gate("guard")
-    results.append(guard(worktree, base, task, changed))
+    results.append(guard(worktree, base, task, changed, config["limits"]["max_file_mb"]))
     if not gate.passed(results[-1]):
         return results
     on_gate("setup")
@@ -99,7 +99,8 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
                 return results
     # Those commands are code of the agent, and all that is in the folder now goes to Git.
     last = guard(worktree, base, task, git.changed_files(worktree, base))
-    return [*results, last] if last["verdict"] == "ABORT" else results
+    unseen = any(i["rule"] == "guard.nested_repo" for i in last["issues"])  # Its files have not been searched for credentials.
+    return [*results, last] if last["verdict"] == "ABORT" or unseen else results
 
 
 def pack_values(task: dict, changed: list[str], logs: Path) -> dict:

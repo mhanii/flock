@@ -17,7 +17,6 @@ const LEVELS = {
   L2: "Supervisado: solo te pregunta si algo se atasca", L3: "Autónomo: no pregunta hasta la fusión",
 };
 const SIZES = { small: ["Pequeño", "Cambio pequeño: un agente y dos vueltas como máximo"], full: ["Completo", "Proceso completo, con todos los revisores"] };
-const KINDS = { general: "General", frontend: "Frontend", backend: "Backend", data: "Datos", tests: "Pruebas", docs: "Documentación" };
 const DIFFICULTY = { normal: "Normal", advanced: "Avanzado" };
 const TITLES = { plan: "Aprueba el plan", direction: "Elige la dirección visual", merge: "Listo para fusionar", budget: "Presupuesto agotado", worker: "Un agente te pregunta",
   delivery: "Revisa esta entrega", stalled: "Un agente está atascado", alert: "Alerta" };
@@ -222,7 +221,7 @@ function detail(task) {
     id: `${field}-${task.key}`, onchange: (e) => act({ action: "change", key: task.key, [field]: e.target.value }, "Cambiado") },
     Object.entries(options).map(([value, text]) => h("option", { value, selected: task[field] === value }, text))));
   const facts = [
-    ["Trabajo", early ? null : KINDS[task.kind] + (task.difficulty === "advanced" ? " avanzado" : "")],
+    ["Trabajo", early ? null : (state.kinds[task.kind] || task.kind) + (task.difficulty === "advanced" ? " avanzado" : "")],
     ["Modelo", [task.account, task.model].filter(Boolean).join(" / ") + (task.escalated ? " (reforzado)" : "")],
     ["Archivos", task.scope.join(", ") || "todo el repositorio"],
     ["Verifica con", task.verify.map((c) => c.join(" ")).join("; ")],
@@ -241,7 +240,7 @@ function detail(task) {
     h("p", { class: "what" }, task.what),
     task.summary && h("p", {}, task.summary),
     task.reason && h("p", {}, task.reason),
-    early && h("div", { class: "picks" }, pick("Tipo de trabajo", "kind", KINDS), pick("Dificultad", "difficulty", DIFFICULTY)),
+    early && h("div", { class: "picks" }, pick("Tipo de trabajo", "kind", { [task.kind]: task.kind, ...state.kinds }), pick("Dificultad", "difficulty", DIFFICULTY)),
     h("dl", { class: "facts" }, facts.flatMap(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])),
     open && h("form", { onsubmit: send },
       h("div", { class: "talk" }, field(id, `Mensaje para ${task.key}`, `Escribe a ${task.key}`), h("button", {}, "Enviar")),

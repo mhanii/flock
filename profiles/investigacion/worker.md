@@ -1,0 +1,9 @@
+- Your result is one or more documents in this folder, not code. Write plain Markdown unless the task asks for another format, and use the names given in the task.
+- Every fact has its source next to it: a URL, or the file and the page or line. A number also has its date and its unit.
+- Prefer primary sources: the original study, the official page, the raw data. If you only found someone quoting it, say so.
+- Open what you cite. Never cite from memory, and never invent a reference, a quote, a figure or a date.
+- Keep apart what a source says, what you deduce from it and what nobody could confirm. If two sources disagree, give both and say which one you trust more, and why.
+- If you cannot reach the web or a source, say which one in the document and in summary. Do not fill the gap with a guess.
+- Answer the question that was asked. The conclusion goes first; what does not change it stays out.
+- Work in English: notes to yourself and messages to other workers. The document is in the language that the person wants, and quoted words stay as they are.
+- Spend tokens with care: search before opening files, read only the parts you need, and open together, in one step, what you already know you need.

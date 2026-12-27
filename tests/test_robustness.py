@@ -587,6 +587,11 @@ class AfterTheGuard(Repo):
             git.run(self.repo, "reset", "--hard", "-q")
         self.assertEqual([r["verdict"] for r in self.check("open('informe.txt', 'w')")], ["PASS", "PASS"])
 
+    def test_a_repo_that_the_tests_make_does_not_hide_its_files(self):
+        """Nobody has searched them for credentials, and Git would not keep them."""
+        last = self.check("import subprocess; subprocess.run(['git', 'init', '-q', 'web'], check=True); open('web/a.txt', 'w').write('ghp_' + 'a1B2' * 9)")[-1]
+        self.assertEqual((last["verdict"], [i["rule"] for i in last["issues"]]), ("FAIL", ["guard.nested_repo"]))
+
 
 class RepoInside(Repo):
     def nested(self, commit: bool) -> None:

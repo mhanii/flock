@@ -53,7 +53,7 @@ La marca es `dashboard/mark.svg` y se conserva. El diseño actual no es una refe
 questions: [{id, kind, type, sender, text, options, created_at}], last: {ts, kind, text}, spent, run: {id, title, status, level, created_at, finished_at, base_branch} | null}`.
 `here` es falso si la carpeta no está. `quota` es común: una entrada por cuenta con `account, enabled, windows: [{pool, window, used_pct, resets_at, stale}], breakers, error, max_parallel`.
 
-`GET /api/flow?id=ID[&run=RUN]`: el trabajo entero. `run, tasks, questions, queue, history, trials, events, spent, supervisor, now`. Cada tarea trae
+`GET /api/flow?id=ID[&run=RUN]`: el trabajo entero. `run, tasks, questions, queue, history, trials, events, spent, supervisor, now` y `kinds`, los tipos de trabajo del proyecto: `{nombre: título}`. Cada tarea trae
 `key, title, what, kind, difficulty, status, reason, step, summary, account, model, attempt, scope, depends_on, verify, usage, gates, started_at` y `lane`, sus tramos:
 `[{kind: "turn" | "check", start, end, outcome}]`. `trials` son los prototipos que se pueden probar: `{choice, name, chosen, url}`; se abren en otra pestaña o en un `iframe`.
 

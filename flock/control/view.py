@@ -5,7 +5,6 @@ It reads what the engine already keeps: the log of each turn, the checks and the
 from __future__ import annotations
 
 from collections import deque
-from pathlib import Path
 import shutil
 import sys
 import time
@@ -26,10 +25,10 @@ _SHOWN = ("gate", "done", "failed", "error", "nudge", "quota", "account", "confl
 _REPLY = {"done": ("Terminado", "green"), "question": ("Pregunta", "yellow"), "waiting": ("Espera a otro agente", "yellow"), "blocked": ("No puede seguir", "red")}
 
 
-def role(task: dict, root: Path) -> str:
+def role(task: dict, session: Session) -> str:
     """The role that the plan gave it or, without one, the kind of work."""
-    found = context.load_role(task["role"], root)
-    return found["title"] if found else cfg.WORK.get(task["kind"], cfg.WORK["general"])
+    found = context.load_role(task["role"], session.root)
+    return found["title"] if found else cfg.kind_title(session.config, task["kind"])
 
 
 def title(session: Session, run_id: str, lane: str) -> str:
@@ -39,7 +38,7 @@ def title(session: Session, run_id: str, lane: str) -> str:
         last = session.store.one("SELECT kind FROM chats WHERE run_id=? AND kind!='worker' ORDER BY id DESC LIMIT 1", run_id)
         return WHO.get(last["kind"] if last else "plan", "Flock").upper()
     task = session.store.find_task(run_id, lane)
-    return f"{role(task, session.root).upper()} · {task['key']}" if task else lane
+    return f"{role(task, session).upper()} · {task['key']}" if task else lane
 
 
 # ------------------------------------------------------------------ one agent
@@ -217,7 +216,7 @@ def team(session: Session, run_id: str, width: int) -> list[str]:
     for t in snap["tasks"]:
         words, style = console.STATUS[t["status"]]
         detail = t["step"] if t["status"] in ("running", "checking", "integrating") else t["summary"] if t["status"] == "done" else t["reason"]
-        lines += ["", io.clip(f"{role(t, session.root).upper()} · {t['key']}", width),
+        lines += ["", io.clip(f"{role(t, session).upper()} · {t['key']}", width),
                   "  " + ui.paint(io.clip(words + (f" · {t['account']}" if t["account"] else ""), width - 2), style)]
         if detail := ui.plain(detail).strip():
             lines.append("  " + ui.paint(io.clip(detail.splitlines()[0], width - 2), "dim"))

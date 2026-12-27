@@ -1,11 +1,14 @@
 """Validator for the JSON Schema subset used in schemas/. Keeps the core free of dependencies."""
 from __future__ import annotations
 
+import copy
 from functools import lru_cache
+import hashlib
 import json
+from pathlib import Path
 import re
 
-from flock.common import paths
+from flock.common import io, paths
 
 _TYPES = {
     "object": dict, "array": list, "string": str, "boolean": bool, "null": type(None),
@@ -68,6 +71,24 @@ def errors(value, schema: dict, where: str = "$") -> list[str]:
 @lru_cache(maxsize=None)
 def load(name: str) -> dict:
     return json.loads(paths.schema_path(name).read_text(encoding="utf-8"))
+
+
+def adapted(name: str, folder: Path, kinds: list[str], most: int = 0) -> str:
+    """The plan or size schema with this project's kinds of work, and room for `most` tasks. With the usual ones, the bundled one."""
+    data = copy.deepcopy(load(name))
+    tasks = data["properties"].get("tasks")
+    kind = (tasks["items"] if tasks else data)["properties"]["kind"]
+    kind["enum"] = [k for k in kind["enum"] if k in kinds] + [k for k in kinds if k not in kind["enum"]]
+    if tasks:
+        tasks["maxItems"] = max(tasks["maxItems"], most)
+    if data == load(name):
+        return name
+    text = json.dumps(data, ensure_ascii=False)
+    file = Path(folder) / f"{name}-{hashlib.sha1(text.encode()).hexdigest()[:10]}.json"  # Never the same name with other contents: it is cached.
+    if not file.is_file():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        io.atomic_write_text(file, text)
+    return str(file)
 
 
 def check(value, name: str) -> list[str]:
