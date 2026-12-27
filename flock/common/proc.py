@@ -29,6 +29,7 @@ _SESSION_VARS = {
 _SIGN_IN = {"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
 _KEYS = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}  # Nor pay with a key that is not its own.
 _MARK = "FLOCK_CHILD"
+FLOOD = 200_000_000  # Bytes. A command that writes more than this is in a loop, and would fill the disk before its time is up.
 _SESSION_PREFIXES = ("CLAUDE_CODE_", "CURSOR_AGENT", "FLOCK_TASK")
 
 
@@ -116,7 +117,9 @@ class Child:
         else:
             options["start_new_session"] = True
             self._mark = f"{_MARK}={secrets.token_hex(8)}"
-            env = {**(os.environ if env is None else env), _MARK: self._mark.partition("=")[2]}
+            env = dict(os.environ if env is None else env)
+            # After those of the commands it is part of: a check that starts a server is stopped with everything it started.
+            env[_MARK] = ".".join(filter(None, (env.get(_MARK) or os.environ.get(_MARK), self._mark.partition("=")[2])))
         self.popen = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=stdin, stdout=stdout,
                                       stderr=stderr, **options)
         if WINDOWS:
@@ -155,10 +158,10 @@ class Child:
 
 def _marked(mark: str) -> list[int]:
     """Linux only: elsewhere there is no /proc."""
-    found = []
+    found, name = [], mark.partition("=")[2].encode()
     for path in Path("/proc").glob("[0-9]*/environ"):
         try:
-            if mark.encode() in path.read_bytes().split(b"\0"):
+            if any(e.startswith(f"{_MARK}=".encode()) and name in e.partition(b"=")[2].split(b".") for e in path.read_bytes().split(b"\0")):
                 found.append(int(path.parent.name))
         except OSError:
             continue  # It has ended, or it is somebody else's.
@@ -171,7 +174,7 @@ def mark_of(pid: int) -> str:
         env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
     except OSError:
         return ""
-    return next((e.decode() for e in env if e.startswith(f"{_MARK}=".encode())), "")
+    return next((f"{_MARK}={e.decode().rpartition('.')[2].removeprefix(f'{_MARK}=')}" for e in env if e.startswith(f"{_MARK}=".encode())), "")
 
 
 def kill_marked(mark: str, grace: float = 0.5) -> None:
@@ -275,16 +278,26 @@ def run(argv: list[str], *, cwd: Path, timeout: float, env: dict | None = None) 
             child = Child(resolve(argv, env, cwd), cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT)
         except OSError as exc:
             return Done(127, f"{argv[0]}: {exc}", False, time.monotonic() - start)
-        timed_out = False
+        timed_out = flood = False
         try:
-            code = child.popen.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out, code = True, 124
-            child.kill()
+            while True:
+                try:
+                    code = child.popen.wait(timeout=max(0, min(0.5, start + timeout - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    timed_out, flood = time.monotonic() - start >= timeout, os.fstat(sink.fileno()).st_size > FLOOD
+                if timed_out or flood:
+                    code = 124 if timed_out else 1
+                    child.kill()
+                    break
         finally:
             child.close()
+        flood = flood or os.fstat(sink.fileno()).st_size > FLOOD
         sink.seek(0)
-        text = sink.read().decode("utf-8", errors="replace")
+        text = sink.read(1_000_000 if flood else -1).decode("utf-8", errors="replace")
+    if flood:
+        code = code or 1
+        text += f"\nSTOPPED: it wrote more than {FLOOD // 1_000_000} MB of output. This is only the beginning"
     if timed_out:
         text += f"\nTIMEOUT after {timeout:g}s"
     return Done(code, text, timed_out, time.monotonic() - start)
