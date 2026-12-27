@@ -100,13 +100,22 @@ def same_login(account: dict, others: dict[str, dict]) -> str | None:
     return next((n for n, a in others.items() if mine and a["tool"] == account["tool"] and who(a) == mine), None)
 
 
+def how_to_install(tool: str) -> str:
+    manifest = registry.get(tool)
+    return f"Instala {manifest['title']}" + (f": {manifest['install']}" if manifest.get("install") else "")
+
+
+def command(tool: str, override: str | None = None) -> str:
+    found = registry.find_command(tool, override)
+    if not found:
+        raise ValueError(f"{registry.get(tool)['title']} no está instalado. {how_to_install(tool)}")
+    return found
+
+
 def login(account: dict) -> int:
     """The CLI's own sign-in, in this terminal. Flock never sees the credentials."""
     manifest = registry.get(account["tool"])
-    command = registry.find_command(account["tool"], account.get("command"))
-    if not command:
-        raise ValueError(f"{manifest['title']} no está instalado")
-    return subprocess.run([command, *manifest.get("login_args", [])], env=_environment(account)).returncode
+    return subprocess.run([command(account["tool"], account.get("command")), *manifest.get("login_args", [])], env=_environment(account)).returncode
 
 
 def sign_in(account: dict, others: dict[str, dict]) -> str:

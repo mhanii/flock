@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -341,13 +342,17 @@ def _quota():
 def cmd_quota(a) -> int:
     if a.action == "set":
         return _quota_set(a)
+    if any(v is not None for v in (a.used, a.resets, a.hours, a.limit_tokens, a.mode)):
+        raise ValueError("Para escribir la cuota: flk quota set CUENTA --used 40 --resets 3d")
     from flock.budget import probes
     q = _quota()
     try:
         probes.refresh(q, max_age_s=0 if a.refresh else 300)
-        snap = q.snapshot()
+        snap = [e for e in q.snapshot() if a.account in (None, e["account"])]
     finally:
         q.close()
+    if a.account is not None and not snap:
+        raise ValueError(_no_account(a.account))
     if a.json:
         print(json.dumps(snap, ensure_ascii=False, indent=2))
         return exit_codes.PASS
@@ -365,19 +370,46 @@ def cmd_quota(a) -> int:
             rows.append([*head, pool + w["window"], f"{ui.bar(w['used_pct'])} {w['used_pct']:>3.0f}%" + (" (antiguo)" if w["stale"] else ""), left])
         for b in e["breakers"]:
             rows.append(["", "", b["pool"], ui.paint("pausada por el proveedor", "red"), f"en {io.human_duration(b['cooldown_until'] - time.time())}"])
-    print(ui.table(rows, ["CUENTA", "MODO", "LÍMITE", "USADO", "SE REINICIA"]) if rows else "No hay cuentas activas. Ejecuta: flk config")
+    print(ui.table(rows, ["CUENTA", "MODO", "LÍMITE", "USADO", "SE REINICIA"]) if rows else _none_active(a.account))
     return exit_codes.PASS
 
 
+def _no_account(name: str) -> str:
+    return f"No existe la cuenta '{name}'. Las que hay: flk accounts"
+
+
+def _none_active(name: str | None) -> str:
+    return f"{name} está desactivada. Actívala con: flk accounts enable {name}" if name else "No hay cuentas activas. Ejecuta: flk config"
+
+
 def _quota_set(a) -> int:
+    from flock.adapters import registry
+    if not a.account:
+        raise ValueError("Falta la cuenta: flk quota set CUENTA --used 40 --resets 3d")
     data = cfg.read(paths.user_config())
-    account = data.get("accounts", {}).get(a.account or "")
+    account = _accounts(data).get(a.account)
     if account is None:
-        raise ValueError(f"No existe la cuenta '{a.account}'")
+        raise ValueError(_no_account(a.account))
+    _check_tools({a.account: account})
+    values = any(v is not None for v in (a.used, a.resets, a.hours, a.limit_tokens))
+    if not values and not a.mode:
+        raise ValueError(f"Falta decir cuánto: flk quota set {a.account} --used 40 --resets 3d")
     if a.used is not None and not 0 <= a.used <= 100:
         raise ValueError("--used es un porcentaje, de 0 a 100")
     if a.hours is not None and not a.hours > 0 or a.limit_tokens is not None and a.limit_tokens <= 0:
         raise ValueError("--hours y --limit-tokens deben ser mayores que 0")
+    if a.hours is not None and a.hours > 8784 or a.resets and io.parse_duration(a.resets) > 8784 * 3600:
+        raise ValueError("--hours y --resets no pueden pasar de un año")
+    pools = ["default", *(p["name"] for p in registry.get(account["tool"]).get("pools") or [])]
+    if a.pool not in pools:
+        raise ValueError(f"{a.account} no tiene el grupo de modelos '{a.pool}'. Puede ser: {', '.join(pools)}")
+    if not a.window.strip():
+        raise ValueError("--window es el nombre del límite, p. ej. semana")
+    if not values:
+        account["quota"] = a.mode
+        cfg.save(paths.user_config(), data, cfg.HEADER)
+        print(f"{a.account}: modo {a.mode}")
+        return exit_codes.PASS
     windows = [w for w in account.get("windows", []) if not (w.get("name") == a.window and w.get("pool", "default") == a.pool)]
     old = next((w for w in account.get("windows", []) if w not in windows), {})
     new = {**old, "name": a.window, "pool": a.pool, "set_at": io.utc_now()}
@@ -396,14 +428,34 @@ def _quota_set(a) -> int:
     return exit_codes.PASS
 
 
-def cmd_accounts(a) -> int:
-    from flock.adapters import registry
-    from flock.setup import detect, menu
-    data = cfg.read(paths.user_config())
+def _accounts(data: dict) -> dict:
+    """The accounts of a file that may be written by hand."""
     accounts = data.setdefault("accounts", {})
+    if not isinstance(accounts, dict):
+        raise ValueError(f"accounts es una tabla: escribe [accounts] en {paths.user_config()}")
+    return accounts
+
+
+def _tool(account) -> dict | None:
+    from flock.adapters import registry
+    return registry.manifests().get(account.get("tool")) if isinstance(account, dict) else None
+
+
+def _check_tools(accounts: dict) -> None:
+    from flock.adapters import registry
+    for name, account in accounts.items():
+        if not _tool(account):
+            raise ValueError(f"La cuenta {name} no tiene una herramienta conocida. Escribe en {paths.user_config()} una de estas: "
+                             f"{', '.join(registry.manifests())}. O quítala: flk accounts remove {name}")
+
+
+def cmd_accounts(a) -> int:
+    from flock.setup import detect, doctor, menu
+    data = cfg.read(paths.user_config())
+    accounts = _accounts(data)
     if a.action == "list":
-        rows = [[n, registry.get(x["tool"])["title"], "activa" if x.get("enabled", True) else "desactivada", x.get("quota", "auto"),
-                 x.get("billing", "subscription")] for n, x in accounts.items()]
+        rows = [[n, m["title"], "activa" if x.get("enabled", True) else "desactivada", x.get("quota", "auto"), x.get("billing", "subscription")]
+                if (m := _tool(x)) else [n, "desconocida", "", "", f"quítala con: flk accounts remove {n}"] for n, x in accounts.items()]
         print(ui.table(rows, ["CUENTA", "HERRAMIENTA", "ESTADO", "CUOTA", "PAGO"]) if rows else "No hay cuentas. Ejecuta: flk config")
         found = [n for n in detect.accounts() if n not in accounts]
         if found:
@@ -411,15 +463,29 @@ def cmd_accounts(a) -> int:
         return exit_codes.PASS
     if not a.name:
         raise ValueError(f"Falta el nombre: flk accounts {a.action} NOMBRE")
+    if a.action in ("add", "enable"):
+        _check_tools(accounts)
     if a.action == "add":
+        if a.name in accounts:
+            raise ValueError(f"Ya hay una cuenta llamada {a.name}. Para entrar otra vez: flk accounts login {a.name}. Para cambiarla: flk config cuentas")
+        if not re.fullmatch(r"\w[\w.-]{0,31}", a.name):  # It is written in cuenta/modelo@esfuerzo, and names a folder.
+            raise ValueError(f"'{a.name}' no vale como nombre: usa hasta 32 letras, números, puntos y guiones. Por ejemplo: {io.slugify(a.name)}")
         found = detect.accounts()
         if a.name in found and not a.tool:
             accounts[a.name] = found[a.name]
         elif a.tool:
+            if not ui.interactive():
+                detect.command(a.tool)  # With a terminal, the sign-in says it.
             existed = detect.has_profile(a.name)
             accounts[a.name] = detect.new_account(a.tool, a.name) if a.name != a.tool else {"tool": a.tool}
             if ui.interactive():
-                if problem := detect.sign_in(accounts[a.name], {n: x for n, x in accounts.items() if n != a.name}):
+                try:
+                    problem = detect.sign_in(accounts[a.name], {n: x for n, x in accounts.items() if n != a.name})
+                except ValueError:
+                    if not existed:
+                        detect.discard(a.name)
+                    raise
+                if problem:
                     if not existed:  # Never throw away a login that was there before.
                         detect.discard(a.name)
                     raise ValueError(f"{problem} No se ha añadido {a.name}. Repite: flk accounts add {a.name} --tool {a.tool}, y entra con otra cuenta "
@@ -430,25 +496,36 @@ def cmd_accounts(a) -> int:
             accounts[a.name]["billing"] = "api"
         entry = menu.snapshot({a.name: accounts[a.name]})[a.name]
         print(f"{a.name}: {menu.describe_windows(entry)}")
+        if entry["error"]:
+            print(f"Todavía no responde. Inicia su sesión con: flk accounts login {a.name}")
         order = menu.join_general(data, a.name, {a.name: entry["models"]})
         print(f"Orden general: {' → '.join(order)}. Cámbialo con: flk config preferencias")
     elif a.name not in accounts:
-        raise ValueError(f"No existe la cuenta '{a.name}'")
+        raise ValueError(_no_account(a.name))
     elif a.action == "login":
+        _check_tools({a.name: accounts[a.name]})
         if problem := detect.sign_in(accounts[a.name], {n: x for n, x in accounts.items() if n != a.name}):
             raise ValueError(f"{a.name}: {problem} Repite: flk accounts login {a.name}")
         print(f"{a.name}: sesión iniciada.")
         return exit_codes.PASS
     elif a.action == "remove":
         del accounts[a.name]
-        for prefs in data.get("work", {}).values():
-            for level in cfg.DIFFICULTY:
-                if level in prefs:
-                    prefs[level] = [r for r in prefs[level] if r.partition("/")[0].partition("@")[0] != a.name]
+        menu.leave_work(data, a.name)
     else:
         accounts[a.name]["enabled"] = a.action == "enable"
+        general = data.get("work", {}).get("general", {}).get("normal")
+        if a.action == "enable" and general and not menu.has_work(data, a.name):  # Or nobody would ever call it.
+            models = menu.snapshot({a.name: accounts[a.name]})[a.name]["models"]
+            print(f"Orden general: {' → '.join(menu.join_general(data, a.name, {a.name: models}))}. Cámbialo con: flk config preferencias")
     cfg.save(paths.user_config(), data, cfg.HEADER)
     print("Guardado.")
+    if a.action in ("remove", "disable"):
+        if not any(isinstance(x, dict) and x.get("enabled", True) for x in accounts.values()):
+            print("No queda ninguna cuenta activa. Añade o activa una con: flk config")
+        try:
+            cfg.load(_root())
+        except ValueError as exc:
+            print(ui.paint(f"Aviso: {exc}\nCorrige {doctor.wrong_file(_root())}", "yellow"))
     return exit_codes.PASS
 
 
@@ -458,10 +535,10 @@ def cmd_models(a) -> int:
     try:
         probes.refresh(q, max_age_s=3600)
         found = [e for e in q.snapshot() if a.account in (None, e["account"])]
-        if a.account and not found:
-            raise ValueError(f"No existe la cuenta '{a.account}'. Las que hay: flk accounts")
+        if a.account is not None and not found:
+            raise ValueError(_no_account(a.account))
         if not any(e["enabled"] for e in found):
-            print(f"{a.account} está desactivada. Actívala con: flk accounts enable {a.account}" if a.account else "No hay cuentas activas. Ejecuta: flk config")
+            print(_none_active(a.account))
         for e in found:
             if e["enabled"]:
                 print(f"{ui.paint(e['account'], 'bold')}: {', '.join(e['models']) or e['error'] or 'usa el modelo de la CLI'}")
@@ -472,9 +549,12 @@ def cmd_models(a) -> int:
 
 def cmd_prefer(a) -> int:
     """flk prefer frontend agy/x codex/y@high --advanced"""
+    from flock.adapters import registry
     from flock.budget import routing
     from flock.setup import menu
     if not a.kind:
+        if a.kind is not None or a.advanced or a.only is not None or a.clear:
+            raise ValueError("Di qué trabajo: flk prefer frontend cuenta/modelo. Los que hay: flk prefer")
         print(menu.work_table(cfg.load(_root())))
         return exit_codes.PASS
     config = cfg.load(_root())
@@ -485,11 +565,30 @@ def cmd_prefer(a) -> int:
         raise ValueError(f"'{cfg.OWN_WORK[kind]}' no distingue entre normal y avanzado")
     for route in a.route:
         routing.parse(route, config)
-    level = "advanced" if a.advanced else "normal"
+    level, other = ("advanced", "normal") if a.advanced else ("normal", "advanced")
+    if a.clear and a.route:
+        raise ValueError("Elige una: poner un orden, o --clear para volver a los generales")
+    own = _own_work(kind)
+    if a.only is not None and not a.route and not (own.get(level) or own.get(other)):
+        raise ValueError(f"Primero di quién: flk prefer {a.kind} cuenta/modelo {'--only' if a.only else '--any'}")
+    if a.clear and own.get(other) and not own.get(level):
+        raise ValueError(f"'{a.kind}' solo tiene un orden propio para el trabajo {'normal' if a.advanced else 'avanzado'}. "
+                         f"Para quitarlo: flk prefer {a.kind} --clear{'' if a.advanced else ' --advanced'}")
     menu.save_work(kind, level, a.route if a.route or a.clear else None, a.only)
-    print(menu.work_table(cfg.load(_root())))
-    _warn_missing_models([routing.parse(r, config) for r in a.route])
+    now = cfg.load(_root())
+    print(menu.work_table(now))
+    if now["work"].get(kind, {}) != _own_work(kind):
+        print(ui.paint("Aviso: guardado, pero en este proyecto cuenta más lo que dice su flock.toml", "yellow"))
+    routes = [routing.parse(r, config) for r in a.route]
+    for route in routes:
+        if "@" in route.model and (efforts := registry.get(route.tool).get("efforts")):
+            print(ui.paint(f"Aviso: '{route.model.rpartition('@')[2]}' no es un esfuerzo ({', '.join(efforts)}), así que cuenta como parte del modelo", "yellow"))
+    _warn_missing_models(routes)
     return exit_codes.PASS
+
+
+def _own_work(kind: str) -> dict:
+    return cfg.read(paths.user_config()).get("work", {}).get(kind, {})
 
 
 def _warn_missing_models(routes: list) -> None:
@@ -528,15 +627,18 @@ def _kind(text: str | None) -> str | None:
 
 # ------------------------------------------------------------------ setup
 def cmd_config(a) -> int:
-    from flock.setup import menu
-    if getattr(a, "yes", False):
-        from flock.verify import packs
-        chosen, found = dict(p.partition("=")[::2] if "=" in p else (p, True) for p in a.pack), packs.available()
-        for name, variant in chosen.items():
-            if name not in found:
-                raise ValueError(f"No existe el pack '{name}'")
-            chosen[name] = found[name][1].get("default_variant") if variant is True else variant
-        menu.automatic(level=a.level, permission=a.permissions, chosen_packs=chosen, only=a.accounts.split(",") if a.accounts else None)
+    from flock.setup import menu, pack_admin
+    if a.yes:
+        chosen = dict(p.partition("=")[::2] for p in a.pack)
+        for name, variant in chosen.items():  # Before anything is saved.
+            chosen[name] = variant if variant == "off" else pack_admin.find(name, variant).variant
+        only = None if a.accounts is None else [n.strip() for n in a.accounts.split(",") if n.strip()]
+        if only == []:
+            raise ValueError("--accounts necesita al menos un nombre, p. ej. --accounts codex,claude")
+        _check_tools(_accounts(cfg.read(paths.user_config())))
+        menu.automatic(level=a.level, permission=a.permissions, chosen_packs=chosen, only=only)
+    elif a.level or a.permissions or a.pack or a.accounts is not None:
+        raise ValueError(f"Esas opciones solo valen con --yes: flk {a.command} --yes ...")
     elif not sys.stdin.isatty():
         if not paths.user_config().is_file():
             raise ValueError("El menú necesita una terminal. Sin ella: flk config --yes")
@@ -564,10 +666,12 @@ def cmd_pack(a) -> int:
     from flock.setup import pack_admin
     from flock.verify import packs
     project = _root() if a.project else None
+    if a.project and project is None:
+        raise ValueError("Esta carpeta no es un proyecto. Ejecuta: flk init")
     if a.action == "list":
         active = cfg.load(_root())["packs"]
         for name, (_, m) in packs.available().items():
-            state = active.get(name) or "off"
+            state = m.get("default_variant", "on") if active.get(name) is True else active.get(name) or "off"
             print(f"{ui.paint(name, 'bold')}  {ui.paint(state, 'green' if state != 'off' else 'dim')}  {m['description']}")
             for key, v in m["variants"].items():
                 print(f"    {key}: {v['title']}. {v.get('description', '')}")
@@ -575,7 +679,11 @@ def cmd_pack(a) -> int:
         raise ValueError(f"Falta el nombre: flk pack {a.action} NOMBRE")
     elif a.action in ("install", "enable"):
         print(f"{a.name} activado ({pack_admin.install(a.name, a.variant, project=project)})")
+        if not a.project and (cfg.load(_root())["packs"].get(a.name) or "off") == "off":
+            print(f"Pero sigue apagado en este proyecto por su flock.toml. Para activarlo aquí: flk pack enable {a.name} --project")
     else:
+        if a.name not in cfg.load(_root())["packs"]:  # One that is gone can still be switched off.
+            pack_admin.find(a.name)
         pack_admin.enable(a.name, "off", project=project)
         if not a.project and (cfg.load(_root())["packs"].get(a.name) or "off") != "off":
             print(f"{a.name} desactivado para ti, pero sigue activo en este proyecto por su flock.toml. Para quitarlo aquí: flk pack disable {a.name} --project")
@@ -612,14 +720,16 @@ def cmd_profile(a) -> int:
 def cmd_skill(a) -> int:
     from flock.setup import menu
     targets = {k.split()[0].lower(): v for k, v in menu.SKILL_TARGETS.items()}
-    if a.target not in targets:
-        raise ValueError(f"Destinos: {', '.join(targets)}")
-    print(f"Instalada en {menu.install_skill(targets[a.target])}")
+    if (target := a.target.lower()) not in targets:
+        raise ValueError(f"No conozco '{a.target}'. Puede ser: {', '.join(targets)}")
+    print(f"Instalada en {menu.install_skill(targets[target])}")
     return exit_codes.PASS
 
 
 def cmd_guard(a) -> int:
     from flock.guards import hooks
+    if _root() is None:
+        raise ValueError("Esta carpeta no es un repositorio Git. Ejecuta: flk init")
     errors, warnings = hooks.check_staged(Path.cwd())
     for text in warnings:
         print(f"Aviso: {text}", file=sys.stderr)
@@ -630,13 +740,17 @@ def cmd_guard(a) -> int:
 
 def cmd_bus(a) -> int:
     from flock.control import github_bus
-    s = _session()
-    print(github_bus.send(s.store, s.root, s.config, to=a.to, text=_text(a.text), type=a.type, task=a.task, urgent=a.urgent, issue=a.issue))
+    s, text = _session(), _text(a.text)
+    if not a.to.strip() or not text.strip():
+        raise ValueError('Falta para quién o el texto: flk bus equipo-de-ana "la API ya está"')
+    print(github_bus.send(s.store, s.root, s.config, to=a.to, text=text, type=a.type, task=a.task, urgent=a.urgent, issue=a.issue))
     return exit_codes.PASS
 
 
 def cmd_dashboard(a) -> int:
     from flock.control import web
+    if not 0 <= a.port <= 65000:  # It tries the next ones, and another a hundred above for the prototypes. 0: any.
+        raise ValueError("--port debe ser un número de 1 a 65000")
     return web.serve(_session() if _root() else None, port=a.port, open_browser=not a.no_open)
 
 

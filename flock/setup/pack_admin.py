@@ -10,12 +10,12 @@ from flock.common import config as cfg, paths, proc
 from flock.verify import packs
 
 
-def _pack(name: str, variant: str | None) -> packs.Pack:
+def find(name: str, variant: str | bool | None = None) -> packs.Pack:
     found = packs.available()
     if name not in found:
         raise ValueError(f"No existe el pack '{name}'. Disponibles: {', '.join(found) or 'ninguno'}")
     path, manifest = found[name]
-    variant = variant or manifest.get("default_variant") or next(iter(manifest["variants"]))
+    variant = (variant is not True and variant) or manifest.get("default_variant") or next(iter(manifest["variants"]))
     if variant not in manifest["variants"]:
         raise ValueError(f"'{name}' tiene estas variantes: {', '.join(manifest['variants'])}")
     return packs.Pack(path, manifest, variant)
@@ -23,14 +23,14 @@ def _pack(name: str, variant: str | None) -> packs.Pack:
 
 def ready(name: str, variant: str, env: dict | None = None) -> bool:
     """Whether what the variant needs (a browser, for example) is installed. `env`: as seen from an account with its own profile."""
-    pack = _pack(name, variant)
-    check = pack.manifest["variants"][variant].get("check")
+    pack = find(name, variant)
+    check = pack.manifest["variants"][pack.variant].get("check")
     return not check or pack.run(check, Path(tempfile.gettempdir()), {}, timeout=60, env=env).code == 0
 
 
 def install(name: str, variant: str | None = None, *, project: Path | None = None) -> str:
     """Install the variant's requirements and enable it, for the user or only for one project."""
-    pack = _pack(name, variant)
+    pack = find(name, variant)
     spec = pack.manifest["variants"][pack.variant]
     missing = [r for r in spec.get("requires", []) if not proc.which(r)]
     if missing:
@@ -47,6 +47,6 @@ def install(name: str, variant: str | None = None, *, project: Path | None = Non
 
 def enable(name: str, variant: str, *, project: Path | None = None) -> None:
     if variant != "off":
-        _pack(name, variant)
+        find(name, variant)
     target = paths.project_config(project) if project else paths.user_config()
     cfg.update(target, {"packs": {name: variant}}, "" if project else cfg.HEADER)

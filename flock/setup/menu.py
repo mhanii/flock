@@ -160,6 +160,26 @@ def join_general(data: dict, name: str, models: dict[str, list[str]]) -> list[st
     return general["normal"]
 
 
+def _of(route: str, name: str) -> bool:
+    return route == name or route.startswith((name + "/", name + "@"))
+
+
+def has_work(data: dict, name: str) -> bool:
+    return any(_of(r, name) for prefs in data.get("work", {}).values() for level in cfg.DIFFICULTY for r in prefs.get(level, []))
+
+
+def leave_work(data: dict, name: str) -> None:
+    """Take an account out of every order. A kind of work without anybody goes back to the general one."""
+    for kind, prefs in list(data.get("work", {}).items()):
+        for level in cfg.DIFFICULTY:
+            if level in prefs:
+                prefs[level] = [r for r in prefs[level] if not _of(r, name)]
+                if not prefs[level]:
+                    del prefs[level]
+        if not any(prefs.get(k) for k in cfg.DIFFICULTY):
+            del data["work"][kind]
+
+
 def _worth_using(account: dict, entry: dict) -> bool:
     """Marked by default: it answers, and its adapter has been tested for real."""
     return not entry["error"] and account.get("enabled", not registry.get(account["tool"]).get("experimental"))
@@ -350,14 +370,7 @@ class Menu:
 
     def forget(self, name: str) -> None:
         del self.data["accounts"][name]
-        for kind, prefs in list(self.data.get("work", {}).items()):
-            for level in cfg.DIFFICULTY:
-                if level in prefs:
-                    prefs[level] = [r for r in prefs[level] if r.partition("/")[0].partition("@")[0] != name]
-                    if not prefs[level]:
-                        del prefs[level]
-            if not any(prefs.get(k) for k in cfg.DIFFICULTY):
-                del self.data["work"][kind]
+        leave_work(self.data, name)
 
     # -------------------------------------------------------------- who does what
     def preferences(self) -> None:
