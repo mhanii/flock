@@ -204,7 +204,7 @@ class Engine(Sizing, Directing):
             if t["pid"] and not proc.WINDOWS and t["status"] == "running" and proc.alive(t["pid"]):
                 proc.kill_group(t["pid"])  # On Windows the job object already ended it.
             if t["status"] == "running":
-                if not t["session_id"]:
+                if not t["session_id"] or not t["step"]:  # It had not begun: a conversation from before knows nothing of this mail.
                     self.store.execute("UPDATE messages SET delivered_at=NULL WHERE run_id=? AND recipient=? AND delivered_at>=?",
                                        run["id"], t["key"], t["started_at"] or 0)
                 self.store.update("tasks", t["id"], status="ready", pid=None, note=(

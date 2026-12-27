@@ -335,6 +335,18 @@ class CancelledTask(TeamTest):
         self.assertEqual(git.out(self.repo, "ls-tree", "--name-only", self.store.last_run()["branch"]).split(), ["README.md", "a.txt"])
 
 
+class LostMail(TeamTest):
+    def test_a_supervisor_that_dies_before_the_agent_starts_does_not_lose_its_mail(self):
+        """With a conversation from before, the message was marked as read, and nobody had read it."""
+        run_id = self.session.start("x", plan=plan(task("a")))
+        a = self.store.find_task(run_id, "a")
+        self.store.update("tasks", a["id"], status="running", session_id="de-antes", session_account="uno", started_at=time.time(), step="")
+        self.session.send("a", "cambia el puerto")
+        mail.take(self.store, run_id, "a")
+        self.idle_engine().recover()
+        self.assertEqual([m["text"] for m in mail.pending(self.store, run_id, "a")], ["cambia el puerto"])
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 
