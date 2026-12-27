@@ -425,3 +425,14 @@ class ReviewOfManyFiles(Repo):
     def test_a_name_that_begins_with_a_colon(self):
         (self.repo / ":a.txt").write_text("hola\n", encoding="utf-8")
         self.assertIn("+hola", review.diff(self.repo, "HEAD")[0])
+
+
+class GitPreferences(Repo):
+    def test_the_names_are_right_with_other_prefixes(self):
+        (self.repo / "a.txt").write_text(self.KEY + "\n", encoding="utf-8")
+        for option in ("diff.mnemonicPrefix", "diff.noprefix"):
+            git.run(self.repo, "config", option, "true")
+            self.assertEqual(self.guard()["issues"][0]["file"], "a.txt", option)
+            self.assertIn("+++ b/a.txt", git.snapshot_diff(self.repo, "HEAD"), option)
+            git.run(self.repo, "add", "--all")
+            self.assertTrue(hooks.check_staged(self.repo)[0][0].startswith("a.txt:"), option)

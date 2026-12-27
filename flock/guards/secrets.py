@@ -93,6 +93,6 @@ def scan_binary(cwd: Path, *change: str) -> list[dict]:
     names = [s[4:] for s in stat if s.startswith("-\t-\t")]
     names = [n for n in names if (top / n).is_file() and (top / n).stat().st_size <= MAX_BYTES]
     for i in range(0, len(names), 100):  # Windows limits the length of a command.
-        diff = git.run(top, "diff", *change, "--text", "-U0", "--no-color", "--no-ext-diff", "--", *(f":(literal){n}" for n in names[i:i + 100])).stdout
+        diff = git.run(top, "diff", *change, "--text", "-U0", "--no-color", "--no-ext-diff", *git.PREFIXES, "--", *(f":(literal){n}" for n in names[i:i + 100])).stdout
         out += [hit for hit in scan_diff(diff) if hit["severity"] == "P0"]
     return out
