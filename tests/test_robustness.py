@@ -603,6 +603,8 @@ class RepoInside(Repo):
                 self.nested(commit)
                 res = self.guard()
                 self.assertEqual((res["verdict"], [(i["rule"], i["file"]) for i in res["issues"]]), ("FAIL", [("guard.nested_repo", "web")]))
+                for file in (self.repo / "web" / ".git").rglob("*"):
+                    file.chmod(0o700)  # Git makes its objects read-only, and Windows does not delete those.
                 shutil.rmtree(self.repo / "web" / ".git")
                 git.run(self.repo, "reset", "-q")
                 self.assertEqual(self.guard()["verdict"], "PASS")
