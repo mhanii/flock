@@ -53,6 +53,11 @@ ACTIVE_RUN = ("planning", "awaiting_plan", "running", "review", "paused")
 # A task in one of these states is finished, for better or worse.
 CLOSED = ("done", "failed", "cancelled")
 WAKING_S = 1.5
+BEAT_S = 30  # A supervisor that says nothing for this long has hung.
+
+
+class Replaced(Exception):
+    """This supervisor was frozen so long that another one took its place. It must not touch anything else."""
 
 
 def _decode(row: sqlite3.Row) -> dict:
@@ -69,7 +74,7 @@ class Store:
         self.root = Path(root)
         folder = paths.state_dir(self.root)
         folder.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
+        self._lock, self._owner = threading.RLock(), False  # Whether this is the supervisor: it stops writing if it loses its place.
         self._db = io.database(folder / "flock.db", 20)
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(_SCHEMA)
@@ -101,6 +106,8 @@ class Store:
                 return
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                if self._owner and self.meta("supervisor") != str(os.getpid()):
+                    raise Replaced
                 yield
                 self._db.execute("COMMIT")
             except BaseException:
@@ -116,7 +123,7 @@ class Store:
         return rows[0] if rows else None
 
     def execute(self, sql: str, *args) -> int:
-        with self._lock, closing(self._db.execute(sql, args)) as cur:
+        with self.tx() if self._owner else self._lock, closing(self._db.execute(sql, args)) as cur:
             return cur.rowcount
 
     def insert(self, table: str, **values) -> None:
@@ -181,9 +188,10 @@ class Store:
 
     # A turn while it happens. `turns` has it when it ends, with what it cost.
     def open_chat(self, log: Path | None, **values) -> int:
-        return self.one("INSERT INTO chats (run_id, task_id, kind, account, tool, model, log, log_from, started_at) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id",
-                        *(values[k] for k in ("run_id", "task_id", "kind", "account", "tool", "model")), str(log) if log else None,
-                        log.stat().st_size if log and log.is_file() else 0, time.time())["id"]
+        with self.tx():
+            return self.one("INSERT INTO chats (run_id, task_id, kind, account, tool, model, log, log_from, started_at) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id",
+                            *(values[k] for k in ("run_id", "task_id", "kind", "account", "tool", "model")), str(log) if log else None,
+                            log.stat().st_size if log and log.is_file() else 0, time.time())["id"]
 
     def close_chat(self, chat: int, outcome: str) -> None:
         log = self.one("SELECT log FROM chats WHERE id=?", chat)["log"]
@@ -207,26 +215,31 @@ class Store:
         patience = time.time() + WAKING_S
         while pid and pid != os.getpid() and proc.alive(pid) and not self.supervisor_alive() and time.time() < patience:
             time.sleep(0.1)  # It is not dead: perhaps the computer has just woken up, and it is about to say so.
+        self._owner = False
         with self.tx():
             pid = int(self.meta("supervisor") or 0)
-            if pid and pid != os.getpid() and proc.alive(pid) and time.time() - float(self.meta("beat") or 0) < 30:
+            if pid and pid != os.getpid() and proc.alive(pid) and time.time() - float(self.meta("beat") or 0) < BEAT_S:
                 return False
             self.meta("supervisor", str(os.getpid()))
             self.meta("beat", str(time.time()))
-            return True
+        self._owner = True
+        return True
 
     def keep_supervisor(self) -> bool:
         """Say that this one is still at work. False if another one took its place."""
-        with self.tx():
-            if self.meta("supervisor") != str(os.getpid()):
-                return False
-            self.meta("beat", str(time.time()))
-            return True
+        try:
+            with self.tx():
+                if self.meta("supervisor") != str(os.getpid()):
+                    return False
+                self.meta("beat", str(time.time()))
+                return True
+        except Replaced:
+            return False
 
     def release_supervisor(self) -> None:
-        if self.meta("supervisor") == str(os.getpid()):
-            self.meta("supervisor", "0")
+        self._owner = False
+        self.execute("UPDATE meta SET value='0' WHERE key='supervisor' AND value=?", str(os.getpid()))
 
     def supervisor_alive(self) -> bool:
         pid = int(self.meta("supervisor") or 0)
-        return bool(pid) and proc.alive(pid) and time.time() - float(self.meta("beat") or 0) < 30
+        return bool(pid) and proc.alive(pid) and time.time() - float(self.meta("beat") or 0) < BEAT_S

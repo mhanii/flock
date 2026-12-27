@@ -67,5 +67,51 @@ class AtTheSameInstant(unittest.TestCase):
             self.assertEqual(sorted(p["name"] for p in projects.listing()), [f"p{n}" for n in range(6)])
 
 
+
+class Frozen(TeamTest):
+    def other(self) -> Store:
+        """Another supervisor takes over, as if this one had been frozen for a long time."""
+        store = Store(self.repo)
+        self.addCleanup(store.close)
+        store.meta("supervisor", str(os.getppid()))
+        store.meta("beat", str(time.time()))
+        return store
+
+    def test_one_that_wakes_up_writes_nothing(self):
+        """It learnt of it with its next heartbeat. Until then it answered questions, started agents and merged, next to the other one."""
+        self.session.start("x", plan=plan(task("a")))
+        run = self.store.last_run()
+        self.assertTrue(self.store.claim_supervisor())
+        self.store.event("x", "still mine")
+        self.other()
+        for write in (lambda: self.store.update("runs", run["id"], status="failed"), lambda: self.store.event("x", "no"),
+                      lambda: self.store.open_chat(None, run_id="", task_id="", kind="", account="", tool="", model="")):
+            with self.assertRaises(stores.Replaced):
+                write()
+        self.assertFalse(self.store.keep_supervisor())
+        self.store.release_supervisor()
+        self.assertEqual(self.store.meta("supervisor"), str(os.getppid()), "nor does it take the place of the other one away")
+        self.assertEqual(self.store.last_run()["status"], "running")
+
+    def test_it_does_not_apply_an_answer_nor_say_that_it_failed(self):
+        self.agents({"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
+        self.session.start("x", plan=plan(task("a")))
+        eng = self.start_engine()
+        question = self.question("merge")
+        eng.end()
+        self.assertTrue(self.store.claim_supervisor())
+        idle = self.idle_engine()
+        idle.recover()
+        other = self.other()
+        other.update("messages", question["id"], answer="fusionar", closed_at=time.time())
+        with self.assertRaises(stores.Replaced):
+            idle.tick()
+        idle.serve()
+        self.assertTrue(idle.lost)
+        self.assertFalse((self.repo / "a.txt").exists())
+        self.assertEqual(self.store.one("SELECT kind FROM messages WHERE id=?", question["id"])["kind"], "merge")
+        self.assertFalse((self.repo / ".flock" / "last-error.txt").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

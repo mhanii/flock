@@ -27,7 +27,7 @@ from flock.control import effort, handoff, mail, plan as plans, size as sizes, w
 from flock.control.answers import intent
 from flock.control.direction import Directing
 from flock.control.size import Sizing
-from flock.control.store import CLOSED, Store
+from flock.control.store import CLOSED, Replaced, Store
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
 
 TICK = 0.25
@@ -66,9 +66,9 @@ class Engine(Sizing, Directing):
     # ================================================================ main loop
     def serve(self) -> None:
         """Run until there is nothing left to do. The caller must own the supervisor claim."""
-        self.recover()
         beat, seen = 0.0, self.stamp
         try:
+            self.recover()
             while not self.stopping.is_set():
                 if time.time() - beat > 3:
                     beat = time.time()
@@ -86,6 +86,8 @@ class Engine(Sizing, Directing):
                 if not self.tick():
                     break
                 self.stopping.wait(TICK)
+        except Replaced:
+            self.lost = True
         finally:
             for job in self.jobs.values():
                 job.why = job.why or "shutdown"
@@ -152,6 +154,8 @@ class Engine(Sizing, Directing):
     def _guarded(self, name: str, target, args) -> None:
         try:
             target(*args)
+        except Replaced:
+            pass  # The other supervisor does it. The main loop will notice too.
         except Stopped:
             if name.startswith("task:"):  # Its review did not end. If the task goes on, it is checked again.
                 self._set({"id": name.partition(":")[2]}, status="to_check")
@@ -1145,6 +1149,7 @@ class Engine(Sizing, Directing):
             run = self.store.run(task["run_id"])
             tree, own = self._integration(run), Path(task["worktree"])
             before = git.head(tree)
+            self._set(task, step="integrando")  # It may have waited long for its turn: not if another supervisor is at it.
             files = worktrees.merge(tree, task["branch"], f"Integrar {task['key']}: {task['title']}")
             if files:
                 worktrees.sync(own, run["branch"])
