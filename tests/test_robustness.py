@@ -409,6 +409,15 @@ class LateAnswer(TeamTest):
         self.assertEqual(self.store.run(run_id)["status"], "merged")
 
 
+class NewBus(TeamTest):
+    def test_the_first_message_of_a_repo_without_issues_is_not_history(self):
+        github_bus.poll(self.store, self.repo, "mio", [])
+        github_bus.poll(self.store, self.repo, "mio", [{
+            "node_id": "n1", "number": 1, "title": "t", "body": "to: human\nfrom: web@otro\ntype: request\n\nhola", "user": {"login": "ana"}, "labels": [],
+            "author_association": "OWNER", "updated_at": "2026-12-24T10:01:00Z", "created_at": "2026-12-24T10:01:00Z"}])
+        self.assertEqual([m["text"] for m in self.store.all("SELECT text FROM messages")], ["hola (#1)"])
+
+
 class Guard(unittest.TestCase):
     KEY = "sk-" + "proj-" + "a1B2" * 8
 
