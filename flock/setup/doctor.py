@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -33,7 +34,7 @@ def _repair(name: str, account: dict) -> str:
     return f"flk accounts login {name}"
 
 
-def run(root: Path | None) -> int:
+def run(root: Path | None, why: str = "") -> int:
     failures = 0
 
     def line(ok: bool | None, name: str, detail: str = "", fix: str = "") -> None:
@@ -43,8 +44,9 @@ def run(root: Path | None) -> int:
         print(f"{mark} {name}" + (f"  {ui.paint(detail, 'dim')}" if detail else "") + (f"\n    → {fix}" if fix and not ok else ""))
 
     line(sys.version_info >= (3, 11), "Python", sys.version.split()[0], "Flock necesita Python 3.11 o posterior")
-    version = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.split()[2] if shutil.which("git") else ""
-    line(bool(version) and tuple(map(int, version.split(".")[:2])) >= (2, 31), "Git", version, "Instala Git 2.31 o posterior")
+    said = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout if shutil.which("git") else ""
+    version = re.search(r"(\d+)\.(\d+)[\w.]*", said)
+    line(bool(version) and (int(version[1]), int(version[2])) >= (2, 31), "Git", version[0] if version else "", "Instala Git 2.31 o posterior")
     try:
         config = cfg.load(root)
         line(True, "Configuración", str(paths.user_config()))
@@ -89,7 +91,7 @@ def run(root: Path | None) -> int:
         ok = bool(shutil.which("gh")) and subprocess.run(["gh", "auth", "status"], capture_output=True).returncode == 0
         line(ok, "GitHub", "bus entre equipos", "Instala gh y ejecuta: gh auth login")
     if root is None:
-        line(None, "Proyecto", "esta carpeta no es un repositorio", "flk init")
+        line(None, "Proyecto", why or "esta carpeta no es un repositorio", "" if why else "flk init")
     else:
         line(bool(git.head(root)), "Proyecto", str(root), "flk init")
     return int(bool(failures))

@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
+import errno
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import shutil
+import sqlite3
 import subprocess
 import sys
 import time
+import traceback
 
 from flock import __version__
 from flock.common import config as cfg, exit_codes, git, io, paths, ui
@@ -26,11 +31,46 @@ Lo habitual:
 
 
 def _root() -> Path | None:
-    return git.toplevel(Path.cwd())
+    """The project here, if there is one. What needs none works in a folder that was deleted, or without Git."""
+    try:
+        return git.toplevel(Path.cwd())
+    except OSError:
+        return None
+
+
+def _why_not() -> str:
+    """Why there is no project here, when `flk init` is not the answer."""
+    try:
+        cwd = Path.cwd()
+    except OSError:
+        return "La carpeta en la que estás ya no existe o no se puede abrir. Entra en otra con cd y repite"
+    if not shutil.which("git"):
+        return "Falta Git. Instala Git 2.31 o posterior y repite"
+    said = git.run(cwd, "--version", check=False)
+    number = re.search(r"(\d+)\.(\d+)", said.stdout)
+    if said.returncode or not number:
+        return f"Git no funciona: {io.clip(said.stderr or said.stdout, 300)}"
+    if (int(number[1]), int(number[2])) < (2, 31):
+        return f"Tu Git es el {number[0]} y hace falta el 2.31 o posterior. Actualízalo y repite"
+    found = git.run(cwd, "rev-parse", "--git-dir", check=False)
+    if not found.returncode or "not a git repository (or any" in found.stderr:
+        return ""
+    if order := re.search(r"git config --global --add safe\.directory .+", found.stderr):
+        return f"Git no abre este repositorio porque la carpeta es de otro usuario. Si te fías de lo que hay dentro, ejecuta: {order[0]}"
+    return f"Git no puede abrir este repositorio: {io.clip(found.stderr, 300)}"
 
 
 def _session(create: bool = False):
     from flock.control.session import Session
+    root = _root()
+    if root is None:
+        if why := _why_not():
+            raise ValueError(why)
+        cwd = Path.cwd()
+        if create and (cwd == cwd.parent or cwd == Path.home().resolve()):  # Everything the person has would be the project.
+            raise ValueError(f"{cwd} no puede ser un proyecto: contiene todo lo demás. Crea una carpeta y repite dentro: mkdir mi-proyecto && cd mi-proyecto")
+    elif not (root / ".git").exists() and git.out(root, "rev-parse", "--is-bare-repository") == "true":
+        raise ValueError(f"{root} es un repositorio sin archivos de trabajo (bare). Haz una copia y repite dentro: git clone {shlex.quote(str(root))}")
     return Session.here(create=create)
 
 
@@ -659,7 +699,8 @@ def cmd_init(a) -> int:
 
 def cmd_doctor(a) -> int:
     from flock.setup import doctor
-    return doctor.run(_root())
+    root = _root()
+    return doctor.run(root, _why_not() if root is None else "")
 
 
 def cmd_pack(a) -> int:
@@ -667,7 +708,11 @@ def cmd_pack(a) -> int:
     from flock.verify import packs
     project = _root() if a.project else None
     if a.project and project is None:
+<<<<<<< HEAD
         raise ValueError("Esta carpeta no es un proyecto. Ejecuta: flk init")
+=======
+        raise ValueError(_why_not() or "Esta carpeta no es un proyecto. Ejecuta: flk init")
+>>>>>>> 01e1863 (wip: entorno, sin revisar)
     if a.action == "list":
         active = cfg.load(_root())["packs"]
         for name, (_, m) in packs.available().items():
@@ -702,7 +747,7 @@ def cmd_profile(a) -> int:
     if a.name not in found:
         raise ValueError(f"El perfil '{a.name}' no existe. Hay: {', '.join(found)}")
     if a.project and root is None:
-        raise ValueError("Esta carpeta no es un proyecto. Ejecuta: flk init")
+        raise ValueError(_why_not() or "Esta carpeta no es un proyecto. Ejecuta: flk init")
     file = paths.project_config(root) if a.project else paths.user_config()
     before = file.read_bytes() if file.is_file() else None
     cfg.update(file, {"profile": a.name}, "" if a.project else cfg.HEADER)
@@ -729,7 +774,11 @@ def cmd_skill(a) -> int:
 def cmd_guard(a) -> int:
     from flock.guards import hooks
     if _root() is None:
+<<<<<<< HEAD
         raise ValueError("Esta carpeta no es un repositorio Git. Ejecuta: flk init")
+=======
+        raise ValueError(_why_not() or "Esta carpeta no es un repositorio Git: no hay cambios que revisar")
+>>>>>>> 01e1863 (wip: entorno, sin revisar)
     errors, warnings = hooks.check_staged(Path.cwd())
     for text in warnings:
         print(f"Aviso: {text}", file=sys.stderr)
@@ -857,8 +906,86 @@ def parser() -> argparse.ArgumentParser:
 _WORKER_MAY = {"status", "quota", "models", "guard", None}
 
 
+def _damaged() -> Path | None:
+    """The database that SQLite cannot read. Its errors do not say which one it is."""
+    root = _root()
+    for file in ([paths.state_dir(root) / "flock.db"] if root else []) + [paths.user_home() / "quota.db"]:
+        try:
+            if file.is_file():
+                with closing(sqlite3.connect(file, timeout=2)) as db:
+                    if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                        return file
+        except sqlite3.OperationalError:  # Busy, or without permission: that is another problem.
+            continue
+        except sqlite3.DatabaseError:
+            return file
+    return None
+
+
+def _in_words(exc: Exception) -> str:
+    """What to do about a fault of the computer rather than of Flock. Empty if it is not one that we know."""
+    text = str(exc)
+    if isinstance(exc, UnicodeError):
+        return "Hay un texto que no está en UTF-8. Si has editado flock.toml o config.toml, guárdalo en UTF-8 y repite"
+    code = getattr(exc, "errno", None)
+    if code in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) or "disk is full" in text:
+        return "No queda sitio en el disco. Libera espacio y repite"
+    if isinstance(exc, sqlite3.Error):
+        if "locked" in text:
+            return "Otra orden de Flock está usando los datos de este proyecto. Espera unos segundos y repite"
+        if "readonly" in text or "unable to open" in text:
+            root = _root()
+            return f"No puedo escribir en {f'{paths.state_dir(root)} o en ' if root else ''}{paths.user_home()}. Comprueba que son tuyas y que tienes permiso"
+        if file := _damaged():
+            lost = "el uso anotado" if file.name == "quota.db" else "el historial de trabajos; sus ramas flock/* siguen en Git"
+            return f"{file} está dañado. Cámbiale el nombre y repite: Flock crea otro. Solo se pierde {lost}"
+        return ""
+    where = getattr(exc, "filename", None)
+    if where and code in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return f"No tengo permiso para usar {where}. Comprueba que es tuyo y que se puede escribir"
+    if where and code in (errno.EEXIST, errno.ENOTDIR):
+        return f"No puedo usar {where}: hay un archivo donde debería haber una carpeta. Cámbiale el nombre y repite"
+    if where and code == errno.EISDIR:
+        return f"No puedo usar {where}: es una carpeta y debería ser un archivo. Cámbiale el nombre y repite"
+    return ""
+
+
+def _fault(exc: Exception, command: str) -> int:
+    """One line for the person, and everything else in the file that they can send us."""
+    detail, kept = traceback.format_exc(), None
+    root = _root()
+    for folder in ([paths.state_dir(root)] if root and paths.state_dir(root).is_dir() else []) + [paths.user_home()]:
+        try:
+            io.atomic_write_text(folder / "last-error.txt", detail)
+            kept = folder / "last-error.txt"
+            break
+        except OSError:
+            continue
+    if not kept:
+        print(detail, file=sys.stderr)
+    said = _in_words(exc) or f"Error interno en flk {command}: {type(exc).__name__}: {io.clip(str(exc), 300)}. Comprueba el equipo con: flk doctor"
+    print(ui.paint(f"{said}." + (f" Detalle: {kept}" if kept else ""), "red"), file=sys.stderr)
+    return exit_codes.FAIL
+
+
 def main(argv: list[str] | None = None) -> int:
+    for fd, name in enumerate(("stdin", "stdout", "stderr")):
+        if getattr(sys, name) is None:  # Whoever called closed it.
+            setattr(sys, name, open(os.devnull, "w" if fd else "r", encoding="utf-8"))
     ui.setup()
+    try:
+        try:
+            return _main(argv)
+        finally:
+            sys.stdout.flush()  # Not when Python exits, where nobody can catch it.
+    except BrokenPipeError:  # `flk status | head -1`: they have read what they wanted.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 141
+    except KeyboardInterrupt:
+        return 130
+
+
+def _main(argv: list[str] | None) -> int:
     p = parser()
     a = p.parse_args(argv)
     if os.environ.get("FLOCK_WORKER") and a.command not in _WORKER_MAY:
@@ -868,13 +995,21 @@ def main(argv: list[str] | None = None) -> int:
         p.print_help()
         return exit_codes.PASS
     try:
+        if home := os.environ.get("FLOCK_HOME"):  # The supervisor and the agents read it from other folders.
+            os.environ["FLOCK_HOME"] = os.path.abspath(os.path.expanduser(home))
         return a.func(a) or 0
+    except BrokenPipeError:
+        raise
+    except UnicodeError as exc:
+        return _fault(exc, a.command)
     except (ValueError, git.GitError) as exc:
         print(ui.paint(str(exc), "red"), file=sys.stderr)
         return exit_codes.FAIL
     except (KeyboardInterrupt, EOFError):  # Ctrl+C, or Ctrl+D at a question.
         print()
         return 130
+    except Exception as exc:
+        return _fault(exc, a.command)
 
 
 if __name__ == "__main__":

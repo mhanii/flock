@@ -12,7 +12,7 @@ STATE_DIR = ".flock"
 
 def user_home() -> Path:
     """Accounts and quota are per user, shared by every project."""
-    return Path(os.environ.get("FLOCK_HOME") or Path.home() / ".flock")
+    return Path(os.environ.get("FLOCK_HOME") or Path.home() / ".flock").expanduser()
 
 
 def user_config() -> Path:
