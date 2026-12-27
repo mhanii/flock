@@ -105,6 +105,15 @@ function field(id, label, placeholder, rows = 1) {
   return el;
 }
 
+/** What was sent is no longer a draft, and the box must not look as if it were still to be sent. */
+function forget(id) {
+  drafts.delete(id);
+  const el = $(id);
+  if (!el) return;
+  if (el.type === "checkbox") el.checked = false;
+  else el.value = "";
+}
+
 // ---------------------------------------------------------------- header
 function controls(run) {
   if (!run || !OPEN.includes(run.status)) return [];
@@ -137,7 +146,7 @@ function newWork(title) {
     event.preventDefault();
     const goal = (drafts.get("goal") || "").trim();
     if (!goal) { $("goal").focus(); return; }
-    if (await act({ action: "start", goal, size: drafts.get("size") || null }, "En marcha")) { drafts.delete("goal"); drafts.delete("size"); }
+    if (await act({ action: "start", goal, size: drafts.get("size") || null }, "En marcha")) { forget("goal"); drafts.delete("size"); }
   };
   return h("form", { class: "new", onsubmit: start },
     h("label", { for: "goal" }, title),
@@ -152,7 +161,7 @@ function newWork(title) {
 function need(q) {
   const id = `answer-${q.id}`;
   const alert = q.type === "blocker";
-  const reply = async (text) => { if (await act({ action: "answer", id: q.id, text }, "Respondido")) drafts.delete(id); };
+  const reply = async (text) => { if (await act({ action: "answer", id: q.id, text }, "Respondido")) forget(id); };
   const options = alert ? ["Visto"] : q.options;
   return h("section", { class: `need${alert ? " alert" : ""}`, "aria-label": TITLES[q.kind] || "Pregunta" },
     h("h2", {}, TITLES[q.kind] || "Te necesitan", q.sender !== "flock" ? `: ${q.sender}` : ""),
@@ -225,7 +234,7 @@ function detail(task) {
     const text = (drafts.get(id) || "").trim();
     if (!text) return;
     const urgent = $(`${id}-urgent`).checked;
-    if (await act({ action: "send", to: task.key, text, urgent }, urgent ? "Interrumpido con tu mensaje" : "Lo leerá en su próximo turno")) drafts.delete(id);
+    if (await act({ action: "send", to: task.key, text, urgent }, urgent ? "Interrumpido con tu mensaje" : "Lo leerá en su próximo turno")) { forget(id); forget(`${id}-urgent`); }
   };
   const open = OPEN.includes(state.run.status) && task.status !== "cancelled";
   return h("div", { class: "detail" },
@@ -237,7 +246,8 @@ function detail(task) {
     open && h("form", { onsubmit: send },
       h("div", { class: "talk" }, field(id, `Mensaje para ${task.key}`, `Escribe a ${task.key}`), h("button", {}, "Enviar")),
       h("div", { class: "talk-more" },
-        h("label", {}, h("input", { type: "checkbox", id: `${id}-urgent` }), "Interrumpir su turno"),
+        h("label", {}, h("input", { type: "checkbox", id: `${id}-urgent`, checked: drafts.get(`${id}-urgent`),
+          onchange: (e) => drafts.set(e.target.id, e.target.checked) }), "Interrumpir su turno"),
         !["done", "failed"].includes(task.status)
           && h("button", { type: "button", class: "quiet", onclick: () => act({ action: "cancel", key: task.key }, `${task.key} cancelada`) }, "Cancelar tarea"))));
 }
@@ -345,4 +355,11 @@ let offline = false;
   }
   setTimeout(loop, offline ? 4000 : 1200);
 })();
+window.addEventListener("hashchange", () => {
+  flow = location.hash.replace("#/", "");
+  selected = null;
+  drafts.clear();  // What was written for one project must not be sent to another.
+  drawn.clear();
+  refresh().catch(() => {});
+});
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh().catch(() => {}); });

@@ -168,6 +168,7 @@ de trabajo. Elige cuáles puede usar en `flk config avanzado`. Para crear uno, g
 
 Se abre con cada `flk run`: Windows Terminal en Windows y `tmux` en Linux. Para apagarla: `--no-gui` en un trabajo, `flk config avanzado` para
 siempre, o la variable `FLOCK_NO_GUI=1` en una terminal. No se abre por SSH ni en integración continua, salvo dentro de `tmux`.
+En un Linux sin escritorio queda preparada en `tmux`, y Flock te dice con qué orden entrar.
 
 Enseña lo que cada CLI cuenta mientras trabaja. Antigravity solo dice qué herramientas usa y su respuesta final; Codex y Claude Code también sus
 mensajes intermedios.

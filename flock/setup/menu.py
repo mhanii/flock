@@ -81,7 +81,7 @@ def work_table(config: dict) -> str:
     rows = []
     for kind, title in cfg.WORK.items():
         prefs = config["work"].get(kind, {})
-        usual = "todas las cuentas" if kind == "general" else "como General"
+        usual = "todas las cuentas" if kind == "general" else "mejor de otro proveedor" if kind == "review" else "como General"
         hard = "" if kind in ("plan", "review") else _chain(prefs.get("advanced", [])) or ui.paint("con más esfuerzo", "dim")
         then = "" if kind == "general" else "espera" if prefs.get("only") else "sigue con General"
         rows.append([title, _chain(prefs.get("normal", [])) or ui.paint(usual, "dim"), hard, then])
@@ -636,7 +636,7 @@ def automatic(*, level: str | None, permission: str | None, chosen_packs: dict, 
     if not active:
         raise ValueError("No hay ninguna cuenta utilizable. Inicia sesión en alguna CLI y repite: flk config")
     data |= {"accounts": accounts, "permissions": permission or data.get("permissions", "auto"),
-             "autonomy": {"level": level or data.get("autonomy", {}).get("level", "L1")}}
+             "autonomy": {**data.get("autonomy", {}), "level": level or data.get("autonomy", {}).get("level", "L1")}}
     if not data.get("work", {}).get("general"):
         data.setdefault("work", {})["general"] = {"normal": [suggested(n, accounts[n], status[n]["models"]) for n in active]}
     _write(data)
