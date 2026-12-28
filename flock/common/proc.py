@@ -18,6 +18,8 @@ import sys
 import tempfile
 import time
 
+from flock.common import git
+
 WINDOWS = os.name == "nt"
 
 # Variables that would make a child believe it is part of the session that launched Flock.
@@ -49,7 +51,7 @@ def which(name: str, path: str | None = None) -> str | None:
 
 def clean_env(extra: dict | None = None, *, drop_store_aliases: bool = False) -> dict:
     apart = "CLAUDE_CONFIG_DIR" in (extra or {})
-    env = {k: v for k, v in os.environ.items()
+    env = {k: v for k, v in git.clean_env().items()
            if k.upper() not in _SESSION_VARS and not k.upper().startswith(_SESSION_PREFIXES) and not (apart and k.upper() in _KEYS)
            or k.upper() in _SIGN_IN and not apart}
     env["PYTHONUTF8"] = "1"

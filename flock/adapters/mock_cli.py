@@ -3,7 +3,7 @@
 Without a script it plans two small tasks and writes a file per task. FLOCK_MOCK_SCRIPT points to a
 JSON list of rules; the first one whose `match` is found in the prompt and still has uses left wins:
   {"match": "regex", "times": 1, "sleep": 0, "write": {"a.txt": "text"}, "delete": ["b"],
-   "reply": {...} | "text", "fail": "error text", "usage": [input, cached, output]}
+   "run": [["git", "stash"]], "reply": {...} | "text", "fail": "error text", "usage": [input, cached, output]}
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 import uuid
@@ -82,6 +83,8 @@ def main() -> int:
             Path(path).write_text(text, encoding="utf-8")
     for path in rule.get("delete", []):
         Path(path).unlink(missing_ok=True)
+    for argv in rule.get("run", []):  # What an agent does in its terminal, whether or not it goes well.
+        subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(rule.get("sleep", 0))
     if rule.get("fail"):
         emit(type="turn.failed", error={"message": rule["fail"]})

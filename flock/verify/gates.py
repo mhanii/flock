@@ -37,6 +37,10 @@ def guard(worktree: Path, base: str, task: dict, changed: list[str],
             verdict = verdict if verdict == "ABORT" else "FAIL"
             issues.append(gate.issue("guard.nested_repo", "Es otro repositorio de Git: sus archivos no se guardarían", file=name.rstrip("/"),
                                      fix_hint="Delete the .git folder inside it and keep its files."))
+    for name in git.buried(worktree, base):
+        verdict = verdict if verdict == "ABORT" else "FAIL"
+        issues.append(gate.issue("guard.submodule", "Es un submódulo, otro repositorio: lo que se cambia dentro no se guardaría", file=name, fix_hint=(
+            "Undo your changes inside it. If they are essential, say in a question that this work belongs in the project of the submodule.")))
     outside = [f for f in changed if not scope.allowed(f, task.get("scope") or [])]
     if outside:
         verdict = verdict if verdict == "ABORT" else "FAIL"

@@ -307,7 +307,7 @@ def cmd_diff(a) -> int:
     def between(branch: str) -> int:
         if not git.ok(s.root, "rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}"):
             raise ValueError("Las ramas de ese trabajo ya se borraron. Si lo fusionaste, sus cambios están en tu historial: git log")
-        return subprocess.run(["git", "diff", f"{run['base_sha']}...{branch}"], cwd=s.root).returncode
+        return subprocess.run(["git", "diff", f"{run['base_sha']}...{branch}"], cwd=s.root, env=git.clean_env()).returncode
     if not a.key:
         return between(run["branch"])
     t = s.store.find_task(run["id"], a.key)
@@ -316,7 +316,7 @@ def cmd_diff(a) -> int:
     if t["worktree"] and Path(t["worktree"]).is_dir():
         git.run(Path(t["worktree"]), "add", "--intent-to-add", "--all", check=False)
         base = t["base_sha"] if s.store.meta(f"merged:{t['id']}") != "1" else git.out(s.root, "merge-base", run["base_sha"], t["branch"])
-        return subprocess.run(["git", "diff", base], cwd=t["worktree"]).returncode
+        return subprocess.run(["git", "diff", base], cwd=t["worktree"], env=git.clean_env()).returncode
     return between(t["branch"])
 
 
@@ -620,6 +620,7 @@ def cmd_skill(a) -> int:
 
 def cmd_guard(a) -> int:
     from flock.guards import hooks
+    git.in_hook = True
     errors, warnings = hooks.check_staged(Path.cwd())
     for text in warnings:
         print(f"Aviso: {text}", file=sys.stderr)

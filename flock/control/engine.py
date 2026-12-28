@@ -215,6 +215,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         if not run:
             return
         if run["worktree"] and Path(run["worktree"]).is_dir() and run["status"] in ("planning", "running", "review"):
+            worktrees.settle(self.root, Path(run["worktree"]), run["branch"])
             git.run(Path(run["worktree"]), "merge", "--abort", check=False)
             if good := self.store.meta(f"good:{run['id']}"):
                 git.run(Path(run["worktree"]), "reset", "--hard", "-q", good)
@@ -606,6 +607,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
 
     def _integration(self, run: dict) -> Path:
         if run["worktree"] and Path(run["worktree"]).is_dir():
+            worktrees.settle(self.root, Path(run["worktree"]), run["branch"])
             return Path(run["worktree"])
         path = worktrees.create(self.root, f"{run['id']}-main", run["branch"], run["base_sha"])
         self.store.update("runs", run["id"], worktree=str(path))
@@ -758,9 +760,12 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 run["prepared"].append(pack.id)
                 self.store.update("runs", run["id"], prepared=run["prepared"])
             tip = git.head(tree)
-            if not task["worktree"] or not Path(task["worktree"]).is_dir():
+            if there := bool(task["worktree"]) and Path(task["worktree"]).is_dir():
+                worktrees.settle(self.root, Path(task["worktree"]), task["branch"])
+            if not there:
                 branch = f"flock/{run['id']}/{task['key']}"
                 path = worktrees.create(self.root, f"{run['id']}-{task['key']}", branch, run["branch"])
+                worktrees.sync(path, run["branch"])  # Its folder was deleted, and what it had committed is still there.
                 self.store.update("tasks", task["id"], worktree=str(path), branch=branch, base_sha=tip, head_sha=git.head(path))
             elif self.store.meta(f"stale:{task['id']}") == "1":
                 self._catch_up(task, tip)
@@ -962,6 +967,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         if not self._set(task, status="checking"):
             return
         tree, base = Path(task["worktree"]), task["base_sha"]
+        worktrees.settle(self.root, tree, task["branch"])
         if role and role["read_only"]:
             git.run(tree, "reset", "--hard", "-q", task["head_sha"])
             git.run(tree, "clean", "-fdq")
@@ -971,13 +977,15 @@ class Engine(Sizing, Directing, Learning, Replanning):
             self._gate_failed(task, gate.result("merge", "FAIL", "Quedan conflictos sin resolver", issues=[
                 gate.issue("merge.markers", "The file still has conflict markers", file=f) for f in left]))
             return
-        if not git.changed_files(tree, base):
+        if not git.changed_files(tree, base) and not git.buried(tree, base):
             may_be_empty = "1" in (self.store.meta(f"merged:{task_id}"), self.store.meta(f"optional:{task_id}"))
             if may_be_empty or task["attempt"]:
                 self._done(task)  # It only had to answer, or it insists that nothing is missing.
             else:
-                self._gate_failed(task, gate.result("changes", "FAIL", "You reported done but no file changed. If nothing is "
-                                                                       "needed, say why in summary and answer done again."))
+                kept = any(f"n {task['branch']}: " in row for row in git.out(tree, "stash", "list", "--format=%gs:").splitlines())  # "On x: ", "WIP on x: ".
+                self._gate_failed(task, gate.result("changes", "FAIL", "You reported done but no file changed. "
+                    + ("Your work is in `git stash list`: bring it back with `git stash pop`. " if kept else "")
+                    + "If nothing is needed, say why in summary and answer done again."))
             return
         logs = self._logs(run["id"], task["key"])
         results = gates.run(tree, base, task, self.config, self.packs, logs, delegated=self._delegated(task),
@@ -1057,7 +1065,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
     def _commit(self, task: dict, tree: Path) -> None:
         """One clean commit per task, whatever the number of attempts and even if the agent committed on its own."""
         base, merging = task["base_sha"], git.ok(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD")
-        git.run(tree, "add", "--all")  # Git does not reset while a file is marked as in conflict, even if it is resolved.
+        git.stage(tree)  # Git does not reset while a file is marked as in conflict, even if it is resolved.
         if not merging and git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD") \
                 and not git.out(tree, "rev-list", "--merges", f"{base}..HEAD"):
             git.run(tree, "reset", "--soft", base)
@@ -1426,11 +1434,20 @@ def merge_run(store: Store, root: Path, run: dict) -> str:
     if git.ok(root, "rev-parse", "-q", "--verify", "MERGE_HEAD"):  # Ours would fail, and undoing it would undo theirs.
         raise ValueError("Tienes otra fusión a medias en esta carpeta. Termínala con git commit, o déjala con git merge --abort, y repite: flk merge")
     dirty = set(git.changed_files(root, "HEAD"))
-    touched = set(git.out(root, "diff", "--name-only", f"{run['base_sha']}...{run['branch']}").splitlines())
+    touched = set(git.run(root, "diff", "--name-only", "--no-renames", "-z", f"{run['base_sha']}...{run['branch']}", "--").stdout.split("\0"))
     if clash := sorted(dirty & touched):
         raise ValueError(f"Tienes cambios sin guardar en archivos que se van a fusionar: {', '.join(clash[:5])}")
+    if lost := worktrees.at_risk(root, run["base_sha"], run["branch"]):
+        raise ValueError(f"Git no vigila estos archivos tuyos y la fusión los borraría: {', '.join(lost[:5])}. Muévelos a otro sitio y repite: flk merge")
+    if staged := [n for n in git.run(root, "diff", "--cached", "--name-only", "--no-renames", "-z").stdout.split("\0") if n]:  # Git would refuse, whatever they are.
+        raise ValueError(f"Tienes cambios preparados con git add y sin guardar: {', '.join(staged[:5])}. Guárdalos con git commit, o quítalos con git restore --staged ., "
+                         "y repite: flk merge")
     tip = git.out(root, "rev-parse", run["branch"])
-    files = worktrees.merge(root, run["branch"], f"{io.clip(run['title'] or 'Flock', 72)}\n\nFlock-Run: {run['id']}")
+    try:
+        files = worktrees.merge(root, run["branch"], f"{io.clip(run['title'] or 'Flock', 72)}\n\nFlock-Run: {run['id']}", hooks=True)
+    except git.GitError as exc:  # Most often a hook of the person, such as one that checks how messages are written.
+        raise ValueError(f"Git no ha aceptado la fusión y no se ha cambiado nada. Dice:\n{exc}\nSi es un hook tuyo, haz la fusión a mano y repite flk merge: "
+                         f"git merge --no-verify {run['branch']}") from exc
     if files:
         raise ValueError(f"Conflicto con cambios nuevos en {run['base_branch']}: {', '.join(files[:5])}. No se ha cambiado nada")
     sha = git.head(root)

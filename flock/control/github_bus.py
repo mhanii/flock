@@ -28,7 +28,7 @@ _OVERLAP = timedelta(minutes=2)
 def gh(root: Path, *args: str) -> str:
     if not shutil.which("gh"):
         raise ValueError("El bus necesita la CLI de GitHub (gh). Instálala y ejecuta: gh auth login")
-    done = subprocess.run(["gh", *args], cwd=root, capture_output=True, timeout=60)
+    done = subprocess.run(["gh", *args], cwd=root, env=git.clean_env(), capture_output=True, timeout=60)
     if done.returncode:
         raise ValueError(f"gh {args[0]}: {io.clip(done.stderr.decode(errors='replace'), 200)}")
     return done.stdout.decode("utf-8", errors="replace").strip()
@@ -50,7 +50,7 @@ def send(store: Store, root: Path, config: dict, *, to: str, text: str, type: st
         if not row or not row["head_sha"]:
             raise ValueError(f"'{task}' todavía no tiene cambios que compartir")
         remote = f"{me}/{task}"
-        git.run(root, "push", "-q", "--force-with-lease", "origin", f"{row['branch']}:refs/heads/{remote}")
+        git.run(root, "push", "-q", "--force-with-lease", "origin", f"{row['branch']}:refs/heads/{remote}", hooks=True)  # Git LFS sends its files in one.
         artifact = f"origin/{remote}"
     # No "@" in the header: GitHub would notify strangers who use those names.
     lines = [f"to: {to.lstrip('@')}", f"from: {sender}@{me}", f"type: {type}"]
