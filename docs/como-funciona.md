@@ -43,6 +43,7 @@ tocarían el mismo archivo, pone una detrás de la otra.
 **Si un acuerdo resulta imposible**, el agente que lo descubre se lo dice al planificador, en vez de arreglarlo cada uno a su manera. Los demás
 paran, lo que ya estaba terminado se comprueba y se une, y el planificador rehace solo lo que queda. Quien estaba a medias conserva sus archivos
 y su conversación. En los niveles en los que apruebas el plan, apruebas también el cambio: ves por qué se rehace, qué se conserva y qué cambia.
+Si una tarea nueva cambia código terminado, puede dejar sin validez una comprobación antigua de ese código: se deja de exigir y se te avisa.
 Se rehace tres veces como mucho por trabajo (`max_replans`). Después decides tú, o en `L3` esa tarea se da por fallida.
 
 **Por qué así.** Planificar bien una vez evita que los agentes se pregunten cosas. Si el formato de la API está en el plan, quien

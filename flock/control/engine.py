@@ -26,9 +26,9 @@ from flock.common import config as cfg, gate, git, io, paths, proc, schema
 from flock.control import handoff, mail, plan as plans, size as sizes, worktrees
 from flock.control.answers import intent
 from flock.control.direction import Directing
-from flock.control.replan import DROPPED, Replanning, asked_planner, to_planner
+from flock.control.replan import Replanning, asked_planner, recipients
 from flock.control.size import Sizing
-from flock.control.store import CLOSED, Store
+from flock.control.store import CLOSED, DROPPED, Store
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
 
 TICK = 0.25
@@ -573,7 +573,7 @@ class Engine(Sizing, Directing, Replanning):
         if notes:
             old = self.store.meta(f"plan:{run_id}") or ""
             extra = f"Your previous plan:\n{old}\n\nThe human asked for these changes:\n{notes}"
-        done, taken = self._closed_keys(run_id) if again else (set(), set())
+        done, taken, busy = self._begin_replan(run_id) if again else (set(), set(), [])
         if again:
             extra = f"{self._replan_notes(run_id)}\n\n{extra}".strip()
         prompt = context.planner(
@@ -589,7 +589,7 @@ class Engine(Sizing, Directing, Replanning):
                     return
                 self._no_plan(run, f"No se pudo planificar: {problem}", again)
                 return
-            plan, errors, remarks = plans.check(result.data, roles=set(roles), packs={p.id for p in self.packs}, done=done, taken=taken)
+            plan, errors, remarks = plans.check(result.data, roles=set(roles), packs={p.id for p in self.packs}, done=done, taken=taken, busy=busy)
             if plan:
                 break
             prompt += "\n\nYour previous plan was rejected. Fix this and answer with the whole plan again:\n" + "\n".join(
@@ -634,6 +634,7 @@ class Engine(Sizing, Directing, Replanning):
                     self.store.add_task(run["id"], spec)
             text = plans.render(plan, remarks, self.router.preview)
             self.store.meta(f"plan:{run['id']}", text)
+            self.store.meta(f"remarks:{run['id']}", json.dumps({"notes": remarks, "questions": plan["questions"]}, ensure_ascii=False))
             self.store.interfaces(run["id"], plan["interfaces"])
             level = self.store.run(run["id"])["level"]
             ask = level in ("L0", "L1") or level == "L2" and bool(plan["questions"])
@@ -706,22 +707,23 @@ class Engine(Sizing, Directing, Replanning):
         letters = mail.render(inbox)
         if resumed:
             return context.worker_next(task, failure=task["failure"], mail=letters, note=task["note"])
-        # A new conversation knows nothing of what the previous one was told.
+        # A new conversation knows nothing of what the previous one was told. The planner's letters only repeat what it reads below.
+        letters = mail.render([m for m in inbox if m["sender"] != mail.PLANNER])
         new = {m["id"] for m in inbox}
-        if told := [m for m in mail.delivered(self.store, run["id"], task["key"]) if m["id"] not in new]:
+        if told := [m for m in mail.delivered(self.store, run["id"], task["key"]) if m["id"] not in new and m["sender"] != mail.PLANNER]:
             letters = ("Already delivered to the agent that had this task before you, oldest first. They still count, but may be done:\n"
                        + mail.render(told) + ("\n\nNew:\n" + letters if letters else ""))
         tree = Path(task["worktree"])
         used = [p for p in self.packs if self._uses(p, task)]
         logs = self._logs(run["id"], task["key"])
         values = gates.pack_values(task, [], logs)
-        others = [t for t in self.store.tasks(run["id"]) if t["id"] != task["id"]]
+        others = [t for t in self.store.tasks(run["id"]) if t["id"] != task["id"] and t["status"] != "cancelled"]
         note = task["note"]
         if task["failure"]:
             note += f"\nWork already done in this folder did not pass this check. Look at `git diff`, then fix it:\n{task['failure']}"
         dynamic = context.worker_first(
             task, goal=run["goal"], interfaces=self.store.interfaces(run["id"]), mail=letters, note=note.strip(), env=self._environment(),
-            team=[f"{t['key']} ({'finished' if t['status'] == 'done' else 'working or pending'}): {t['title']}"
+            team=[f"{t['key']} ({ {'done': 'finished', 'failed': 'given up'}.get(t['status'], 'working or pending')}): {t['title']}"
                   + (f" [{', '.join(t['scope'][:4])}]" if t["scope"] else "") for t in others],
             done=[f"{t['key']}: {t['summary']}" for t in others if t["status"] == "done" and t["summary"]],
             repo_map=repo_map.build(tree, scope=task["scope"], max_chars=int(self.config["context"]["repo_map_chars"])),
@@ -820,8 +822,8 @@ class Engine(Sizing, Directing, Replanning):
                 self._set(task, preview=preview)
         letters = reply.get("messages") or []
         for m in letters:
-            if isinstance(m, dict) and str(m.get("text") or "").strip() and not to_planner(m):
-                self._deliver(run, task, m)
+            if isinstance(m, dict) and str(m.get("text") or "").strip() and (to := recipients(m)):
+                self._deliver(run, task, {**m, "to": to})
         status, level = reply["status"], self.store.run(run["id"])["level"]
         why = asked_planner(letters)
         if why and status not in ("waiting", "blocked"):  # It found a way, so the plan stays. The person may want to know.
@@ -1108,7 +1110,8 @@ class Engine(Sizing, Directing, Replanning):
                     + "\n".join(f"- {f}" for f in files)))
                 return
             done = [t for t in self.store.tasks(run["id"]) if t["status"] == "done"]
-            others = [c for t in done for c in t["verify"]]
+            old = self._superseded(task, done)
+            others = [c for t in done for c in t["verify"] if c not in old]
             # With nobody else's changes in between, this exact tree has already passed the task's own checks.
             alone = before == task["base_sha"]
             cmds = _dedupe([*([] if alone else [*self.config["verify"]["commands"], *task["verify"]]), *others])
@@ -1127,6 +1130,8 @@ class Engine(Sizing, Directing, Replanning):
                                   "is now in your folder.\n" + res["summary"])
                 self._gate_failed(self.store.task(task_id), res)
                 return
+            if old:
+                self._retire(task, done, old, tree)
             tip = git.head(tree)
             self.store.meta(f"good:{run['id']}", tip)
             self.store.meta(f"merged:{task_id}", "1")

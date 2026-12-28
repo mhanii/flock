@@ -52,6 +52,7 @@ _JSON = {"acceptance", "scope", "depends_on", "verify", "packs", "preview", "opt
 ACTIVE_RUN = ("planning", "awaiting_plan", "running", "review", "paused")
 # A task in one of these states is finished, for better or worse.
 CLOSED = ("done", "failed", "cancelled")
+DROPPED = "El plan nuevo ya no la necesita"  # Why a task was cancelled when the plan was made again: nobody misses it.
 WAKING_S = 1.5
 
 

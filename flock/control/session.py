@@ -1,6 +1,7 @@
 """What the CLI and the dashboard do to a project: start work, talk to it, and look at it."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ from flock.budget import routing
 from flock.budget.quota import Quota
 from flock.common import config as cfg, git, io, paths, proc
 from flock.control import direction, engine, mail, plan as plans, projects, size as sizes
-from flock.control.store import ACTIVE_RUN, CLOSED, Store
+from flock.control.store import ACTIVE_RUN, CLOSED, DROPPED, Store
 from flock.guards import hooks
 from flock.verify import packs
 
@@ -120,11 +121,13 @@ class Session:
             if question:
                 quota = Quota(self.config)
                 try:
-                    plan = {"summary": question["text"].split("\n", 1)[0], "tasks": [t for t in self.store.tasks(run["id"]) if t["status"] not in CLOSED], "questions": [], "interfaces": self.store.interfaces(run["id"])}
-                    text = plans.render(plan, [], routing.Router(self.config, quota).preview)
+                    plan = {"summary": question["text"].split("\n", 1)[0], "tasks": [t for t in self.store.tasks(run["id"]) if t["status"] not in CLOSED], "interfaces": self.store.interfaces(run["id"])}
+                    said = json.loads(self.store.meta(f"remarks:{run['id']}") or '{"notes": [], "questions": []}')
+                    text = plans.render({**plan, "questions": said["questions"]}, said["notes"], routing.Router(self.config, quota).preview)
                 finally:
                     quota.close()
                 self.store.update("messages", question["id"], text=text)
+                self.store.meta(f"plan:{run['id']}", text)
         return self.store.task(task["id"])
 
     def spawn(self, spec: dict, *, level: str | None = None) -> str:
@@ -213,7 +216,7 @@ class Session:
         run = self.store.last_run()
         if not run or run["status"] not in ACTIVE_RUN:
             raise ValueError("No hay ningún trabajo abierto")
-        names = {t["key"] for t in self.store.tasks(run["id"])}
+        names = {t["key"] for t in self.store.tasks(run["id"]) if t["reason"] != DROPPED}
         wanted = [n.strip().lstrip("@").lower() for n in to.split(",")]
         if missing := [n for n in wanted if n not in names | {"all", "todos", "human"}]:
             raise ValueError(f"No existe '{missing[0]}'. Agentes: {', '.join(sorted(names)) or 'ninguno'}")
