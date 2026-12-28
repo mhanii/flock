@@ -630,6 +630,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         done, taken = self._closed_keys(run_id) if again else (set(), set())
         if again:
             extra = f"{self._replan_notes(run_id)}\n\n{extra}".strip()
+            self._again(run_id, finished=sorted(done))
         most = max(self.config["limits"]["max_tasks"], len(self._left_to_do(run_id)) if again else 0)
         form = plans.form(self.config, self.root, most)
         prompt = context.planner(
@@ -695,6 +696,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 remarks = [*self._rework(run, plan), *remarks]
             else:
                 self.store.execute("DELETE FROM tasks WHERE run_id=?", run["id"])
+                self._again(run["id"], asked={})  # Whoever asked for another plan is gone too.
                 for spec in plan["tasks"]:
                     self.store.add_task(run["id"], spec)
             text = plans.render(plan, remarks, self.config, self.router.preview)
@@ -781,7 +783,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         used = [p for p in self.packs if self._uses(p, task)]
         logs = self._logs(run["id"], task["key"])
         values = gates.pack_values(task, [], logs)
-        others = [t for t in self.store.tasks(run["id"]) if t["id"] != task["id"]]
+        others = [t for t in self.store.tasks(run["id"]) if t["id"] != task["id"] and t["reason"] != DROPPED]
         note = "\n\n".join(filter(None, [lessons.text(self.store), task["note"]]))
         if task["failure"]:
             note += f"\nWork already done in this folder did not pass this check. Look at `git diff`, then fix it:\n{task['failure']}"
@@ -1023,7 +1025,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         """Packs that the plan gave to other tasks and not to this one. Touching one of their files must not make this task
         answer for how the product looks: its author may not even be allowed to change what would be judged. Cheap checks
         of its own files still run."""
-        planned = {p for other in self.store.tasks(task["run_id"]) if other["id"] != task["id"] for p in other["packs"] or []}
+        planned = {p for other in self.store.tasks(task["run_id"]) if other["id"] != task["id"] and other["reason"] != DROPPED for p in other["packs"] or []}
         return frozenset(planned - set(task["packs"] or []))
 
     def _rounds(self, run_id: str) -> int:
@@ -1387,7 +1389,12 @@ def reopen_run(store: Store, root: Path, run: dict) -> None:
         store.update("runs", run["id"], status=before["status"], summary=None, finished_at=None)
         for task_id, status in before["tasks"].items():
             store.update("tasks", task_id, status=status)
-        for question in before["questions"]:
+        # "cancelar" and "parar" are answers too: what they answered is asked again, or nothing would ever go on.
+        waiting = [("task_id=?", t) for t, status in before["tasks"].items() if status == "waiting_human"]
+        waiting += [("kind LIKE ?", "plan%")] if before["status"] == "awaiting_plan" else []
+        last = [store.one(f"SELECT id FROM messages WHERE run_id=? AND type IN ('question','blocker') AND {which} ORDER BY rowid DESC LIMIT 1", run["id"], value)
+                for which, value in waiting]
+        for question in {*before["questions"], *(q["id"] for q in last if q)}:
             store.execute("UPDATE messages SET closed_at=NULL, delivered_at=NULL, answer=NULL, kind=REPLACE(kind, '/handled', '') WHERE id=?", question)
         store.event("run", "Trabajo reabierto donde estaba", run["id"])
 

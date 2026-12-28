@@ -38,9 +38,9 @@ class Replanning:
     def _again(self, run_id: str, **changes) -> dict:
         """`count`: times so far. `asked`: who asked for the current one, and why. `open`: it is being made or approved.
         `before`: the tasks that were left and the interfaces when it began, which is what the agents know until a new plan is approved.
-        `human`: what the person asked of earlier plans."""
+        `human`: what the person asked of earlier plans. `since`: when it began. `finished`: what the planner was told that is finished."""
         with self.store.tx():
-            now = {"count": 0, "asked": {}, "open": False, "before": {}, "human": [], **json.loads(self.store.meta(f"replan:{run_id}") or "{}"), **changes}
+            now = {"count": 0, "asked": {}, "open": False, "before": {}, "human": [], "since": 0, "finished": [], **json.loads(self.store.meta(f"replan:{run_id}") or "{}"), **changes}
             if changes:
                 self.store.meta(f"replan:{run_id}", json.dumps(now, ensure_ascii=False))
         return now
@@ -69,7 +69,7 @@ class Replanning:
                 if self.store.run(run["id"])["status"] != "running":
                     return True
                 told = self.store.meta(f"notes:{run['id']}")
-                self._again(run["id"], open=True, count=now["count"] + 1, human=now["human"] + ([told] if told else []),
+                self._again(run["id"], open=True, count=now["count"] + 1, since=time.time(), human=now["human"] + ([told] if told else []),
                             before={"interfaces": self.store.interfaces(run["id"]), "tasks": {
                                 t["key"]: {f: t[f] for f in SPEC} for t in self.store.tasks(run["id"]) if t["status"] not in CLOSED}})
                 self.store.meta(f"notes:{run['id']}", "")
@@ -126,6 +126,11 @@ class Replanning:
         with self.store.tx():
             if self.store.run(run["id"])["status"] != "planning":
                 return
+            if self.store.meta(f"notes:{run['id']}"):  # The tasks are those of a proposal that the person did not approve.
+                self.store.update("runs", run["id"], status="awaiting_plan")
+                mail.ask_human(self.store, run_id=run["id"], kind="plan", options=["aprobar", "cancelar"],
+                               text=f"{text}\nEl plan sigue como estaba:\n\n" + self.store.meta(f"plan:{run['id']}"))
+                return
             asked = self._again(run["id"])["asked"]
             self.store.update("runs", run["id"], status="running")
         for key, why in asked.items():
@@ -137,10 +142,12 @@ class Replanning:
         run_id, now = run["id"], self._again(run["id"])
         done, (_, given_up) = self._settled(run_id), self._closed_keys(run_id)
         old = {t["key"]: t for t in self.store.tasks(run_id)}
+        # The person may have approved it or sent it back while the planner was thinking: it is not in the plan, and it goes on.
+        done |= {k: old[k] for k in now["finished"] if k in old and old[k]["status"] not in CLOSED}
         before = now["before"]["tasks"]  # Not what is in the tasks: a proposal that was not approved may have changed them.
         agreed = plan["interfaces"] != now["before"]["interfaces"]
-        # Letters of a proposal that was not approved never reached anybody.
-        self.store.execute("DELETE FROM messages WHERE run_id=? AND sender=? AND delivered_at IS NULL", run_id, mail.PLANNER)
+        # Letters of a proposal that was not approved never reached anybody. Those of an earlier plan that was approved still have to.
+        self.store.execute("DELETE FROM messages WHERE run_id=? AND sender=? AND delivered_at IS NULL AND created_at>=?", run_id, mail.PLANNER, now["since"])
         corrected = []
         for spec in plan["tasks"]:
             task = old.get(spec["key"])
@@ -161,6 +168,7 @@ class Replanning:
                               fingerprint="", scope_strikes=0, **({"failure": ""} if changed else {}), **({"note": ""} if task["session_id"] else {}))
             if changed:
                 self.store.meta(f"respecified:{task['id']}", str(time.time()))
+                self.store.meta(f"looks:{task['id']}", '{"looks": 0, "ts": 0, "versions": []}')  # It is other work: it is reviewed from the start.
             if task["worktree"]:
                 self.store.meta(f"stale:{task['id']}", "1")
         for key in now["asked"].keys() & done.keys():  # It was correcting something already merged.
