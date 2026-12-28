@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -s tests -t .
+      - run: python -m tests.parallel --slowest 15
   vendor-clis:  # Their real programs, with a pretend model. Fails when an update changes a flag.
     runs-on: ubuntu-latest
     timeout-minutes: 20
