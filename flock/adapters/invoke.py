@@ -1,6 +1,7 @@
 """Run one agent turn: build the command, stream its events, and return a normalised TurnResult."""
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -132,7 +133,12 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
 
     parser = streams.PARSERS[manifest["stream"]]()
     start, error_kind = time.monotonic(), "none"
-    log = open(turn.log_path, "ab") if turn.log_path else None
+    log = open(turn.log_path, "ab", buffering=0) if turn.log_path else None
+
+    def note(raw: bytes) -> None:
+        if log:
+            with suppress(OSError):  # With the disk full, what the agent answers matters more than its log.
+                log.write(raw)
     with tempfile.TemporaryFile() as err_file:
         try:
             child = proc.Child(argv, cwd=workspace, env=child_env, stderr=err_file,
@@ -140,7 +146,13 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         except OSError as exc:
             shutil.rmtree(scratch, ignore_errors=True)
             return TurnResult(False, exit_code=126, error_kind="cli_missing", error=str(exc))
-        on_start(child.pid)
+        try:
+            on_start(child.pid)
+        except BaseException:  # Nobody would be watching it.
+            child.kill()
+            child.close()
+            shutil.rmtree(scratch, ignore_errors=True)
+            raise
 
         unread: list[str] = []
 
@@ -148,13 +160,11 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
             seen = None
             for raw in child.popen.stdout:  # Whatever happens, keep emptying the pipe: an agent that cannot write waits for ever.
                 try:
-                    if log:
-                        log.write(raw)
-                        log.flush()
+                    note(raw)
                     step = parser.feed(raw.decode("utf-8", errors="replace"))
                     if parser.out.session_id and parser.out.session_id != seen:
+                        on_session(parser.out.session_id)
                         seen = parser.out.session_id
-                        on_session(seen)
                     if step:
                         on_step(step)
                 except Exception as exc:
@@ -192,7 +202,7 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         stderr = err_file.read().decode("utf-8", errors="replace")
     if log:
         if stderr:
-            log.write(b"\n--- stderr ---\n" + stderr.encode("utf-8"))
+            note(b"\n--- stderr ---\n" + stderr.encode("utf-8"))
         log.close()
     if spill:
         spill.unlink(missing_ok=True)

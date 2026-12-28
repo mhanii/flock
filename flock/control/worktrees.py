@@ -49,7 +49,7 @@ def sync(worktree: Path, target: str) -> list[str]:
         return []
     files = git.conflicts(worktree)
     if not files:
-        raise git.GitError(merged.stderr.strip()[:400] or merged.stdout.strip()[:400])
+        raise git.GitError(git.short(merged.stderr or merged.stdout))
     return files
 
 
@@ -61,7 +61,7 @@ def merge(into: Path, branch: str, message: str) -> list[str]:
     files = git.conflicts(into)
     git.run(into, "merge", "--abort", check=False)
     if not files:
-        raise git.GitError((merged.stderr or merged.stdout).strip()[:400])
+        raise git.GitError(git.short(merged.stderr or merged.stdout))
     return files
 
 

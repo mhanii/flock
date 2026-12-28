@@ -13,6 +13,12 @@ class GitError(RuntimeError):
     pass
 
 
+def short(text: str) -> str:
+    """What Git said, without its middle if it is long: the reason is often the last line."""
+    text = text.strip()
+    return text if len(text) <= 400 else f"{text[:200]} … {text[-200:]}"
+
+
 def run(cwd: Path, *args: str, check: bool = True, input: str | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", "GIT_EDITOR": "true"}
     proc = subprocess.run(["git", "-c", "core.quotepath=off", "-c", "core.longpaths=true", *args],
@@ -21,7 +27,7 @@ def run(cwd: Path, *args: str, check: bool = True, input: str | None = None) -> 
     proc.stdout = proc.stdout.decode("utf-8", errors="replace")
     proc.stderr = proc.stderr.decode("utf-8", errors="replace")
     if check and proc.returncode:
-        raise GitError(f"git {' '.join(args[:3])}: {(proc.stderr or proc.stdout).strip()[:400]}")
+        raise GitError(f"git {' '.join(args[:3])}: {short(proc.stderr or proc.stdout)}")
     return proc
 
 
@@ -94,5 +100,5 @@ def commit_all(cwd: Path, message: str) -> str | None:
     # Flock has already run the guards; user hooks may need tools the worktree does not have.
     done = signing(cwd, "commit", "--no-verify", "-q", "-F", "-", input=message)
     if done.returncode:
-        raise GitError(f"git commit: {(done.stderr or done.stdout).strip()[:400]}")
+        raise GitError(f"git commit: {short(done.stderr or done.stdout)}")
     return head(cwd)

@@ -6,14 +6,14 @@ model families apart.
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import os
 import sqlite3
 import threading
 import time
 
 from flock.adapters import registry
-from flock.common import io, paths, proc
+from flock.common import db, io, paths, proc
 
 SLOT_S = 90  # A slot that nobody renews for this long belongs to a supervisor that hung.
 MIN_WAIT_S = 5  # Some providers ask for milliseconds. Starting an agent takes longer than that.
@@ -51,16 +51,25 @@ class Quota:
         with self._lock, closing(self._db.execute(sql, args)) as cur:
             return cur.fetchall()
 
+    @contextmanager
+    def _tx(self):
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                self._db.execute("COMMIT")
+            except BaseException:
+                db.rollback(self._db)
+                raise
+
     # -------------------------------------------------------------- writing
     def record_windows(self, account: str, rows: list[dict], now: float | None = None) -> None:
         now = now or time.time()
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
+        with self._tx():
             self._db.execute("DELETE FROM windows WHERE account=?", (account,))
             self._db.executemany(
                 "INSERT INTO windows VALUES (?,?,?,?,?,?)",
                 [(account, r["pool"], r["window"], r["used_pct"], r.get("resets_at") or 0, now) for r in rows])
-            self._db.execute("COMMIT")
 
     def record_probe(self, account: str, error: str = "", models: list[str] | None = None) -> None:
         with self._lock:
@@ -101,19 +110,13 @@ class Quota:
     def acquire(self, account: str, limit: int, project: str = "") -> str | None:
         """Take one of the account's slots, or None if another supervisor took the last one."""
         slot = io.new_id("s-")
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                rows = self._db.execute("SELECT id, account, pid, until FROM slots").fetchall()
-                gone = [r["id"] for r in rows if r["until"] <= time.time() or not proc.alive(r["pid"])]
-                self._db.executemany("DELETE FROM slots WHERE id=?", [(i,) for i in gone])
-                free = sum(r["account"] == account and r["id"] not in gone for r in rows) < limit
-                if free:
-                    self._db.execute("INSERT INTO slots VALUES (?,?,?,?,?)", (slot, account, os.getpid(), project, time.time() + SLOT_S))
-                self._db.execute("COMMIT")
-            except BaseException:
-                self._db.execute("ROLLBACK")
-                raise
+        with self._tx():
+            rows = self._db.execute("SELECT id, account, pid, until FROM slots").fetchall()
+            gone = [r["id"] for r in rows if r["until"] <= time.time() or not proc.alive(r["pid"])]
+            self._db.executemany("DELETE FROM slots WHERE id=?", [(i,) for i in gone])
+            free = sum(r["account"] == account and r["id"] not in gone for r in rows) < limit
+            if free:
+                self._db.execute("INSERT INTO slots VALUES (?,?,?,?,?)", (slot, account, os.getpid(), project, time.time() + SLOT_S))
         return slot if free else None
 
     def renew(self, slots: dict[str, str], project: str = "") -> None:

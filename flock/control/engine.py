@@ -8,12 +8,18 @@ Every state lives in SQLite, so the supervisor can die at any point and continue
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
+import sqlite3
+import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -22,7 +28,7 @@ from flock.adapters import invoke, registry
 from flock.budget import pricing, probes
 from flock.budget.quota import Quota
 from flock.budget.routing import Choice, Route, Router
-from flock.common import config as cfg, gate, git, io, paths, proc, schema
+from flock.common import config as cfg, db, gate, git, io, paths, proc, schema
 from flock.control import effort, handoff, lessons, mail, plan as plans, size as sizes, worktrees
 from flock.control.answers import intent
 from flock.control.direction import Directing
@@ -33,6 +39,9 @@ from flock.control.store import CLOSED, Replaced, Store
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
 
 TICK = 0.25
+RETRY_S = 5  # After a full disk or a busy database. The same job waits twice as long each time.
+RETRIES = 7  # About ten minutes. If it is still the same, a person has to look at it.
+ROOM = 1_000_000  # Bytes free, at least, to go on after a full disk.
 FROZEN = "En pausa hasta que confirmes la alerta de seguridad"
 SMALL_DIFF = 20       # Changed lines. The final review skips anything smaller.
 
@@ -64,41 +73,65 @@ class Engine(Sizing, Directing, Learning, Replanning):
         self.idle = False  # There was no open job. One that is reopened then has tasks that nobody is on.
         self.watch = cfg.Watch(config, self.root)
         self.stamp, self.outdated = paths.code_stamp(), False  # Flock was updated while this was running.
+        self.cut: Counter = Counter()  # Times in a row that each job was cut off by a full disk or a busy database.
 
     # ================================================================ main loop
     def serve(self) -> None:
         """Run until there is nothing left to do. The caller must own the supervisor claim."""
-        beat, seen = 0.0, self.stamp
+        beat, seen, ready, trouble, told = 0.0, self.stamp, False, None, False
         try:
-            self.recover()
             while not self.stopping.is_set():
-                if time.time() - beat > 3:
-                    beat = time.time()
-                    if not self.store.keep_supervisor():
-                        self.lost = True  # Two at once would put two agents in the same folder.
+                try:
+                    if not ready:
+                        self.recover()
+                        ready = True
+                    if time.time() - beat > 3:
+                        beat = time.time()
+                        if not self.store.keep_supervisor():
+                            self.lost = True  # Two at once would put two agents in the same folder.
+                            break
+                        try:
+                            self.quota.renew(dict(self.slots), self.root.name)
+                        except sqlite3.Error as exc:  # What a person says to this project does not wait for the accounts, which are common to all.
+                            if not db.passing(exc):
+                                raise
+                        self._reload()
+                        self._refresh_quota()
+                        now = paths.code_stamp()
+                        if now and now == seen and now != self.stamp and not self.outdated:  # Twice the same: it is no longer being copied.
+                            self.outdated = True
+                            self.store.event("update", "Flock se ha actualizado: acabo lo que está en marcha y sigo con la versión nueva")
+                        seen = now
+                    going = self.tick()
+                    if trouble and not told:
+                        self._tell(trouble)
+                    trouble = None
+                    if not going:
                         break
-                    self.quota.renew(dict(self.slots), self.root.name)
-                    self._reload()
-                    self._refresh_quota()
-                    now = paths.code_stamp()
-                    if now and now == seen and now != self.stamp and not self.outdated:  # Twice the same: it is no longer being copied.
-                        self.outdated = True
-                        self.store.event("update", "Flock se ha actualizado: acabo lo que está en marcha y sigo con la versión nueva")
-                    seen = now
-                if not self.tick():
-                    break
+                except (sqlite3.Error, OSError, git.GitError) as exc:
+                    if not db.passing(exc):
+                        raise
+                    if not trouble:
+                        trouble, told = exc, self._tell(exc)
+                        with suppress(OSError):
+                            print(f"{time.strftime('%d/%m %H:%M')} {_why_waiting(exc)} ({exc})", file=sys.stderr, flush=True)
+                    beat = 0.0  # First of all, see if somebody else took its place meanwhile.
+                    self.stopping.wait(RETRY_S)
                 self.stopping.wait(TICK)
         except Replaced:
             self.lost = True
         finally:
+            self.stopping.set()  # Whatever waits for room must not wait any longer.
             for job in self.jobs.values():
                 job.why = job.why or "shutdown"
                 job.stop.set()
             for job in list(self.jobs.values()):
                 job.thread.join(timeout=20)
-            for slot in list(self.slots):
-                self.quota.release(slot)
-            self.store.release_supervisor()
+            with suppress(sqlite3.Error):  # Both end by themselves when nobody renews them.
+                for slot in list(self.slots):
+                    self.quota.release(slot)
+            with suppress(sqlite3.Error):
+                self.store.release_supervisor()
 
     def tick(self) -> bool:
         """One pass. Returns False when the supervisor can exit."""
@@ -121,8 +154,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
         if self.idle:
             if any(not key.startswith(("quota", "learn:")) for key in self.jobs):
                 return True  # What was stopped is still ending.
-            self.idle = False
             self.recover()
+            self.idle = False
         if run["status"] == "paused":
             self._stop_jobs(lambda key: not key.startswith(("quota", "final:", "learn:")), "pause")
             return bool(self.jobs) or self.store.has_timers()
@@ -161,29 +194,123 @@ class Engine(Sizing, Directing, Learning, Replanning):
     def _guarded(self, name: str, target, args) -> None:
         try:
             target(*args)
+            self.cut.pop(name, None)
+            return
         except Replaced:
-            pass  # The other supervisor does it. The main loop will notice too.
+            return  # The other supervisor does it. The main loop will notice too.
         except Stopped:
-            if name.startswith("task:"):  # Its review did not end. If the task goes on, it is checked again.
-                self._set({"id": name.partition(":")[2]}, status="to_check")
-        except Exception as exc:  # A bug or a full disk must reach the person, not vanish with the thread.
-            io.atomic_write_text(paths.state_dir(self.root) / "last-error.txt", traceback.format_exc())
-            kind, _, ident = name.partition(":")
-            text = f"Error interno en {name}: {type(exc).__name__}: {io.clip(str(exc), 300)}"
-            if kind == "task" and (task := self.store.task(ident)):
-                self._pause(task, "stalled", text, ["reintentar", "saltar", "parar"])
-            elif kind == "direction":  # It is an extra: the work goes on without it.
-                self.store.event("direction", text, ident)
-                if self._direction(ident).get("status") == "refine":  # Theirs, and hours of work: it stays as it was.
-                    self._stay(ident, f" {text}.")
-                else:
-                    self._direction(ident, {"status": "none"})
-            elif kind == "plan" and self._again(ident)["open"]:
-                self._no_new_plan(self.store.run(ident), text)
+            then = partial(self._stopped, name)
+        except Exception as exc:  # A bug must reach the person, not vanish with the thread. Nobody would ever touch its task again.
+            then = partial(self._report, name, exc, traceback.format_exc())
+            if db.passing(exc) and self._hold(name, exc):
+                then = partial(self._repeat, name)
+        while True:
+            try:
+                then()
+                return
+            except Replaced:
+                return
+            except Exception as worse:
+                if not db.passing(worse):
+                    if then.func == self._report:
+                        raise
+                    then = partial(self._report, name, worse, traceback.format_exc())
+                    continue
+            if self.lost or self.stopping.wait(RETRY_S):
+                return  # The next supervisor picks it up.
+
+    def _stopped(self, name: str) -> None:
+        if name.startswith("task:"):  # Its review did not end. If the task goes on, it is checked again.
+            self._set({"id": name.partition(":")[2]}, status="to_check")
+
+    def _hold(self, name: str, exc: Exception) -> bool:
+        """Wait before doing again what a full disk or a busy database cut off, or until somebody stops it. False if it has been done enough times."""
+        stop = self.jobs[name].stop if name in self.jobs else self.stopping
+        self._tell(exc)
+        if db.no_room(exc) and not _room(self.root):  # It may take hours, and nothing is spent meanwhile.
+            while not stop.wait(RETRY_S) and not _room(self.root):
+                pass
+            return True
+        self.cut[name] += 1
+        if self.cut[name] > RETRIES:
+            del self.cut[name]
+            return False
+        stop.wait(RETRY_S * 2 ** (self.cut[name] - 1))
+        return True
+
+    def _until_writable(self) -> None:
+        """Wait while the disk is full or somebody holds the database, or until this supervisor ends. Any other trouble is for whoever writes next."""
+        while not self.lost:
+            try:
+                self.store.meta("writable", str(time.time()))
+                return
+            except sqlite3.Error as exc:
+                if not db.passing(exc) or self.stopping.wait(RETRY_S):
+                    return
+
+    def _tell(self, exc: Exception) -> bool:
+        """Say why the work waits, once and not every few seconds. False if not even that can be written."""
+        text = _why_waiting(exc)
+        try:
+            last = self.store.one("SELECT text FROM events ORDER BY id DESC LIMIT 1")
+            if not last or last["text"] != text:
+                self.store.event("error", text)
+            return True
+        except sqlite3.Error:
+            return False
+
+    def _repeat(self, name: str) -> None:
+        """What was cut off is nobody's fault: it is done again. The next pass starts by itself plans, final reviews, directions and lessons."""
+        kind, _, ident = name.partition(":")
+        if kind != "task" or not (task := self.store.task(ident)):
+            return
+        if task["status"] == "integrating":
+            with self.merge_lock:
+                self._clean(self.store.run(task["run_id"]))
+            self._set(task, status="approved")
+        elif task["status"] == "checking":
+            self._set(task, status="to_check")
+        elif task["status"] == "running":
+            with self.store.tx():
+                if not task["session_id"] or not task["step"]:  # It had not begun, so nobody has read this mail.
+                    self.store.execute("UPDATE messages SET delivered_at=NULL WHERE run_id=? AND recipient=? AND delivered_at>=?",
+                                       task["run_id"], task["key"], task["started_at"] or 0)
+                self._set(task, status="ready", pid=None, note=(
+                    "Your previous turn could not be saved because the computer ran out of space or was busy, not because of the task. "
+                    "Check `git status` and `git diff` for your work, continue from there and finish the whole task."))
+
+    def _clean(self, run: dict) -> None:
+        """Take half a merge out of the common folder of a job."""
+        if not run["worktree"] or not Path(run["worktree"]).is_dir():  # Never the folder of the person.
+            return
+        tree = Path(run["worktree"])
+        git.run(tree, "merge", "--abort", check=False)
+        git.run(tree, "reset", "--hard", "-q", self.store.meta(f"good:{run['id']}") or "HEAD")
+        git.run(tree, "clean", "-fdq")  # New files that the merge had already written would stop the next one.
+
+    def _report(self, name: str, exc: Exception, trace: str) -> None:
+        with suppress(OSError):
+            io.atomic_write_text(paths.state_dir(self.root) / "last-error.txt", trace)
+        kind, _, ident = name.partition(":")
+        text = f"Error interno en {name}: {type(exc).__name__}: {io.clip(str(exc), 300)}"
+        if kind == "task" and (task := self.store.task(ident)):
+            self._pause(task, "stalled", text, ["reintentar", "saltar", "parar"])
+        elif kind == "direction":  # It is an extra: the work goes on without it.
+            self.store.event("direction", text, ident)
+            if self._direction(ident).get("status") == "refine":  # Theirs, and hours of work: it stays as it was.
+                self._stay(ident, f" {text}.")
             else:
-                run_id = ident
-                self.store.update("runs", run_id, status="failed", finished_at=time.time(), summary=text)
-                mail.tell_human(self.store, run_id=run_id, text=text)
+                self._direction(ident, {"status": "none"})
+        elif kind == "plan" and self._again(ident)["open"]:
+            self._no_new_plan(self.store.run(ident), text)
+        elif kind in ("quota", "learn"):  # Also extras, and the job that it learns from has already ended.
+            self.store.event("error", text)
+            if kind == "learn":
+                self.store.meta(f"learn:{ident}", "done")
+        else:
+            run_id = ident
+            self.store.update("runs", run_id, status="failed", finished_at=time.time(), summary=text)
+            mail.tell_human(self.store, run_id=run_id, text=text)
 
     def _stop_jobs(self, which, why: str) -> None:
         for key, job in self.jobs.items():
@@ -251,7 +378,12 @@ class Engine(Sizing, Directing, Learning, Replanning):
             if run and q["kind"] == "merge":  # Apart: Git takes its time, and a merge cannot be undone with the rest.
                 self.store.update("messages", q["id"], kind="merge/handled")
                 if q["answer"]:
-                    self._answer_merge(run, q["answer"])
+                    try:
+                        self._answer_merge(run, q["answer"])
+                    except sqlite3.Error:  # Git may have merged already, and nobody would close the job. Doing it twice changes nothing.
+                        self._until_writable()
+                        self.store.update("messages", q["id"], kind="merge")
+                        raise
                 continue
             with self.store.tx():
                 self._apply_answer(run, q)
@@ -417,8 +549,12 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 choice = self._reserve(t["kind"], t["difficulty"], escalated=bool(t["escalated"]), override=t["route"],
                                        session=(t["session_account"], bool(last and last["escalated"])) if t["session_id"] else None)
                 if choice.route:
-                    self._set(t, status="running", started_at=now, reason="", account=choice.route.account,
-                              model=choice.route.model, step="", step_at=now)
+                    try:
+                        self._set(t, status="running", started_at=now, reason="", account=choice.route.account,
+                                  model=choice.route.model, step="", step_at=now)
+                    except sqlite3.Error:
+                        self._release(choice.route)
+                        raise
                     self._spawn(name, self._work, t["id"], choice.route, choice.reason)
                 elif choice.wake_at:
                     if choice.wake_at - now > 60 and t["reason"] != choice.reason:
@@ -488,7 +624,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
             slot = next((s for s, account in self.slots.items() if account == route.account), None)
             if slot:
                 del self.slots[slot]
-                self.quota.release(slot)
+                with suppress(sqlite3.Error):  # Nobody renews it now, so it ends by itself. What the agent did must not be lost for this.
+                    self.quota.release(slot)
 
     def _invoke(self, run_id: str, task_id: str | None, kind: str, route: Route, turn: invoke.Turn, *,
                 escalated: bool = False, **hooks) -> invoke.TurnResult:
@@ -496,12 +633,14 @@ class Engine(Sizing, Directing, Learning, Replanning):
         account = self.config["accounts"][route.account]
         turn = replace(turn, skills=self.config["context"]["skills"])
         chat = self.store.open_chat(turn.log_path, run_id=run_id, task_id=task_id, kind=kind, account=route.account, tool=route.tool, model=route.model)
-        outcome = "unknown"
         try:
             result = invoke.invoke(route.tool, turn, command=account.get("command"), env=account.get("env"), **hooks)
-            outcome = result.error_kind
-        finally:
-            self.store.close_chat(chat, outcome)
+        except BaseException:
+            with suppress(sqlite3.Error):  # What went wrong before matters more.
+                self.store.close_chat(chat, "unknown")
+            raise
+        self._until_writable()  # An answer that cannot be saved would have to be paid again.
+        self.store.close_chat(chat, result.error_kind)
         usage, billing = result.usage, account.get("billing", "subscription")
         if usage.whole and result.session_id:
             self._only_this_turn(f"spent:{route.account}:{result.session_id}", usage)
@@ -512,10 +651,17 @@ class Engine(Sizing, Directing, Learning, Replanning):
                           tool=route.tool, model=route.model, effort=route.effort, billing=billing, input=usage.input_tokens,
                           cached=usage.cached_tokens, output=usage.output_tokens, usd=usd, duration_s=result.duration_s,
                           outcome=result.error_kind, escalated=int(escalated), context=usage.context_tokens)
-        self.quota.record_usage(route.account, route.pool, route.model, self.root.name, usage.input_tokens,
-                                usage.cached_tokens, usage.output_tokens, usd)
+        until = time.time() + 60
+        try:
+            self.quota.record_usage(route.account, route.pool, route.model, self.root.name, usage.input_tokens,
+                                    usage.cached_tokens, usage.output_tokens, usd)
+            if result.error_kind == "quota":
+                until = self.quota.trip(route.account, route.pool, result.error, result.retry_after_s)
+            elif result.ok:
+                self.quota.reset_breaker(route.account, route.pool)
+        except sqlite3.Error as exc:  # It only counts. The answer of the agent is worth more.
+            self.store.event("quota", f"No se ha podido anotar lo que ha gastado {route.account}: {exc}", run_id, task_id)
         if result.error_kind == "quota":
-            until = self.quota.trip(route.account, route.pool, result.error, result.retry_after_s)
             self.store.event("quota", f"{route.account} ha llegado a su límite. Vuelve a las "
                                       f"{time.strftime('%H:%M', time.localtime(until))}", run_id, task_id)
         elif result.error_kind in ("auth", "cli_missing"):
@@ -526,8 +672,6 @@ class Engine(Sizing, Directing, Learning, Replanning):
             self.refused.add((route.account, route.model))
             self.store.event("account", f"{route.account} no ofrece el modelo {route.model}, así que se salta en este trabajo. "
                                         f"Los que tiene: flk models {route.account}", run_id, task_id)
-        elif result.ok:
-            self.quota.reset_breaker(route.account, route.pool)
         return result
 
     def _only_this_turn(self, key: str, usage) -> None:
@@ -1344,6 +1488,19 @@ class Engine(Sizing, Directing, Learning, Replanning):
     def _close_run(self, run: dict, status: str, summary: str) -> None:
         self._stop_jobs(lambda key: key.startswith("task:"), "cancel")
         close_run(self.store, run, status, summary)
+
+
+def _why_waiting(exc: BaseException) -> str:
+    return ("Sin espacio en el disco: el trabajo espera y sigue solo en cuanto lo haya" if db.no_room(exc) else
+            "Otro programa tiene ocupados los datos de Flock: el trabajo espera y sigue solo en cuanto los suelte")
+
+
+def _room(root: Path) -> bool:
+    """Whether there is some space wherever Flock and its agents write."""
+    try:
+        return all(shutil.disk_usage(p).free > ROOM for p in (root, paths.user_home(), tempfile.gettempdir()))
+    except OSError:
+        return True
 
 
 def _changed_lines(tree: Path, base: str) -> tuple[int, int]:
