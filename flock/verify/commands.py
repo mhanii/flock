@@ -33,6 +33,8 @@ def normalize(argv: list[str]) -> list[str]:
         argv = _split(" ".join(argv[2:]))
     elif name in _SHELLS and len(argv) > 1 and argv[1].startswith(("-", "/")):
         raise ValueError(f"'{' '.join(argv)}' necesita un shell: usa un script del proyecto o varios comandos")
+    elif found := next((a for a in argv if a in ("&&", "||", "|", ";", ">", ">>", "<")), None):  # They would reach the program as text.
+        raise ValueError(f"'{found}' necesita un shell: usa un script del proyecto o varios comandos")
     if not argv:  # It was only blanks.
         raise ValueError("comando vacío")
     return argv
@@ -41,7 +43,14 @@ def normalize(argv: list[str]) -> list[str]:
 def _split(text: str) -> list[str]:
     if _META.search(text):
         raise ValueError(f"'{text}' necesita un shell: usa un script del proyecto o varios comandos")
-    return shlex.split(text)
+    return split(text)
+
+
+def split(text: str) -> list[str]:
+    try:
+        return shlex.split(text)
+    except ValueError as exc:
+        raise ValueError(f"A '{text}' le faltan unas comillas por cerrar") from exc
 
 
 def _fallback(argv: list[str], env: dict) -> list[str]:

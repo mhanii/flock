@@ -14,7 +14,7 @@ from flock.common import config as cfg, git, io, paths, proc
 from flock.control import direction, effort, engine, lessons, mail, plan as plans, projects, size as sizes
 from flock.control.store import ACTIVE_RUN, CLOSED, Store
 from flock.guards import hooks
-from flock.verify import packs
+from flock.verify import packs, scope
 
 
 class Session:
@@ -77,8 +77,12 @@ class Session:
             raise ValueError("Las vueltas deben ser un número del 1 al 10")
         if size not in (None, *sizes.SIZES):
             raise ValueError("El tamaño es small o full")
+        if budget is not None and not 0 <= budget < float("inf"):
+            raise ValueError("El límite en USD debe ser un número de 0 en adelante")
         if plan is None and not goal.strip():
             raise ValueError("Escribe qué quieres que se haga")
+        if single is not None:
+            single = self._by_hand(single, set())
         if plan is not None:
             from flock.verify import context
             known = {p.id for p in packs.enabled(self.config, self.root)}
@@ -107,7 +111,9 @@ class Session:
         run = self.store.active_run()
         task = run and self.store.find_task(run["id"], key)
         if not task:
-            raise ValueError(f"No existe '{key}' en el trabajo abierto")
+            raise ValueError(self.no_task(key, run))
+        if not any(v is not None for v in changes.values()):
+            raise ValueError(f"Di qué cambia: flk change {key} --kind frontend, --difficulty avanzado o --route cuenta/modelo")
         if task["status"] not in ("pending", "ready") or task["started_at"]:
             raise ValueError(f"'{key}' ya ha empezado. Escríbele con: flk send {key} \"...\"")
         changes = {k: v for k, v in changes.items() if v is not None}
@@ -130,6 +136,8 @@ class Session:
 
     def spawn(self, spec: dict, *, level: str | None = None) -> str:
         """Add one worker by hand, to the open run or to a new one."""
+        if not spec["what"].strip():
+            raise ValueError("Escribe qué quieres que se haga")
         spec = {**spec, "key": plans.safe_key(spec["key"]), "title": spec.get("title") or io.clip(spec["what"], 70)}
         run = self.store.active_run()
         if run is None:
@@ -138,12 +146,37 @@ class Session:
             raise ValueError("Espera a que el plan esté aprobado antes de añadir agentes")
         if self.store.find_task(run["id"], spec["key"]):
             raise ValueError(f"Ya existe '{spec['key']}'. Escríbele con: flk send {spec['key']} \"...\"")
+        spec = self._by_hand(spec, {t["key"] for t in self.store.tasks(run["id"])})
         with self.store.tx():
             self.store.add_task(run["id"], spec)
             if run["status"] == "review":
                 mail.cancel_questions(self.store, run["id"])
                 self.store.update("runs", run["id"], status="running")
         return run["id"]
+
+    def _by_hand(self, spec: dict, others: set[str]) -> dict:
+        """A task that a person writes gets the same checks as one of a plan, but nothing of it is dropped without a word."""
+        from flock.verify import commands, context
+        if spec.get("route") is not None:
+            routing.parse(spec["route"], self.config)
+        if spec.get("role") is not None and spec["role"] not in (roles := context.list_roles(self.root)):
+            raise ValueError(f"No existe el rol '{spec['role']}'. Hay: {', '.join(roles)}")
+        on = {p.id for p in packs.enabled(self.config, self.root)}
+        if missing := [p for p in spec.get("packs") or [] if p not in on]:
+            raise ValueError(f"El pack '{missing[0]}' no está activado. " + (f"Actívalo con: flk pack enable {missing[0]}" if missing[0] in packs.available() else
+                             f"Los que hay: {', '.join(packs.available()) or 'ninguno'}"))
+        after = [d.strip().lstrip("@").lower() for d in spec.get("depends_on") or []]
+        if missing := [d for d in after if d not in others]:
+            raise ValueError(f"No puede esperar a '{missing[0]}'. Agentes: {', '.join(sorted(others)) or 'ninguno todavía'}")
+        for pattern in spec.get("scope") or []:
+            if not scope.is_inside(pattern):
+                raise ValueError(f"'{pattern}' no es una ruta de dentro del proyecto. Escríbela desde su carpeta, p. ej. src/api")
+        return {**spec, "depends_on": after, "verify": [commands.normalize(argv) for argv in spec.get("verify") or []]}
+
+    def no_task(self, key: str, run: dict | None) -> str:
+        if not run:
+            return "No hay ningún trabajo abierto"
+        return f"No existe '{key}'. Agentes: {', '.join(t['key'] for t in self.store.tasks(run['id'])) or 'ninguno todavía'}"
 
     # ---------------------------------------------------------------- supervisor
     def ensure_supervisor(self) -> bool:
@@ -358,7 +391,9 @@ class Session:
         run = self.store.active_run()
         task = run and self.store.find_task(run["id"], key)
         if not task:
-            raise ValueError(f"No existe '{key}' en el trabajo abierto")
+            raise ValueError(self.no_task(key, run))
+        if task["status"] in ("done", "cancelled"):
+            raise ValueError(f"'{key}' ya había {'terminado' if task['status'] == 'done' else 'sido cancelada'}")
         self.store.update("tasks", task["id"], status="cancelled", reason="Cancelada por el usuario")
         mail.cancel_questions(self.store, run["id"], task["id"])
         self.store.event("cancel", f"{key} cancelada", run["id"], task["id"])

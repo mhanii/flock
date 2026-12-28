@@ -16,6 +16,10 @@ def normalize(pattern: str) -> str:
     return text.rstrip("/") if text not in ("/", ".") else ""
 
 
+def is_inside(pattern: str) -> bool:
+    return not (".." in re.split(r"[/\\]", pattern) or ":" in pattern or pattern.strip().startswith(("/", "\\", "~")))
+
+
 @lru_cache(maxsize=1024)
 def _regex(pattern: str) -> re.Pattern:
     out, i = "", 0

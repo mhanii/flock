@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
+import difflib
 import errno
 import json
 import os
@@ -81,8 +82,14 @@ def _text(value: str) -> str:
 
 def _plan_file(name: str) -> dict:
     try:
-        plan = json.loads(Path(name).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        plan = json.loads(sys.stdin.read() if name == "-" else Path(name).read_text(encoding="utf-8-sig"))
+    except (FileNotFoundError, IsADirectoryError) as exc:
+        raise ValueError(f"No puedo leer el plan: no existe el archivo '{name}'") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"No puedo leer el plan {name}: no es JSON válido (línea {exc.lineno}, columna {exc.colno})") from exc
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"No puedo leer el plan {name}: guárdalo con la codificación UTF-8") from exc
+    except (OSError, RecursionError) as exc:
         raise ValueError(f"No puedo leer el plan {name}: {exc}") from exc
     if not isinstance(plan, dict):
         raise ValueError(f"No puedo leer el plan {name}: debe ser un objeto JSON con summary y tasks")
@@ -90,6 +97,11 @@ def _plan_file(name: str) -> dict:
 
 
 # ------------------------------------------------------------------ work
+def _commands(texts: list[str]) -> list[list[str]]:
+    from flock.verify import commands
+    return [commands.normalize(commands.split(text)) for text in texts]
+
+
 def cmd_run(a) -> int:
     from flock.control import console
     if not paths.user_config().is_file():
@@ -100,15 +112,21 @@ def cmd_run(a) -> int:
     goal = _text(a.goal) if a.goal else ""
     if not goal and a.plan is None and ui.interactive():
         goal = ui.ask("¿Qué quieres construir?").strip()
-    if not goal and a.plan is None:
+    if not goal.strip() and a.plan is None:
         raise ValueError("Di qué quieres construir: flk run \"...\"")
-    plan = _plan_file(a.plan) if a.plan else None
+    plan = None if a.plan is None else _plan_file(a.plan)
+    if a.rounds is not None and not cfg.is_rounds(a.rounds):
+        raise ValueError("--rounds debe ser un número del 1 al 10")
+    if a.budget is not None and not 0 <= a.budget < float("inf"):
+        raise ValueError("--budget debe ser un número en USD, de 0 en adelante")
     single = None
     if a.single:
-        single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": [shlex.split(v) for v in a.verify],
+        single = {"key": "tarea", "title": io.clip(goal, 70), "what": goal, "verify": _commands(a.verify),
                   "role": a.role, "packs": a.pack, "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}
-    if sum(map(bool, (a.small, a.full))) + sum(map(bool, (a.plan, a.single))) > 1:
+    if sum((a.small, a.full, a.single, plan is not None)) > 1:
         raise ValueError("Elige solo una: --small, --full, --plan o --single")
+    if not a.single and (a.kind or a.advanced or a.role or a.pack or a.verify):  # The planner decides them.
+        raise ValueError("--kind, --advanced, --role, --pack y --verify solo valen con --single. Sin ella, dilo en el objetivo")
     s = _session(create=True)  # Only now: an order that is rejected must not turn the folder into a repository.
     if dirty := s.uncommitted():
         print(ui.paint(f"Aviso: {len(dirty)} archivo(s) sin confirmar en Git. Los agentes no los verán.", "yellow"))
@@ -130,12 +148,15 @@ def cmd_run(a) -> int:
 
 
 def cmd_spawn(a) -> int:
-    s = _session(create=True)
-    s.spawn({"key": a.key, "what": _text(a.what), "role": a.role, "packs": a.pack, "scope": a.scope,
-             "verify": [shlex.split(v) for v in a.verify], "depends_on": a.after, "route": a.route,
-             "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}, level=a.level)
+    from flock.control import plan as plans
+    spec = {"key": a.key, "what": _text(a.what), "role": a.role, "packs": a.pack, "scope": a.scope, "verify": _commands(a.verify),
+            "depends_on": a.after, "route": a.route, "kind": _kind(a.kind), "difficulty": "advanced" if a.advanced else "normal"}
+    if not re.search(r"\w", a.key) or not spec["what"].strip():
+        raise ValueError('Falta su nombre o qué debe hacer: flk spawn api "la API de reservas"')
+    s = _session(create=True)  # Only now: an order that is rejected must not turn the folder into a repository.
+    s.spawn(spec, level=a.level)
     s.ensure_supervisor()
-    print(f"{io.slugify(a.key)} en marcha. Síguelo con: flk watch")
+    print(f"{plans.safe_key(a.key)} en marcha. Síguelo con: flk watch")
     return exit_codes.PASS
 
 
@@ -150,6 +171,8 @@ def cmd_view(a) -> int:
     from flock.control import view
     s = _session()
     run = s.store.run(a.run) if a.run else s.store.last_run()
+    if a.run and not run:
+        raise ValueError(f"No existe el trabajo '{a.run}'. Los últimos: {', '.join(r['id'] for r in s.store.all('SELECT id FROM runs ORDER BY created_at DESC LIMIT 5')) or 'ninguno'}")
     if not run:
         raise ValueError("Todavía no hay ningún trabajo. Empieza con: flk run \"...\"")
     if a.key:
@@ -289,9 +312,18 @@ def cmd_send(a) -> int:
 def cmd_answer(a) -> int:
     from flock.control import mail
     s = _session()
+    if a.command == "answer" and not a.words:
+        raise ValueError('Falta la respuesta: flk answer "...". Para aprobar: flk ok')
     words = list(a.words)
     known = {q["id"] for q in mail.open_questions(s.store)}
     ident = words.pop(0) if words and (words[0] in known or f"m-{words[0]}" in known) else None
+    if ident is None and words and re.fullmatch(r"m-[0-9a-z]+", words[0]):
+        raise ValueError(f"La pregunta {words[0]} no existe o ya está respondida. Mira las abiertas con: flk status")
+    if a.command == "ack" and not ident:  # Not to a question: nobody has answered it.
+        alerts = [q["id"] for q in mail.alerts(s.store)]
+        if not alerts:
+            raise ValueError("No hay ninguna alerta que confirmar")
+        ident = alerts[0] if len(alerts) == 1 else None
     question = s.answer(_text(" ".join(words)) if words else a.default, ident)
     s.ensure_supervisor()
     print(f"Respondido a {question['sender']}: {question['answer']}")
@@ -307,13 +339,22 @@ def cmd_timer(a) -> int:
         print(ui.table(rows, ["ID", "FALTA", "PARA", "TEXTO"]) if rows else "No hay temporizadores")
         return exit_codes.PASS
     if a.when == "cancel":
+        if not a.text:
+            raise ValueError("Falta decir cuál: flk timer cancel ID, o all. Su ID sale en: flk timer list")
         gone = s.store.execute("DELETE FROM timers WHERE id=? OR ?='all'", a.text, a.text)
+        if not gone and a.text != "all":
+            raise ValueError(f"No existe el temporizador '{a.text}'. Los que hay: flk timer list")
         print(f"{gone} temporizador(es) cancelado(s)")
         return exit_codes.PASS
-    if not a.text:
+    if not (a.text or "").strip():
         raise ValueError("Falta el texto: flk timer 30m \"revisa el alcance\"")
-    run = s.store.active_run()
-    ident = mail.add_timer(s.store, run_id=run["id"] if run else None, to=a.to, text=a.text, delay_s=io.parse_duration(a.when), urgent=a.urgent)
+    run, delay = s.store.active_run(), io.parse_duration(a.when)
+    if delay > 366 * 86400:
+        raise ValueError("Un temporizador puede esperar un año como máximo")
+    names = {t["key"] for t in s.store.tasks(run["id"])} if run else set()
+    if missing := [n for n in (n.strip().lstrip("@").lower() for n in a.to.split(",")) if n not in names | mail.RESERVED]:
+        raise ValueError(f"No existe '{missing[0]}'. Agentes: {', '.join(sorted(names)) or 'ninguno, no hay ningún trabajo abierto'}")
+    ident = mail.add_timer(s.store, run_id=run["id"] if run else None, to=a.to, text=a.text, delay_s=delay, urgent=a.urgent)
     s.ensure_supervisor()
     print(f"Temporizador {ident} en {a.when} para {a.to}")
     return exit_codes.PASS
@@ -353,7 +394,7 @@ def cmd_diff(a) -> int:
         return between(run["branch"])
     t = s.store.find_task(run["id"], a.key)
     if not t or not t["branch"]:
-        raise ValueError(f"'{a.key}' no tiene cambios")
+        raise ValueError(f"'{a.key}' todavía no tiene cambios" if t else s.no_task(a.key, run))
     if t["worktree"] and Path(t["worktree"]).is_dir():
         git.run(Path(t["worktree"]), "add", "--intent-to-add", "--all", check=False)
         base = t["base_sha"] if s.store.meta(f"merged:{t['id']}") != "1" else git.out(s.root, "merge-base", run["base_sha"], t["branch"])
@@ -364,10 +405,13 @@ def cmd_diff(a) -> int:
 def cmd_logs(a) -> int:
     s = _session()
     run = s.store.last_run()
-    folder = paths.state_dir(s.root) / "runs" / (run["id"] if run else "") / a.key
+    task = run and s.store.find_task(run["id"], a.key)
+    folder = paths.state_dir(s.root) / "runs" / (run["id"] if run else "") / (task["key"] if task else a.key)
     logs = sorted((p for p in folder.glob("*.log") if a.checks == ("_" in p.stem)), key=lambda p: p.stat().st_mtime) if folder.is_dir() else []
     if not logs:
-        raise ValueError(f"No hay registros de '{a.key}'")
+        if not task:
+            raise ValueError(s.no_task(a.key, run) if run else "No hay ningún trabajo")
+        raise ValueError(f"'{a.key}' todavía no tiene registros" + (" de comprobaciones" if a.checks else ""))
     print(ui.paint(str(logs[-1]), "dim"))
     print(logs[-1].read_text(encoding="utf-8", errors="replace"))
     return exit_codes.PASS
@@ -807,15 +851,63 @@ def cmd_dashboard(a) -> int:
 
 
 # ------------------------------------------------------------------ parser
+_SPANISH = {
+    "usage: ": "uso: ", "positional arguments": "argumentos", "options": "opciones",
+    "show this help message and exit": "enseña esta ayuda", "show program's version number and exit": "enseña la versión",
+    "argument %(argument_name)s: %(message)s": "%(argument_name)s: %(message)s",
+    "the following arguments are required: %s": "falta: %s",
+    "expected one argument": "falta su valor", "expected at least one argument": "falta su valor",
+    "invalid %(type)s value: %(value)r": "%(value)r no vale: escribe un número",
+    "ignored explicit argument %r": "no lleva ningún valor, y has puesto %r",
+    "ambiguous option: %(option)s could match %(matches)s": "%(option)s puede ser %(matches)s: escríbela entera",
+}
+
+
+_NAMES = {"goal": "objetivo", "key": "agente", "what": "encargo", "to": "destino", "text": "texto", "id": "trabajo", "name": "nombre", "account": "cuenta",
+          "kind": "tipo", "route": "cuenta/modelo", "number": "número", "target": "aplicación", "when": "cuándo", "action": "acción"}
+
+
+class _Parser(argparse.ArgumentParser):
+    """argparse speaks English, and answers a typo with the list of everything there is."""
+
+    def _check_value(self, action, value):
+        if action.choices is not None and value not in action.choices:
+            order = isinstance(action, argparse._SubParsersAction)
+            near = _nearest(value, action.choices)
+            what = f"no existe la orden '{value}'" if order else f"'{value}' no vale"
+            raise argparse.ArgumentError(action if action.option_strings else None, f"{what}. {near}" if near else
+                                         f"{what}. Las que hay: flk --help" if order else f"{what}. Puede ser: {', '.join(action.choices)}")
+
+    def parse_args(self, args=None, namespace=None):
+        a, extra = self.parse_known_args(args, namespace)
+        if extra:  # Said by the order, which is the one with the options.
+            order = self.orders.get(a.command, self)
+            near = _nearest(extra[0], order._option_string_actions) if extra[0].startswith("-") else "Un texto con espacios va entre comillas"
+            order.error(f"sobra {' '.join(extra)}" + (f". {near}" if near else ""))
+        return a
+
+    def error(self, message):
+        self.exit(2, ui.paint(f"{self.prog}: {message}", "red") + f"\nAyuda: {self.prog} --help\n")
+
+
+def _nearest(text: str, known) -> str:
+    near = difflib.get_close_matches(text.lower(), known, 1)
+    return f"¿Querías decir {near[0]}?" if near else ""
+
+
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="flk", description="Coordina a tus agentes de programación como un equipo.", epilog=EPILOG,
+    argparse._ = lambda text: _SPANISH.get(text, text)  # Its own hook for translations, but it needs compiled catalogues.
+    p = _Parser(prog="flk", description="Coordina a tus agentes de programación como un equipo.", epilog=EPILOG,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"flock {__version__}")
     sub = p.add_subparsers(dest="command", metavar="orden")
+    p.orders = sub.choices
 
     def add(name, func, help_text, *args, **defaults):
         c = sub.add_parser(name, help=help_text, description=help_text)
         for flags, options in args:
+            if flags[0] in _NAMES and "choices" not in options:
+                options = {"metavar": _NAMES[flags[0]], **options}
             c.add_argument(*flags, **options)
         c.set_defaults(func=func, **defaults)
         return c

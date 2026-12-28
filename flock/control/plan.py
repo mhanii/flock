@@ -53,17 +53,17 @@ def check(plan: dict | None, *, roles: set[str], packs: set[str], form: str = "p
         errors.append(f"Too many tasks: at most {most}.")
     renamed = {t["key"]: safe_key(t["key"]) for t in plan["tasks"]}
     if len(set(renamed.values())) < len(plan["tasks"]):
-        errors.append("Task keys must be unique.")
+        errors.append("Hay dos tareas con el mismo key")
     if used := sorted(set(renamed.values()) & (done | taken)):
         errors.append(f"These tasks are closed. Leave them out, or use a new key for new work: {', '.join(used)}")
     for raw in plan["tasks"]:
         task = {**raw, "key": renamed[raw["key"]], "depends_on": [renamed.get(d, d) for d in raw["depends_on"]]}
         missing = [d for d in task["depends_on"] if d not in {*renamed.values(), *done} or d == task["key"]]
         if missing:
-            errors.append(f"{task['key']}: depends_on has unknown keys: {', '.join(missing)}")
+            errors.append(f"{task['key']}: depends_on espera a tareas que no existen: {', '.join(missing)}")
         for pattern in task["scope"]:
-            if ".." in pattern.split("/") or ":" in pattern or pattern.startswith(("/", "\\")):
-                errors.append(f"{task['key']}: scope must be relative to the repo: {pattern}")
+            if not scope.is_inside(pattern):
+                errors.append(f"{task['key']}: scope debe ser una ruta de dentro del proyecto: {pattern}")
         folders = [scope.normalize(s) for s in task["scope"] if s.strip()]
         task["scope"] = folders if all(folders) else []  # "." is the whole repo, whatever else is on the list.
         fixed = []
@@ -79,7 +79,7 @@ def check(plan: dict | None, *, roles: set[str], packs: set[str], form: str = "p
             task["preview"] = None
         tasks.append(task)
     if not errors and _cycle(tasks):
-        errors.append("depends_on has a cycle.")
+        errors.append("depends_on da la vuelta: hay tareas que se esperan entre sí")
     if errors:
         return None, errors, notes
     # Two parallel tasks that may write the same file would end in a merge conflict: run them in order.
@@ -98,7 +98,9 @@ OPTIONAL = {"kind": "general", "difficulty": "normal", "acceptance": [], "scope"
 
 
 def complete(plan: dict) -> dict:
-    tasks = [{**OPTIONAL, "title": t.get("what", "")[:70], **t} for t in plan.get("tasks", []) if isinstance(t, dict)]
+    tasks = plan.get("tasks")
+    if isinstance(tasks, list):  # What has another shape goes as it is, for the schema to say it.
+        tasks = [{**OPTIONAL, "title": str(t.get("what", ""))[:70], **t} if isinstance(t, dict) else t for t in tasks]
     return {"summary": "", "interfaces": [], "questions": [], **plan, "tasks": tasks}
 
 

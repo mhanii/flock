@@ -217,7 +217,7 @@ class Check(unittest.TestCase):
         self.assertTrue(check(task("a", after=["base"]))[0])
         self.assertIn("closed", check(task("base"))[1][0])
         self.assertIn("closed", check(task("rota"))[1][0])
-        self.assertIn("unknown", check(task("a", after=["rota"]))[1][0])
+        self.assertIn("no existen", check(task("a", after=["rota"]))[1][0])
 
     def test_no_task_is_called_like_the_planner(self):
         self.assertEqual(plans.safe_key("Planner"), "planner-task")
