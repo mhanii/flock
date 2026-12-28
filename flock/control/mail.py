@@ -8,14 +8,14 @@ from __future__ import annotations
 import time
 
 from flock.common import io
-from flock.control.store import CLOSED, Store
+from flock.control.store import CLOSED, DROPPED, Store
 
 # These start a turn in an idle worker. The rest wait for a turn that happens anyway.
 MAX_TEXT = 30_000  # Far beyond any useful message: only a runaway agent gets there.
 WAKES = ("request", "answer", "decision", "feedback")
-HUMAN = "human"
+HUMAN, PLANNER = "human", "planner"
 _ALL, _HUMAN = ("all", "todos"), ("human", "parent", "main", "orchestrator", "humano")
-RESERVED = {*_ALL, *_HUMAN}  # No task can have one of these names: its mail would go to somebody else.
+RESERVED = {*_ALL, *_HUMAN, PLANNER}  # No task can have one of these names: its mail would go to somebody else.
 
 
 def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, text: str, urgent: bool = False,
@@ -27,7 +27,7 @@ def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, t
         raise ValueError("El mensaje está vacío")
     if len(text) > MAX_TEXT:
         text = text[:MAX_TEXT] + f"\n(cortado: faltan {len(text) - MAX_TEXT} caracteres)"
-    known = {t["key"] for t in store.tasks(run_id)} if run_id else set()
+    known = {t["key"] for t in store.tasks(run_id) if t["reason"] != DROPPED} if run_id else set()
     names, wrong = [], []
     for name in (n.strip().lstrip("@").lower() for n in to.split(",")):
         if name in _ALL:

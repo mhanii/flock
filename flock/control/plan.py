@@ -34,22 +34,29 @@ def ancestors(tasks: list[dict], key: str) -> set[str]:
     return seen
 
 
-def check(plan: dict | None, *, roles: set[str], packs: set[str]) -> tuple[dict | None, list[str], list[str]]:
-    """Returns (plan, errors for the planner, notes for the human)."""
+def check(plan: dict | None, *, roles: set[str], packs: set[str], done: set[str] = frozenset(), taken: set[str] = frozenset(),
+          busy: list[dict] = ()) -> tuple[dict | None, list[str], list[str]]:
+    """Returns (plan, errors for the planner, notes for the human).
+    When the plan is made again halfway, `done` are the finished tasks and `taken` the keys that cannot be used either.
+    `busy` are those of `done` that somebody may still be changing."""
     if not plan:
         return None, ["The answer was not a JSON object."], []
     problems = schema.check(plan, "plan")
     if problems:
         return None, problems[:5], []
     errors, notes, tasks = [], [], []
+    if not plan["tasks"] and not done:
+        errors.append("At least one task is needed.")
     if len(plan["tasks"]) > MAX_TASKS:
         errors.append(f"Too many tasks: at most {MAX_TASKS}.")
     renamed = {t["key"]: safe_key(t["key"]) for t in plan["tasks"]}
     if len(set(renamed.values())) < len(plan["tasks"]):
         errors.append("Task keys must be unique.")
+    if used := sorted(set(renamed.values()) & (done | taken)):
+        errors.append(f"These tasks are closed. Leave them out, or use a new key for new work: {', '.join(used)}")
     for raw in plan["tasks"]:
         task = {**raw, "key": renamed[raw["key"]], "depends_on": [renamed.get(d, d) for d in raw["depends_on"]]}
-        missing = [d for d in task["depends_on"] if d not in renamed.values() or d == task["key"]]
+        missing = [d for d in task["depends_on"] if d not in {*renamed.values(), *done} or d == task["key"]]
         if missing:
             errors.append(f"{task['key']}: depends_on has unknown keys: {', '.join(missing)}")
         for pattern in task["scope"]:
@@ -80,6 +87,12 @@ def check(plan: dict | None, *, roles: set[str], packs: set[str]) -> tuple[dict 
             if not related and scope.overlap(earlier["scope"], later["scope"]):
                 later["depends_on"].append(earlier["key"])
                 notes.append(f"{later['key']} irá después de {earlier['key']}: tocan los mismos archivos")
+    for later in tasks:
+        needed = set(later["depends_on"]).union(*(t["depends_on"] for t in tasks if t["key"] in ancestors(tasks, later["key"])))
+        for open_one in busy:
+            if open_one["key"] not in needed and scope.overlap(open_one["scope"] or [], later["scope"]):
+                later["depends_on"].append(open_one["key"])
+                notes.append(f"{later['key']} irá después de {open_one['key']}: tocan los mismos archivos")
     return {**plan, "tasks": tasks}, [], notes
 
 

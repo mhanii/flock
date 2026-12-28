@@ -29,7 +29,7 @@ DEFAULTS: dict = {
     "packs": {},
     "quota": {"reserve_pct": 10, "warn_pct": 90, "refresh_s": 300, "strategy": "priority"},
     "limits": {"max_parallel": 3, "max_attempts": 4, "max_identical_errors": 3, "task_timeout_m": 30,
-               "max_budget_usd": 10.0, "max_run_m": 0, "max_echo": 2},
+               "max_budget_usd": 10.0, "max_run_m": 0, "max_echo": 2, "max_replans": 3},
     "critic": {"mode": "final", "rounds": 2},
     "verify": {"runner": "host", "image": "", "timeout_s": 300, "commands": [], "setup": []},
     "context": {"repo_map_chars": 6000, "log_lines": 60, "log_chars": 4000,

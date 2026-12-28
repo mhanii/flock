@@ -245,6 +245,7 @@ size = "auto"               # auto: mide cada petición; full: siempre el proces
 [limits]
 max_parallel = 3            # agentes a la vez, en total
 max_budget_usd = 10         # por trabajo; solo cuentan las cuentas de API
+max_replans = 3             # veces que se rehace el plan si algo de él resulta imposible. 0: nunca, decides tú
 
 [critic]
 mode = "final"              # off, final o task

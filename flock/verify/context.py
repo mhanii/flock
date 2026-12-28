@@ -111,7 +111,9 @@ def worker_first(task: dict, *, goal: str, team: list[str], done: list[str], rep
     if task.get("acceptance"):
         lines += ["", "Acceptance:", _bullets(task["acceptance"])]
     if interfaces:
-        lines += ["", "Agreed by the whole team. Build exactly this. If something here cannot work, send a decision to the workers it affects:", _bullets(interfaces)]
+        lines += ["", "Agreed by the whole team. Build exactly this. "
+                  "If a detail is missing, send a decision to the workers it affects. If something here cannot work, do not each find a way around it: "
+                  "answer waiting, with a request to `planner` that says what cannot work, why, and what would. What is left will be planned again:", _bullets(interfaces)]
     lines += ["", "Scope: " + (", ".join(task.get("scope") or []) or "whole repo")]
     if task.get("verify"):
         lines += ["Verify:", _bullets([" ".join(c) for c in task["verify"]])]
