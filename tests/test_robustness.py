@@ -427,10 +427,12 @@ class MailAfterAnError(TeamTest):
     def test_an_internal_error_before_the_agent_starts_does_not_lose_its_mail(self):
         self.agents({"match": r"\(continued\)(?s:.*)pon y", "write": {"y.txt": "y"}, "reply": reply()}, {"match": "Task: a", "write": {"a.txt": "x"}, "reply": reply()})
         self.session.start("x", plan=plan(task("a")))
-        self.start_engine()
+        eng = self.start_engine()
         self.question("merge")
+        eng.end()  # In review it ends by itself, and an order starts another one.
         with mock.patch.object(invoke, "invoke", side_effect=OSError("No space left on device")):
             self.session.send("a", "pon y")
+            self.start_engine()
             self.question("stalled")
         self.session.answer("reintentar")
         self.question("merge")

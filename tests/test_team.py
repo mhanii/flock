@@ -833,9 +833,11 @@ class Size(TeamTest):
     def test_the_person_forces_it_before_and_after(self):
         self.agents(self.sized("full"), {"match": "Task: cambio", "write": {"README.md": "x\n" * 30}, "reply": reply()})
         self.session.start("x", level="L1", size="small")
-        self.start_engine()
+        eng = self.start_engine()
         self.question("merge")
+        eng.end()  # In review it ends by itself, and an order starts another one.
         self.session.set_size("full")
+        self.start_engine()
         self.question("merge")
         self.assertEqual(self.events("revisión final:%"), 1)
         with self.assertRaises(ValueError):
