@@ -79,7 +79,9 @@ def read(path: Path) -> dict:
     except FileNotFoundError:
         return {}
     except OSError as exc:
-        why = "es una carpeta, y debe ser un archivo de texto" if path.is_dir() else exc.strerror or type(exc).__name__
+        why = ("es una carpeta, y debe ser un archivo de texto" if isinstance(exc, IsADirectoryError) or path.is_dir() else
+               f"{next(p for p in path.parents if p.exists())} es un archivo, y debe ser una carpeta" if isinstance(exc, NotADirectoryError) else
+               "no tienes permiso" if isinstance(exc, PermissionError) else exc.strerror or type(exc).__name__)
         raise ValueError(f"No puedo leer {path}: {why}") from exc
     try:
         return tomllib.loads(raw.decode("utf-8-sig"))
@@ -176,7 +178,7 @@ def _anchored(data: dict, base: Path, *, inside: bool = False) -> dict:
             except UnicodeDecodeError as exc:
                 raise ValueError(f"instructions.{name}: {file} no es texto UTF-8") from exc
             except OSError as exc:
-                raise ValueError(f"instructions.{name}: no puedo leer {file}: {exc.strerror}") from exc
+                raise ValueError(f"instructions.{name}: no puedo leer {file}. Comprueba que existe y que tienes permiso") from exc
             value = str(file)
         out[name] = value
     return {**data, "instructions": out}
@@ -356,7 +358,7 @@ def _validate_accounts(accounts) -> list[str]:
             out.append(f'accounts.{name}.env es una tabla de textos, p. ej. {{ CODEX_HOME = "~/.codex-1" }}')
         if not isinstance(windows := account.get("windows", []), list) or not all(isinstance(w, dict) and all(
                 _is_number(w.get(k, 0)) and w.get(k, 0) >= 0 for k in ("used_pct", "hours", "limit_tokens")) for w in windows):
-            out.append(f"accounts.{name}.windows no vale. Escríbelo con: flk quota set {name} --window semana --used 40 --resets 3d")
+            out.append(f"accounts.{name}.windows no vale. Bórralo del archivo y escríbelo con: flk quota set {name} --window semana --used 40 --resets 3d")
     return out
 
 

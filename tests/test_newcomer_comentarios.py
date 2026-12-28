@@ -250,7 +250,7 @@ class OrdersTest(unittest.TestCase):
         for _ in range(2):
             self.flk("quota", "set", "dos", "--window", "5h", "--used", "55")
             text = re.sub(r"  set_at = .*\n", "", self.file.read_text(encoding="utf-8"))
-            self.assertEqual(text, MINE.replace("used_pct = 10\n", "used_pct = 55\n" + '  pool = "default"\n').replace(
+            self.assertEqual(text, MINE.replace("used_pct = 10\n", "used_pct = 55.0\n" + '  pool = "default"\n').replace(
                 '[accounts.dos]\ntool = "mock"\n', '[accounts.dos]\ntool = "mock"\nquota = "hybrid"\n'))
 
     def test_config_yes_keeps_the_comments(self):
