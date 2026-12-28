@@ -604,7 +604,13 @@ class Engine(Sizing, Directing, Learning, Replanning):
 
     def _integration(self, run: dict) -> Path:
         if run["worktree"] and Path(run["worktree"]).is_dir():
-            return Path(run["worktree"])
+            path, good = Path(run["worktree"]), self.store.meta(f"good:{run['id']}")
+            git.run(path, "symbolic-ref", "HEAD", f"refs/heads/{run['branch']}")
+            if good and git.head(path) != good:  # Any agent can move a branch. What nobody has checked is not delivered.
+                moved = git.head(path)
+                git.run(path, "reset", "--hard", "-q", good)
+                self.store.event("integration", f"La rama {run['branch']} se había movido por fuera de Flock. Vuelve a lo último que se comprobó. Lo que tenía está en {moved[:12]}", run["id"])
+            return path
         path = worktrees.create(self.root, f"{run['id']}-main", run["branch"], run["base_sha"])
         self.store.update("runs", run["id"], worktree=str(path))
         self.store.meta(f"good:{run['id']}", git.head(path))
@@ -963,6 +969,9 @@ class Engine(Sizing, Directing, Learning, Replanning):
             git.run(tree, "clean", "-fdq")
             self._done(task)
             return
+        # It may have changed to another branch, even to that of the person. The commit goes to its own.
+        git.run(tree, "symbolic-ref", "HEAD", f"refs/heads/{task['branch']}")
+        git.reveal(tree)
         if left := worktrees.unresolved(tree):
             self._gate_failed(task, gate.result("merge", "FAIL", "Quedan conflictos sin resolver", issues=[
                 gate.issue("merge.markers", "The file still has conflict markers", file=f) for f in left]))
@@ -1053,7 +1062,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
     def _commit(self, task: dict, tree: Path) -> None:
         """One clean commit per task, whatever the number of attempts and even if the agent committed on its own."""
         base, merging = task["base_sha"], git.ok(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD")
-        git.run(tree, "add", "--all")  # Git does not reset while a file is marked as in conflict, even if it is resolved.
+        git.run(tree, "symbolic-ref", "HEAD", f"refs/heads/{task['branch']}")  # Again: the checks have run code of the agent.
+        git.add_all(tree)  # Git does not reset while a file is marked as in conflict, even if it is resolved.
         if not merging and git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD") \
                 and not git.out(tree, "rev-list", "--merges", f"{base}..HEAD"):
             git.run(tree, "reset", "--soft", base)
@@ -1185,7 +1195,9 @@ class Engine(Sizing, Directing, Learning, Replanning):
             run = self.store.run(task["run_id"])
             tree, own = self._integration(run), Path(task["worktree"])
             before = git.head(tree)
-            files = worktrees.merge(tree, task["branch"], f"Integrar {task['key']}: {task['title']}")
+            if task["head_sha"] and git.out(self.root, "rev-parse", f"refs/heads/{task['branch']}") != task["head_sha"]:
+                self.store.event("integration", f"La rama de {task['key']} se ha movido después de las comprobaciones. Se integra lo que se comprobó", run["id"], task_id)
+            files = worktrees.merge(tree, task["head_sha"] or task["branch"], f"Integrar {task['key']}: {task['title']}")
             if files:
                 worktrees.sync(own, run["branch"])
                 self.store.event("conflict", f"{task['key']} choca con el trabajo de otra tarea en {', '.join(files[:5])}", run["id"], task_id)
@@ -1194,6 +1206,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
                     "conflict markers keeping both intentions, and run the verify commands. Do not commit.\n"
                     + "\n".join(f"- {f}" for f in files)))
                 return
+            tip = git.head(tree)  # Now: the commands below are code of the agents, and could add a commit that nobody has checked.
             done = [t for t in self.store.tasks(run["id"]) if t["status"] == "done"]
             others = [c for t in done for c in t["verify"]]
             # With nobody else's changes in between, this exact tree has already passed the task's own checks.
@@ -1217,7 +1230,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
             if self.store.task(task_id)["status"] != "integrating":  # Cancelled meanwhile: its work must not be delivered.
                 git.run(tree, "reset", "--hard", "-q", before)
                 return
-            tip = git.head(tree)
+            if git.head(tree) != tip:
+                git.run(tree, "reset", "--hard", "-q", tip)
             self.store.meta(f"good:{run['id']}", tip)
             self.store.meta(f"merged:{task_id}", "1")
             self.store.update("tasks", task_id, base_sha=task["head_sha"])
@@ -1416,12 +1430,15 @@ def merge_run(store: Store, root: Path, run: dict) -> str:
         raise ValueError(f"Estás en la rama {current}. Cambia a {run['base_branch']} y repite: flk merge")
     if git.ok(root, "rev-parse", "-q", "--verify", "MERGE_HEAD"):  # Ours would fail, and undoing it would undo theirs.
         raise ValueError("Tienes otra fusión a medias en esta carpeta. Termínala con git commit, o déjala con git merge --abort, y repite: flk merge")
+    tip, good = git.out(root, "rev-parse", f"refs/heads/{run['branch']}"), store.meta(f"good:{run['id']}")
+    if good and tip != good:  # Any agent can move a branch, and so can the person: only they know.
+        raise ValueError(f"La rama {run['branch']} tiene cambios que Flock no ha comprobado. Míralos con: git diff {good[:12]} {run['branch']}\n"
+                         f"Si son tuyos, fusiónala con: git merge {run['branch']}\nSi no, quítalos con: git -C \"{run['worktree']}\" reset --hard {good[:12]}")
     dirty = set(git.changed_files(root, "HEAD"))
     touched = set(git.out(root, "diff", "--name-only", f"{run['base_sha']}...{run['branch']}").splitlines())
     if clash := sorted(dirty & touched):
         raise ValueError(f"Tienes cambios sin guardar en archivos que se van a fusionar: {', '.join(clash[:5])}")
-    tip = git.out(root, "rev-parse", run["branch"])
-    files = worktrees.merge(root, run["branch"], f"{io.clip(run['title'] or 'Flock', 72)}\n\nFlock-Run: {run['id']}")
+    files = worktrees.merge(root, tip, f"{io.clip(run['title'] or 'Flock', 72)}\n\nFlock-Run: {run['id']}")
     if files:
         raise ValueError(f"Conflicto con cambios nuevos en {run['base_branch']}: {', '.join(files[:5])}. No se ha cambiado nada")
     sha = git.head(root)

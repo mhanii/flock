@@ -203,7 +203,7 @@ class Replanning:
         if git.ok(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD") or git.conflicts(tree) or not git.ok(tree, "merge-base", "--is-ancestor", base, "HEAD"):
             return  # Halfway through a merge: when it is resolved, or on integration.
         git.run(tree, "reset", "--soft", base)
-        git.run(tree, "add", "--all")
+        git.add_all(tree)
         partial = git.out(tree, *git.identity(tree), "stash", "create")  # Only an object: the list of stashes belongs to the person.
         git.run(tree, "reset", "--hard", "-q", tip)
         files = []

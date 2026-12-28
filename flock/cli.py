@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import shlex
-import subprocess
 import sys
 import time
 
@@ -307,16 +306,16 @@ def cmd_diff(a) -> int:
     def between(branch: str) -> int:
         if not git.ok(s.root, "rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}"):
             raise ValueError("Las ramas de ese trabajo ya se borraron. Si lo fusionaste, sus cambios están en tu historial: git log")
-        return subprocess.run(["git", "diff", f"{run['base_sha']}...{branch}"], cwd=s.root).returncode
+        return git.show(s.root, "diff", f"{run['base_sha']}...{branch}")
     if not a.key:
         return between(run["branch"])
     t = s.store.find_task(run["id"], a.key)
     if not t or not t["branch"]:
         raise ValueError(f"'{a.key}' no tiene cambios")
     if t["worktree"] and Path(t["worktree"]).is_dir():
-        git.run(Path(t["worktree"]), "add", "--intent-to-add", "--all", check=False)
+        git.add_all(Path(t["worktree"]), "--intent-to-add")
         base = t["base_sha"] if s.store.meta(f"merged:{t['id']}") != "1" else git.out(s.root, "merge-base", run["base_sha"], t["branch"])
-        return subprocess.run(["git", "diff", base], cwd=t["worktree"]).returncode
+        return git.show(Path(t["worktree"]), "diff", git.OUTSIDE, base)
     return between(t["branch"])
 
 

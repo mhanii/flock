@@ -47,7 +47,7 @@ def install(root: Path) -> str:
 
 def check_staged(cwd: Path) -> tuple[list[str], list[str]]:
     """(blocking problems, warnings) for the staged change."""
-    diff = git.run(cwd, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", *git.PREFIXES).stdout
+    diff = git.run(cwd, "diff", "--cached", "-U0", *git.PATCH).stdout
     errors, warnings = [], []
     for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(cwd, "--cached")]:
         (errors if hit["severity"] == "P0" else warnings).append(f"{hit['file']}:{hit['line']}: posible {hit['label']}")

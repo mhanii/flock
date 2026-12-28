@@ -20,13 +20,15 @@ def create(root: Path, name: str, branch: str, start: str) -> Path:
     """Create or reuse the worktree of a branch."""
     path = paths.worktrees_dir(root) / name
     if path.is_dir() and git.ok(path, "rev-parse", "--is-inside-work-tree"):
+        git.pin(root, path)
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     git.run(root, "worktree", "prune")
     if git.ok(root, "rev-parse", "-q", "--verify", f"refs/heads/{branch}"):
-        git.run(root, "worktree", "add", "-q", str(path), branch)
+        git.run(root, *git.NO_HOOKS, "worktree", "add", "-q", str(path), branch)
     else:
-        git.run(root, "worktree", "add", "-q", "-b", branch, str(path), start)
+        git.run(root, *git.NO_HOOKS, "worktree", "add", "-q", "-b", branch, str(path), start)
+    git.pin(root, path)
     return path
 
 
@@ -35,6 +37,8 @@ def remove(root: Path, path: str | None, branch: str | None = None) -> None:
         git.run(root, "worktree", "remove", "--force", path, check=False)
         if Path(path).exists():
             shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": _force})
+    if path:
+        git.pin_file(Path(path)).unlink(missing_ok=True)
     git.run(root, "worktree", "prune", check=False)
     if branch:
         git.run(root, "branch", "-D", branch, check=False)
