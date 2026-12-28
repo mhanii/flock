@@ -391,8 +391,10 @@ class MailAfterAnError(TeamTest):
         self.session.start("x", plan=plan(task("a")))
         self.start_engine()
         self.question("merge")
+        self.wait(lambda: not self.store.supervisor_alive(), what="the supervisor to rest")  # It was about to end: the mail needs another.
         with mock.patch.object(invoke, "invoke", side_effect=OSError("No space left on device")):
             self.session.send("a", "pon y")
+            self.start_engine()
             self.question("stalled")
         self.session.answer("reintentar")
         self.question("merge")
