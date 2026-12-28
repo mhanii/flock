@@ -26,7 +26,8 @@ def _run(argv: list[str], env: dict, timeout: float = 45) -> str:
     # Outside any repo, so project hooks and settings stay out of it.
     done = proc.run(argv, cwd=tempfile.gettempdir(), timeout=timeout, env=env)
     if done.code:
-        raise ProbeError(io.clip(done.output, 200) or f"exit {done.code}")
+        said = (io.find_json_object(done.output) or {}).get("error")  # Some explain it inside a JSON.
+        raise ProbeError(io.clip(said if isinstance(said, str) and said else done.output, 200) or f"exit {done.code}")
     return done.output
 
 
@@ -98,7 +99,12 @@ def agy_usage(command: str, env: dict) -> tuple[list[dict], list[str]]:
                 rows.append({"pool": group.get("name") or "default", "window": window,
                              "used_pct": round(100 - 100 * left, 1),
                              "resets_at": io.parse_iso(bucket.get("reset_time"))})
-    listed = _run([command, "models"], env)
+    try:
+        listed = _run([command, "models"], env)
+    except (ProbeError, subprocess.SubprocessError):
+        if not rows:
+            raise
+        listed = ""  # The quota is what matters. The models of the last time are still known.
     return rows, re.findall(r"^([a-z0-9][\w.-]+)\t", listed, re.M)
 
 
@@ -146,8 +152,15 @@ def opencode_models(command: str, env: dict) -> tuple[list[dict], list[str]]:
 
 
 def grok_usage(command: str, env: dict) -> tuple[list[dict], list[str]]:
-    models = [m for m in _listed(_run([command, "models"], env)) if m.startswith("grok")]
-    data = _json(_run([command, "usage", "--json"], env))
+    listed = _run([command, "models"], env)
+    if "not authenticated" in listed:  # It lists the models and ends well all the same.
+        raise ProbeError("sin sesión: ejecuta grok login")
+    # Those of the person's own config.toml can have any name.
+    models = list(dict.fromkeys(re.findall(r"^\s+[*-] (\S+)", listed, re.M))) or [m for m in _listed(listed) if m.startswith("grok")]
+    try:
+        data = io.find_json_object(_run([command, "usage", "--json"], env)) or {}
+    except (ProbeError, subprocess.SubprocessError):  # Most plans have no such command yet. The account works.
+        data = {}
     if not isinstance(data.get("usedPercent"), (int, float)):
         return [], models
     return [{"pool": "default", "window": data.get("period") or "?", "used_pct": float(data["usedPercent"]),
@@ -183,7 +196,7 @@ def refresh(quota: Quota, *, max_age_s: float = 0, only: list[str] | None = None
         name, account = item
         try:
             rows, models = probe(account)
-        except (ProbeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        except Exception as exc:  # Whatever one CLI prints after an update, the others are still read.
             quota.record_probe(name, io.clip(str(exc) or type(exc).__name__, 200))
             return name, str(exc) or type(exc).__name__
         if rows and account.get("quota", "auto") != "manual":

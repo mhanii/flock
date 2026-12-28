@@ -12,6 +12,7 @@ RATES = {
     "gemini-4-neon": (3.0, 0.15, 15.0), "gemini-4-carbon": (4.0, 0.2, 20.0), "gemini-4-hydrogen": (1.5, 0.075, 7.5), "gemini-helium": (1.5, 0.075, 7.5),
     "claude-fable": (8.0, 0.2, 40.0), "claude-opus": (4.0, 0.2, 20.0), "claude-sonnet": (2.0, 0.1, 10.0),
     "claude-haiku": (0.5, 0.05, 2.5),  # What it costs with more than 100,000 tokens of conversation. Below that, a fifth.
+    "grok-4.7": (2.0, 0.5, 6.0), "grok-4.6": (2.0, 0.5, 6.0), "grok-4.5": (2.0, 0.3, 6.0), "grok-4.3": (1.25, 0.2, 2.5),
     "mock": (0.0, 0.0, 0.0),
 }
 RATES |= {name.removeprefix("claude-"): rate for name, rate in RATES.items() if name.startswith("claude-")}  # Claude Code's short names.

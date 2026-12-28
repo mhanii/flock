@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import re
 
 from flock.common import io
 
@@ -160,7 +161,7 @@ class Agy(Stream):
 
 
 class Claude(Stream):
-    """Also Grok, which prints the same event family with a few extra types."""
+    """Also the base of Grok, which prints the same event family with a few extra types."""
 
     def __init__(self):
         super().__init__()
@@ -214,8 +215,9 @@ class Claude(Stream):
                 self.out.text = e["result"]
             if isinstance(e.get("structured_output"), dict):
                 self.out.structured = e["structured_output"]
-            self._count(e.get("usage") or {})
-            self.totalled = True
+            if any((e.get("usage") or {}).get(k) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")):
+                self._count(e["usage"])
+                self.totalled = True  # Stopped, Grok ends with a total of zeros: then the messages say what it spent.
             if e.get("total_cost_usd"):  # Grok says 0 when it does not know.
                 self.out.usage.cost_usd = float(e["total_cost_usd"])
                 self.out.usage.whole_usd = self.out.usage.cost_usd if "modelUsage" in e else None
@@ -229,6 +231,22 @@ class Claude(Stream):
                 self.out.error = str(e.get("errors") or e.get("result") or e.get("subtype") or "turn failed")
                 self.out.status = e.get("api_error_status") or 0
         return None
+
+
+class Grok(Claude):
+    """Seen with 1.0.116."""
+
+    def event(self, e):
+        step = super().event(e)
+        if e.get("type") == "result":
+            usage = self.out.usage
+            if usage.with_helpers and any(usage.with_helpers):
+                usage.input_tokens, usage.cached_tokens, usage.output_tokens = usage.with_helpers
+            # Claude Code gives these for the whole conversation. Grok, only for this turn.
+            usage.with_helpers, usage.whole_usd, usage.whole_cost = None, None, False
+            if code := re.search(r'"http_status":\s*(\d{3})', "\n".join(map(str, e.get("errors") or []))):
+                self.out.status = int(code[1])
+        return step
 
 
 class OpenCode(Stream):
@@ -280,4 +298,4 @@ class Copilot(Stream):
                 self.out.usage.add(u.get("inputTokens"), u.get("cacheReadTokens"), u.get("outputTokens"))
 
 
-PARSERS = {"codex": Codex, "copilot": Copilot, "agy": Agy, "claude": Claude, "grok": Claude, "opencode": OpenCode, "text": Stream}
+PARSERS = {"codex": Codex, "copilot": Copilot, "agy": Agy, "claude": Claude, "grok": Grok, "opencode": OpenCode, "text": Stream}
