@@ -128,21 +128,32 @@ class Session:
                 self.store.update("messages", question["id"], text=text)
         return self.store.task(task["id"])
 
+    def _status(self, run: dict) -> str:
+        """What it is at, or will be when its pause ends."""
+        return self.store.meta(f"paused:{run['id']}") or "running" if run["status"] == "paused" else run["status"]
+
+    def _move(self, run: dict, status: str) -> None:
+        """Change what a job is at, without ending its pause."""
+        if run["status"] == "paused":
+            self.store.meta(f"paused:{run['id']}", status)
+        else:
+            self.store.update("runs", run["id"], status=status)
+
     def spawn(self, spec: dict, *, level: str | None = None) -> str:
         """Add one worker by hand, to the open run or to a new one."""
         spec = {**spec, "key": plans.safe_key(spec["key"]), "title": spec.get("title") or io.clip(spec["what"], 70)}
         run = self.store.active_run()
         if run is None:
             return self.start(spec["what"], level=level, single=spec)
-        if run["status"] in ("planning", "awaiting_plan"):
+        if self._status(run) in ("planning", "awaiting_plan"):
             raise ValueError("Espera a que el plan esté aprobado antes de añadir agentes")
         if self.store.find_task(run["id"], spec["key"]):
             raise ValueError(f"Ya existe '{spec['key']}'. Escríbele con: flk send {spec['key']} \"...\"")
         with self.store.tx():
             self.store.add_task(run["id"], spec)
-            if run["status"] == "review":
+            if self._status(run) == "review":
                 mail.cancel_questions(self.store, run["id"])
-                self.store.update("runs", run["id"], status="running")
+                self._move(run, "running")
         return run["id"]
 
     # ---------------------------------------------------------------- supervisor
@@ -181,6 +192,7 @@ class Session:
         quota = Quota(self.config)
         try:
             while self.store.claim_supervisor():
+                self._end_leftovers()
                 eng = engine.Engine(self.root, self.config, self.store, quota)
                 bus = None
                 if self.config["github"]["enabled"]:
@@ -196,13 +208,24 @@ class Session:
                         bus.join(timeout=5)
                 if eng.outdated:  # The rest is for a process with the new code.
                     if self._work_left():
+                        proc.mark_all("")  # The new one is not ours to end.
                         self.ensure_supervisor()
                     return True
                 if not self._work_left():  # Mail may have arrived just as it was closing.
                     return True
             return False
         finally:
+            proc.mark_all("")
             quota.close()
+
+    def _end_leftovers(self) -> None:
+        """What the supervisor before this one had running, if it died: planners, reviews and checks, besides its agents."""
+        if proc.WINDOWS:  # Its job objects have already ended it all.
+            return
+        mine = proc.mark_all()
+        if (left := self.store.meta("mark:supervisor")) and left != mine:
+            proc.kill_marked(left)
+        self.store.meta("mark:supervisor", mine)
 
     def _work_left(self) -> bool:
         run = self.store.active_run()
@@ -295,18 +318,18 @@ class Session:
         effort.mixed(self.store, run["id"])
         if size == "full" and before == "small":
             task = self.store.find_task(run["id"], "cambio")
-            if task and run["status"] == "review":  # It was finished: what is missing is that everybody looks at it.
+            if task and self._status(run) == "review":  # It was finished: what is missing is that everybody looks at it.
                 mail.cancel_questions(self.store, run["id"])
                 self.store.meta(f"looks:{task['id']}", '{"looks": 0, "ts": 0, "versions": []}')
                 self.store.update("tasks", task["id"], status="to_check")
-                self.store.update("runs", run["id"], status="running")
+                self._move(run, "running")
                 return "Se revisa entero, como los trabajos grandes."
             if task and not task["summary"]:
                 mail.cancel_questions(self.store, run["id"])  # Its task is about to go away.
-                if run["status"] == "paused":
-                    self.store.meta(f"paused:{run['id']}", "planning")
-                else:
-                    self.store.update("runs", run["id"], status="planning")
+                told = self.store.all("SELECT text FROM messages WHERE run_id=? AND recipient=? AND sender='human' ORDER BY created_at", run["id"], task["key"])
+                if told:  # Who plans must know it too.
+                    self.store.meta(f"notes:{run['id']}", "\n".join(m["text"] for m in told))
+                self._move(run, "planning")
                 return "Se planifica desde el principio, con el proceso completo."
         return f"Desde ahora va como {words}."
 
@@ -325,8 +348,12 @@ class Session:
             raise ValueError("No hay ningún trabajo abierto")
         if run["status"] == "paused":
             raise ValueError("El trabajo ya está en pausa")
-        self.store.meta(f"paused:{run['id']}", run["status"])
-        self.store.update("runs", run["id"], status="paused")
+        with self.store.tx():
+            now = self.store.run(run["id"])["status"]  # It may have moved on since.
+            if now not in ACTIVE_RUN or now == "paused":
+                raise ValueError("El trabajo acaba de cambiar. Mira cómo está con: flk status")
+            self.store.meta(f"paused:{run['id']}", now)
+            self.store.update("runs", run["id"], status="paused")
         self.store.event("run", "En pausa", run["id"])
         return run
 
@@ -365,8 +392,11 @@ class Session:
         task = run and self.store.find_task(run["id"], key)
         if not task:
             raise ValueError(f"No existe '{key}' en el trabajo abierto")
-        self.store.update("tasks", task["id"], status="cancelled", reason="Cancelada por el usuario")
-        mail.cancel_questions(self.store, run["id"], task["id"])
+        with self.store.tx():
+            if self.store.task(task["id"])["status"] in CLOSED:
+                raise ValueError(f"'{key}' ya ha terminado")
+            self.store.update("tasks", task["id"], status="cancelled", reason="Cancelada por el usuario")
+            mail.cancel_questions(self.store, run["id"], task["id"])
         self.store.event("cancel", f"{key} cancelada", run["id"], task["id"])
 
     def merge(self) -> str:

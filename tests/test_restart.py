@@ -129,5 +129,63 @@ class Merging(Restart):
         self.check_merged()
 
 
+@unittest.skipIf(os.name == "nt", "there is no SIGKILL")
+class HalfDone(Restart):
+    """Flock dies in the middle of the work, and the result is the same as if nothing had happened."""
+
+    def finishes(self) -> None:
+        self.works()
+        self.check_review(self.first, "a.py", "b.py")
+
+    def test_at_every_step(self):
+        for target, when, having in (
+                (ENGINE + "Engine.accept_plan", "after", ""), ("flock.control.worktrees:create", "after", "-a"), ("flock.control.mail:take", "after", "'b'"),
+                (ENGINE + "Engine._reply", "before", ""), (ENGINE + "Engine._commit", "after", ""), ("flock.control.worktrees:merge", "after", "Integrar a"),
+                (ENGINE + "Engine._done", "after", ""), (ENGINE + "Engine._ask_merge", "before", "")):
+            with self.subTest(target=target):
+                self.setUp()
+                self.two_jobs()
+                self.dies(target, when, 1, having)
+                self.finishes()
+
+    @unittest.skipUnless(LINUX, "looks in /proc")
+    def test_a_check_does_not_go_on_beside_the_one_that_repeats_it(self):
+        """Only the agents were noted. A check, a planner or a review of the dead supervisor went on until its time was up."""
+        pid = self.tmp / "pid"
+        code = f"import os, pathlib, time; p = pathlib.Path({str(pid)!r}); old = p.exists(); p.write_text(str(os.getpid())); old or time.sleep(60)"
+        self.two_jobs(verify=(("python", "-c", code),))
+        child = self.launch()
+        self.wait(lambda: pid.exists() and pid.read_text(), what="the check")
+        old = int(pid.read_text())
+        child.kill()
+        child.wait()
+        self.assertTrue(running(old))
+        self.finishes()
+        self.assertFalse(running(old))
+
+    def test_a_lock_that_nobody_removed_does_not_stop_it_for_ever(self):
+        """After a power cut, every new supervisor died at once: "Unable to create index.lock: File exists"."""
+        self.two_jobs()
+        self.dies(ENGINE + "Engine._reply", "before")
+        run = self.store.run(self.first)
+        trees = [run["worktree"], self.store.find_task(self.first, "a")["worktree"]]
+        for tree in trees:
+            Path(git.out(Path(tree), "rev-parse", "--absolute-git-dir"), "index.lock").write_text("")
+        theirs = self.repo / ".git" / "index.lock"
+        theirs.write_text("")
+        self.finishes()
+        self.assertTrue(theirs.exists(), "that of the person is not ours")
+
+    def test_a_folder_that_was_being_filled_is_made_again(self):
+        """The files that were not there yet looked like deleted by the agent, and that went into the result."""
+        self.two_jobs()
+        self.dies("flock.control.worktrees:create", "after", 1, "-a")
+        tree = next(Path(line[9:]) for line in git.out(self.repo, "worktree", "list", "--porcelain").splitlines()
+                    if line.startswith("worktree ") and line.endswith("-a"))
+        (tree / "README.md").unlink()
+        Path(git.out(tree, "rev-parse", "--absolute-git-dir"), "index").unlink()
+        self.finishes()
+
+
 if __name__ == "__main__":
     unittest.main()

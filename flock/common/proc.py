@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from flock.common import paths
@@ -246,6 +247,19 @@ def _signal(pid: int, sig: int) -> None:
         pass
 
 
+def mark_all(name: str | None = None) -> str:
+    """Put a mark on everything that this process starts from now on, and return it. With "", no more."""
+    before, _, last = os.environ.get(_MARK, "").rpartition(".")
+    mine = re.fullmatch(r"s[0-9a-f]{16}", last)
+    if name == "":
+        if mine:
+            os.environ[_MARK] = before
+        return ""
+    if not mine:
+        os.environ[_MARK] = ".".join(filter(None, (before, last, "s" + secrets.token_hex(8))))
+    return f"{_MARK}={os.environ[_MARK].rpartition('.')[2]}"
+
+
 def kill_marked(mark: str, grace: float = 0.5) -> None:
     for sig, wait in ((signal.SIGTERM, grace), (getattr(signal, "SIGKILL", signal.SIGTERM), 1.0)):
         deadline, told = time.monotonic() + wait, set()
@@ -386,8 +400,12 @@ def resolve(argv: list[str], env: dict | None = None, cwd: Path = Path(".")) -> 
     return [which(name, path) or name, *argv[1:]]
 
 
-def run(argv: list[str], *, cwd: Path, timeout: float, env: dict | None = None) -> Done:
-    """Run to completion with stdout and stderr merged. Never uses a shell."""
+class Stopped(Exception):
+    """The work of this thread is no longer wanted, or will be done again later."""
+
+
+def run(argv: list[str], *, cwd: Path, timeout: float, env: dict | None = None, stop: threading.Event | None = None) -> Done:
+    """Run to completion with stdout and stderr merged. Never uses a shell. Raises Stopped, with nothing left alive, if `stop` is set."""
     start = time.monotonic()
     env = env if env is not None else clean_env()
     # A file instead of a pipe: a grandchild that keeps the pipe open cannot hang us.
@@ -404,6 +422,9 @@ def run(argv: list[str], *, cwd: Path, timeout: float, env: dict | None = None) 
                     code = child.popen.wait(timeout=max(0, min(0.5, start + timeout - time.monotonic())))
                     break
                 except subprocess.TimeoutExpired:
+                    if stop is not None and stop.is_set():
+                        child.kill()
+                        raise Stopped from None
                     timed_out, flood = time.monotonic() - start >= timeout, os.fstat(sink.fileno()).st_size > FLOOD
                 if timed_out or flood:
                     code = 124 if timed_out else 1

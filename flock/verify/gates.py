@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 import time
 
 from flock.common import config as cfg, gate, git, io
@@ -64,8 +65,8 @@ def restore_protected(worktree: Path, base: str, task: dict, changed: list[str],
 
 def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], logs: Path,
         on_gate=lambda name: None, delegated: frozenset[str] = frozenset(), ignored: frozenset[str] = frozenset(),
-        rules: list[dict] = ()) -> list[dict]:
-    """Stops at the first gate that blocks. One that could not run (ESCALATE) is recorded and does not."""
+        rules: list[dict] = (), stop: threading.Event | None = None) -> list[dict]:
+    """Stops at the first gate that blocks, and raises proc.Stopped if `stop` is set meanwhile. One that could not run (ESCALATE) is recorded and does not."""
     limits, results = config["context"], []
     changed = git.changed_files(worktree, base)
     restore_protected(worktree, base, task, changed, packs)
@@ -80,13 +81,13 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
         if gate.blocks(results[-1]):
             return results
     on_gate("setup")
-    error = commands.setup(worktree, config["verify"], logs)
+    error = commands.setup(worktree, config["verify"], logs, stop=stop)
     if error:
         return [*results, gate.result("setup", "FAIL", f"No se pudieron instalar las dependencias.\n{error}",
                                       issues=[gate.issue("setup.failed", "La instalación de dependencias falla")])]
     on_gate("verify")
     results.append(commands.verify([*config["verify"]["commands"], *(task.get("verify") or [])], worktree,
-                                   config["verify"], logs, limits=limits))
+                                   config["verify"], logs, limits=limits, stop=stop))
     if not gate.passed(results[-1]):
         return results
     # Dependencies or builds may have added files. Packs look at the final state.
@@ -99,7 +100,7 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
             if spec["stage"] == "llm" or (spec["stage"] == "runtime" and pack.id in delegated):
                 continue
             on_gate(spec["id"])
-            results.append(gate.waive(pack.run_gate(spec, worktree, values), ignored))
+            results.append(gate.waive(pack.run_gate(spec, worktree, values, stop), ignored))
             if gate.blocks(results[-1]):
                 return results
     # Those commands are code of the agent, and all that is in the folder now goes to Git.

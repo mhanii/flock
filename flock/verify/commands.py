@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 
@@ -52,32 +53,36 @@ def _fallback(argv: list[str], env: dict) -> list[str]:
     return argv
 
 
-def _docker(argv: list[str], cwd: Path, image: str, timeout: float, network: bool) -> proc.Done:
+def _docker(argv: list[str], cwd: Path, image: str, timeout: float, network: bool, stop: threading.Event | None = None) -> proc.Done:
     """One container per command, no Docker socket, only the worktree mounted."""
     name = f"flock-{uuid.uuid4().hex[:12]}"
     user = [] if os.name == "nt" else ["--user", f"{os.getuid()}:{os.getgid()}"]
-    done = proc.run(["docker", "run", "--rm", "--init", "--name", name, *user, "--pids-limit", "512",
-                     "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
-                     *([] if network else ["--network", "none"]),
-                     "-e", "HOME=/tmp", "-v", f"{Path(cwd).resolve()}:/workspace", "-w", "/workspace", image, *argv],
-                    cwd=cwd, timeout=timeout)
+    try:
+        done = proc.run(["docker", "run", "--rm", "--init", "--name", name, *user, "--pids-limit", "512",
+                         "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+                         *([] if network else ["--network", "none"]),
+                         "-e", "HOME=/tmp", "-v", f"{Path(cwd).resolve()}:/workspace", "-w", "/workspace", image, *argv],
+                        cwd=cwd, timeout=timeout, stop=stop)
+    except proc.Stopped:
+        subprocess.run(["docker", "kill", name], capture_output=True)
+        raise
     if done.timed_out:
         subprocess.run(["docker", "kill", name], capture_output=True)
     return done
 
 
-def execute(argv: list[str], cwd: Path, settings: dict, *, network: bool = False) -> proc.Done:
+def execute(argv: list[str], cwd: Path, settings: dict, *, network: bool = False, stop: threading.Event | None = None) -> proc.Done:
     timeout = float(settings.get("timeout_s", 300))
     if settings.get("runner") == "docker":
         if not settings.get("image"):
             return proc.Done(2, "verify.runner = docker necesita verify.image", False, 0.0)
-        return _docker(argv, cwd, settings["image"], timeout, network)
+        return _docker(argv, cwd, settings["image"], timeout, network, stop)
     env = proc.clean_env({"CI": "1"})
-    return proc.run(_fallback(argv, env), cwd=cwd, timeout=timeout, env=env)
+    return proc.run(_fallback(argv, env), cwd=cwd, timeout=timeout, env=env, stop=stop)
 
 
 def verify(commands: list[list[str]], cwd: Path, settings: dict, logs: Path, *, limits: dict,
-           name: str = "verify") -> dict:
+           name: str = "verify", stop: threading.Event | None = None) -> dict:
     """Run every command in order and stop at the first failure."""
     start = time.monotonic()
     if not commands:
@@ -87,7 +92,7 @@ def verify(commands: list[list[str]], cwd: Path, settings: dict, logs: Path, *, 
             argv = normalize(raw)
         except ValueError as exc:
             return gate.result(name, "FAIL", str(exc), issues=[gate.issue("verify.shell", str(exc))])
-        done = execute(argv, cwd, settings)
+        done = execute(argv, cwd, settings, stop=stop)
         log = logs / f"{int(time.time() * 1000)}_{name}_{io.slugify(argv[0], 16)}.log"
         io.atomic_write_text(log, f"$ {shlex.join(argv)}\n{done.output}\n[exit {done.code}]\n")
         if done.code:
@@ -119,7 +124,7 @@ def _digest(cwd: Path, commands: list[list[str]]) -> str:
     return digest.hexdigest()
 
 
-def setup(cwd: Path, settings: dict, logs: Path) -> str:
+def setup(cwd: Path, settings: dict, logs: Path, *, stop: threading.Event | None = None) -> str:
     """Install dependencies when their manifests changed since the last time. Returns an error, or ''.
 
     A fresh worktree has no node_modules, so without this every UI task would spend a turn on it.
@@ -134,7 +139,7 @@ def setup(cwd: Path, settings: dict, logs: Path) -> str:
     if installed and stamp.is_file() and stamp.read_text() == _digest(cwd, commands):
         return ""
     for argv in commands:
-        done = execute(argv, cwd, settings, network=True)
+        done = execute(argv, cwd, settings, network=True, stop=stop)
         io.atomic_write_text(logs / f"{int(time.time() * 1000)}_setup.log", f"$ {shlex.join(argv)}\n{done.output}")
         if done.code:
             return f"$ {shlex.join(argv)}\n" + compact.compact(done.output, max_lines=20, max_chars=1500)

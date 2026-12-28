@@ -20,7 +20,10 @@ def create(root: Path, name: str, branch: str, start: str) -> Path:
     """Create or reuse the worktree of a branch."""
     path = paths.worktrees_dir(root) / name
     if path.is_dir() and git.ok(path, "rev-parse", "--is-inside-work-tree"):
-        return path
+        inside = _own_git_dir(path)
+        if not inside or (inside / "index").is_file() and not (inside / "index.lock").exists():
+            return path
+        remove(root, str(path))  # Cut off while its files were being written. Those missing would look like deleted by the agent.
     path.parent.mkdir(parents=True, exist_ok=True)
     git.run(root, "worktree", "prune")
     if git.ok(root, "rev-parse", "-q", "--verify", f"refs/heads/{branch}"):
@@ -28,6 +31,19 @@ def create(root: Path, name: str, branch: str, start: str) -> Path:
     else:
         git.run(root, "worktree", "add", "-q", "-b", branch, str(path), start)
     return path
+
+
+def _own_git_dir(path: Path) -> Path | None:
+    """Where Git keeps what is only of this folder. None if it is not one of ours, but a whole repository."""
+    found = git.run(path, "rev-parse", "--path-format=absolute", "--git-dir", check=False).stdout.strip()
+    return Path(found) if found and Path(found).parent.name == "worktrees" else None
+
+
+def unlock(path: str | None) -> None:
+    """After a power cut, Git refuses to touch a folder whose lock nobody removed. Only when nothing of ours is running in it."""
+    if path and Path(path).is_dir() and (inside := _own_git_dir(Path(path))):
+        for name in ("index.lock", "HEAD.lock"):
+            (inside / name).unlink(missing_ok=True)
 
 
 def remove(root: Path, path: str | None, branch: str | None = None) -> None:

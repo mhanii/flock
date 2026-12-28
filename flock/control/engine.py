@@ -29,19 +29,23 @@ from flock.budget import pricing, probes
 from flock.budget.quota import Quota
 from flock.budget.routing import Choice, Route, Router
 from flock.common import config as cfg, db, gate, git, io, paths, proc, schema
+from flock.common.proc import Stopped
 from flock.control import effort, handoff, lessons, mail, plan as plans, size as sizes, worktrees
 from flock.control.answers import intent
 from flock.control.direction import Directing
 from flock.control.lessons import Learning
 from flock.control.replan import DROPPED, Replanning, asked_planner, to_planner
 from flock.control.size import Sizing
-from flock.control.store import CLOSED, Replaced, Store
+from flock.control.store import ACTIVE_RUN, CLOSED, Replaced, Store
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
 
 TICK = 0.25
 RETRY_S = 5  # After a full disk or a busy database. The same job waits twice as long each time.
 RETRIES = 7  # About ten minutes. If it is still the same, a person has to look at it.
 ROOM = 1_000_000  # Bytes free, at least, to go on after a full disk.
+INTERRUPTED = ("Your previous turn was cut off, not by a problem with the task. Check `git status` and `git diff` "
+               "for your partial work, continue from there and finish the whole task.")
+_CUT = {"running": "ready", "checking": "to_check", "integrating": "approved"}  # Where a task goes on from if nobody is on it.
 FROZEN = "En pausa hasta que confirmes la alerta de seguridad"
 SMALL_DIFF = 20       # Changed lines. The final review skips anything smaller.
 
@@ -51,10 +55,6 @@ class Job:
     thread: threading.Thread
     stop: threading.Event = field(default_factory=threading.Event)
     why: str = ""
-
-
-class Stopped(Exception):
-    """The work of this thread is no longer wanted, or will be done again later."""
 
 
 class Engine(Sizing, Directing, Learning, Replanning):
@@ -140,6 +140,9 @@ class Engine(Sizing, Directing, Learning, Replanning):
             for key, job in self.jobs.items():
                 if key.startswith("direction:") and self._unheard(self._direction(key.partition(":")[2])):
                     job.stop.set()
+            run = self.store.active_run()
+            if run is None or run["status"] == "paused":
+                self._stop_jobs(lambda key: not key.startswith(("quota", "learn:")), "pause" if run else "cancel")
             return any(key != "quota" for key in self.jobs)
         mail.fire_due(self.store)
         self._apply_answers()
@@ -157,7 +160,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
             self.recover()
             self.idle = False
         if run["status"] == "paused":
-            self._stop_jobs(lambda key: not key.startswith(("quota", "final:", "learn:")), "pause")
+            self._stop_jobs(lambda key: not key.startswith(("quota", "learn:")), "pause")
             return bool(self.jobs) or self.store.has_timers()
         if run["status"] == "planning" and any(k.startswith("task:") for k in self.jobs):  # It was a small change and it no longer is, or the plan is made again.
             # When it is made again, a check goes on until it ends: stopped, it would only begin again, for ever.
@@ -350,6 +353,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
         run = self.store.active_run()
         if not run:
             return
+        for owner in (run, *self.store.tasks(run["id"])):
+            worktrees.unlock(owner["worktree"])
         if run["worktree"] and Path(run["worktree"]).is_dir() and run["status"] in ("planning", "running", "review"):
             git.run(Path(run["worktree"]), "merge", "--abort", check=False)
             if good := self.store.meta(f"good:{run['id']}"):
@@ -376,8 +381,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
         for q in self.store.all("SELECT * FROM messages WHERE type IN ('question','blocker') AND closed_at IS NOT NULL "
                                 "AND kind NOT LIKE '%/handled'"):
             run = self.store.run(q["run_id"]) if q["run_id"] else None
-            if run and run["status"] == "paused":
-                continue  # It will be read when the job goes on.
+            if run and (run["status"] == "paused" or run["status"] == "cancelled" and q["answer"]):
+                continue  # It will be read when the job goes on, if it does.
             if run and q["type"] == "question" and q["kind"] != "merge" and q["answer"] not in q["options"] \
                     and intent(q["answer"] or "") == "later":
                 self.store.update("messages", q["id"], closed_at=None, answer=None)  # Nothing is decided: the question stays open.
@@ -453,7 +458,11 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 "verify": _dedupe(c for t in done for c in t["verify"]), "packs": sorted({p for t in done for p in t["packs"]}),
                 "preview": next((t["preview"] for t in reversed(done) if t["preview"]), None)})
             self.store.meta(f"optional:{task_id}", "1")
-        self.store.update("runs", run["id"], status="running")
+        with self.store.tx():  # The person may have paused or cancelled it meanwhile.
+            if self.store.run(run["id"])["status"] == "paused":
+                self.store.meta(f"paused:{run['id']}", "running")
+            elif self.store.run(run["id"])["status"] in ("running", "review"):
+                self.store.update("runs", run["id"], status="running")
 
     def _answer_budget(self, run: dict, answer: str) -> None:
         if intent(answer) == "no":
@@ -501,6 +510,9 @@ class Engine(Sizing, Directing, Learning, Replanning):
                     self._stop_jobs(lambda k, n=name: k == n, "cancel")
                 elif status == "running" and any(m["urgent"] for m in mail.pending(self.store, run["id"], t["key"], waking_only=True)):
                     self._stop_jobs(lambda k, n=name: k == n, "urgent")
+                continue
+            if status in _CUT:  # Cancelled and reopened before its turn had ended, so nobody noted how it did.
+                self._set(t, status=_CUT[status], pid=None, **({"note": INTERRUPTED} if status == "running" else {}))
                 continue
             if status == "pending":
                 if all(d in by_key and by_key[d]["status"] == "done" for d in t["depends_on"]):
@@ -771,7 +783,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
             return
         if notes:
             old = self.store.meta(f"plan:{run_id}") or ""
-            extra = f"Your previous plan:\n{old}\n\nThe human asked for these changes:\n{notes}"
+            extra = (f"Your previous plan:\n{old}\n\n" if old else "") + f"The human asked for these changes:\n{notes}"
         done, taken = self._closed_keys(run_id) if again else (set(), set())
         if again:
             extra = f"{self._replan_notes(run_id)}\n\n{extra}".strip()
@@ -1125,7 +1137,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
         logs = self._logs(run["id"], task["key"])
         results = gates.run(tree, base, task, self.config, self.packs, logs, delegated=self._delegated(task),
                             on_gate=lambda name: self.store.update("tasks", task_id, step=f"comprobando {name}", step_at=time.time()),
-                            ignored=sizes.ignored(self.store, run["id"]) | self._excused(task), rules=lessons.read(self.store))
+                            ignored=sizes.ignored(self.store, run["id"]) | self._excused(task), rules=lessons.read(self.store),
+                            stop=self._my_stop())
         for res in results:
             self._record(task, res)
         self._tell_excused(task, results)
@@ -1257,6 +1270,10 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 rubric, run["goal"], design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""))
             yield self._review(run, task, spec["id"], prompt, tree, [], images)
 
+    def _my_stop(self) -> threading.Event | None:
+        """The order to stop of the check, merge or final review that this thread is doing. A direction looks at its own."""
+        return next((j.stop for k, j in list(self.jobs.items()) if j.thread is threading.current_thread() and k.startswith(("task:", "final:"))), None)
+
     def _review(self, run: dict, task: dict | None, name: str, prompt: str, tree: Path, files: list[str], images: list[str]) -> dict:
         if task:
             self.store.update("tasks", task["id"], step=f"revisión {name}", step_at=time.time())
@@ -1265,8 +1282,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
             "SELECT tool FROM turns WHERE run_id=? AND kind='worker' AND (? IS NULL OR task_id=?)",
             run["id"], task and task["id"], task and task["id"]))
         author = writers.most_common(1)[0][0] if writers else None
-        # A direction looks at its own order to stop.
-        stop = next((j.stop for k, j in list(self.jobs.items()) if j.thread is threading.current_thread() and k.startswith(("task:", "final:"))), None)
+        stop = self._my_stop()
         logs = self._logs(run["id"], task["key"] if task else "final")
         with review.workspace(tree, files) as folder:
             copies = []
@@ -1319,15 +1335,17 @@ class Engine(Sizing, Directing, Learning, Replanning):
                         ["reintentar", "saltar", "parar"])
 
     # ================================================================ integration
-    def _done(self, task: dict) -> None:
-        if self._set(task, status="done", reason="", step="", failure="", note=""):
+    def _done(self, task: dict) -> bool:
+        if done := self._set(task, status="done", reason="", step="", failure="", note=""):
             self.store.event("done", f"{task['key']} terminada. {task['summary']}", task["run_id"], task["id"])
+        return done
 
     def _integrate(self, task_id: str) -> None:
         """Merge into the run's branch, prove that everything still works together, or undo it."""
         task = self.store.task(task_id)
         if not self._set(task, status="integrating", step="integrando", step_at=time.time()):
             return
+        stop = self._my_stop()
         with self.merge_lock:
             run = self.store.run(task["run_id"])
             tree, own = self._integration(run), Path(task["worktree"])
@@ -1350,9 +1368,14 @@ class Engine(Sizing, Directing, Learning, Replanning):
             res = gate.result("integration", "PASS")
             if cmds:
                 logs = self._logs(run["id"], "integration")
-                error = commands.setup(tree, self.config["verify"], logs)
-                res = gate.result("integration", "FAIL", error, issues=[gate.issue("setup.failed", error[:300])]) if error else \
-                    commands.verify(cmds, tree, self.config["verify"], logs, limits=self.config["context"], name="integration")
+                try:
+                    error = commands.setup(tree, self.config["verify"], logs, stop=stop)
+                    res = gate.result("integration", "FAIL", error, issues=[gate.issue("setup.failed", error[:300])]) if error else \
+                        commands.verify(cmds, tree, self.config["verify"], logs, limits=self.config["context"], name="integration", stop=stop)
+                except Stopped:
+                    if self._set(task, status="approved", step="") or not self.lost:  # Lost, the folder belongs to another supervisor.
+                        git.run(tree, "reset", "--hard", "-q", before)
+                    return
                 self._record(task, res)
             if not gate.passed(res):
                 git.run(tree, "reset", "--hard", "-q", before)
@@ -1362,14 +1385,14 @@ class Engine(Sizing, Directing, Learning, Replanning):
                                   "is now in your folder.\n" + res["summary"])
                 self._gate_failed(self.store.task(task_id), res)
                 return
-            if self.store.task(task_id)["status"] != "integrating":  # Cancelled meanwhile: its work must not be delivered.
-                git.run(tree, "reset", "--hard", "-q", before)
-                return
             tip = git.head(tree)
-            self.store.meta(f"good:{run['id']}", tip)
-            self.store.meta(f"merged:{task_id}", "1")
-            self.store.update("tasks", task_id, base_sha=task["head_sha"])
-        self._done(task)
+            with self.store.tx():
+                if done := self._done(task):
+                    self.store.meta(f"good:{run['id']}", tip)
+                    self.store.meta(f"merged:{task_id}", "1")
+                    self.store.update("tasks", task_id, base_sha=task["head_sha"])
+            if not done and not self.lost:  # Cancelled meanwhile: its work must not be delivered.
+                git.run(tree, "reset", "--hard", "-q", before)
 
     # ================================================================ finish
     def _finish(self, run_id: str) -> None:
@@ -1448,17 +1471,20 @@ class Engine(Sizing, Directing, Learning, Replanning):
             rounds = int(self.store.meta(f"whole:{run['id']}:{pack.id}") or 0)
             if not owners or not specs or all(s["id"] in seen for s in specs) or rounds > self._rounds(run["id"]):
                 continue
-            self.store.meta(f"whole:{run['id']}:{pack.id}", str(rounds + 1))
             self.store.event("review", f"Comprobando el resultado completo: {pack.manifest['title'].lower()}", run["id"])
             logs = self._logs(run["id"], "final")
             whole = {"key": "final", "title": run["title"], "what": run["goal"], "packs": [pack.id], "preview": preview}
             values, results = gates.pack_values(whole, changed, logs), []
-            commands.setup(tree, self.config["verify"], logs)
-            for spec in specs:
-                results.append(gate.waive(pack.run_gate(spec, tree, values), sizes.ignored(self.store, run["id"])))
-            if not sizes.is_small(self.store, run["id"]):
-                results += [r for r in self._pack_reviews(run, None, tree, [pack], results) if r]
-            git.run(tree, "clean", "-fdq")
+            stop = self._my_stop()
+            try:
+                commands.setup(tree, self.config["verify"], logs, stop=stop)
+                for spec in specs:
+                    results.append(gate.waive(pack.run_gate(spec, tree, values, stop), sizes.ignored(self.store, run["id"])))
+                if not sizes.is_small(self.store, run["id"]):
+                    results += [r for r in self._pack_reviews(run, None, tree, [pack], results) if r]
+            finally:
+                git.run(tree, "clean", "-fdq")
+            self.store.meta(f"whole:{run['id']}:{pack.id}", str(rounds + 1))  # Cut off by a pause, it does not count.
             for res in results:
                 self.store.insert("gates", ts=time.time(), run_id=run["id"], task_id=None, gate=res["gate"], verdict=res["verdict"], result=res)
                 self.store.event("gate", f"resultado completo: {res['gate']} {res['verdict']}"
@@ -1479,6 +1505,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
 
     def _ask_merge(self, run: dict, problem: str = "") -> None:
         with self.store.tx():
+            if self.store.run(run["id"])["status"] not in ("running", "review"):
+                return  # The person paused or cancelled it meanwhile.
             self.store.update("runs", run["id"], status="review")
             mail.ask_human(self.store, run_id=run["id"], kind="merge", options=["fusionar", "ahora no"], text=(
                 (problem + "\n\n" if problem else "") + f"Trabajo listo en la rama {run['branch']}.\n{run['summary']}\n"
@@ -1520,10 +1548,13 @@ def _dedupe(items) -> list[list[str]]:
 
 def close_run(store: Store, run: dict, status: str, summary: str) -> None:
     with store.tx():
+        run = store.run(run["id"])  # As it is now: another process may have closed it.
+        if status != "merged" and run["status"] not in (*ACTIVE_RUN, "queued"):
+            return
         if status == "cancelled":  # What `reopen` needs to undo it.
             store.meta(f"before:{run['id']}", json.dumps({
                 "status": store.meta(f"paused:{run['id']}") if run["status"] == "paused" else run["status"],
-                "tasks": {t["id"]: t["status"] for t in store.tasks(run["id"])}, "questions": [q["id"] for q in mail.open_questions(store, run["id"]) if q["kind"] != lessons.KIND]}))
+                "tasks": {t["id"]: t["status"] for t in store.tasks(run["id"])}, "questions": [q["id"] for q in mail.open_questions(store, run["id"]) if q["run_id"] and q["kind"] != lessons.KIND]}))
         store.update("runs", run["id"], status=status, summary=summary, finished_at=time.time())
         mail.cancel_questions(store, run["id"], alerts=True)
         for t in store.tasks(run["id"]):
@@ -1543,10 +1574,20 @@ def reopen_run(store: Store, root: Path, run: dict) -> None:
     if lost:
         raise ValueError(f"No se puede reabrir: ya no existe la rama {lost[0]}")
     with store.tx():
+        if store.active_run():
+            raise ValueError("Hay otro trabajo abierto. Cuando acabe, repite")
         store.update("runs", run["id"], status=before["status"], summary=None, finished_at=None)
         for task_id, status in before["tasks"].items():
             store.update("tasks", task_id, status=status)
-        for question in before["questions"]:
+        questions = before["questions"]
+        # What was answered right before still has to be asked if that answer closed the job, or if it was to merge.
+        for kind in [{"awaiting_plan": "plan", "review": "merge"}.get(before["status"])]:
+            questions += [q["id"] for q in store.all("SELECT id FROM messages WHERE run_id=? AND type='question' AND (kind=? OR kind=? AND kind='merge') "
+                                                     "ORDER BY created_at DESC LIMIT 1", run["id"], f"{kind}/handled", kind)]
+        for task_id in [t for t, status in before["tasks"].items() if status == "waiting_human"]:
+            questions += [q["id"] for q in store.all("SELECT * FROM messages WHERE task_id=? AND type='question' ORDER BY created_at DESC LIMIT 1", task_id)
+                          if q["kind"].endswith("/handled")]
+        for question in dict.fromkeys(questions):
             store.execute("UPDATE messages SET closed_at=NULL, delivered_at=NULL, answer=NULL, kind=REPLACE(kind, '/handled', '') WHERE id=?", question)
         store.event("run", "Trabajo reabierto donde estaba", run["id"])
 
@@ -1563,6 +1604,8 @@ def start_next(store: Store, root: Path) -> bool:
         with store.tx():
             if store.active_run():
                 return True
+            if store.run(run["id"])["status"] != "queued":
+                continue  # Taken out of the queue just now.
             store.update("runs", run["id"], status=store.meta(f"first:{run['id']}") or "planning", base_sha=base, created_at=time.time())
             store.meta(f"deadline:{run['id']}", str(time.time() + minutes * 60 if minutes else 0))
             store.event("run", f"Empieza el siguiente de la cola: {run['title']}", run["id"])

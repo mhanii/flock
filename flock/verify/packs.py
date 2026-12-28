@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 
 from flock.common import gate, io, paths, proc, schema
 from flock.verify import scope
@@ -47,7 +48,8 @@ class Pack:
             kinds and scope.allowed(f, kinds) for f in changed
             if not f.lower().endswith((".lock", "lock.json", "lock.yaml")))
 
-    def run(self, argv: list[str], cwd: Path, values: dict, timeout: float = 120, env: dict | None = None) -> proc.Done:
+    def run(self, argv: list[str], cwd: Path, values: dict, timeout: float = 120, env: dict | None = None,
+            stop: threading.Event | None = None) -> proc.Done:
         table = {"python": sys.executable, "pack": str(self.path), "variant": self.variant,
                  "workspace": str(cwd), **values}
         for key, value in table.items():
@@ -55,7 +57,7 @@ class Pack:
         root = str(Path(__file__).resolve().parents[2])
         env = proc.clean_env({**(env or {}), "PYTHONPATH": os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH")))),
                               "PYTHONDONTWRITEBYTECODE": "1", "FLOCK_HOME": str(paths.user_home())})
-        return proc.run(argv, cwd=cwd, timeout=timeout, env=env)
+        return proc.run(argv, cwd=cwd, timeout=timeout, env=env, stop=stop)
 
     def hook(self, name: str, cwd: Path, values: dict) -> str:
         """Output of an optional hook. A broken pack must not stop the work, so errors become ''."""
@@ -73,8 +75,8 @@ class Pack:
             io.atomic_write_text(Path(values["note_file"]), values.get("note") or "")
         return self.run(self.direction[step], cwd, values, timeout)
 
-    def run_gate(self, spec: dict, cwd: Path, values: dict) -> dict:
-        done = self.run(spec["command"], cwd, values, timeout=spec.get("timeout_s", 120))
+    def run_gate(self, spec: dict, cwd: Path, values: dict, stop: threading.Event | None = None) -> dict:
+        done = self.run(spec["command"], cwd, values, timeout=spec.get("timeout_s", 120), stop=stop)
         lines = [ln for ln in done.output.splitlines() if ln.startswith("{")]
         res = io.find_json_object(lines[-1]) if lines else None
         problems = schema.check(res, "gate_result") if res else ["sin resultado"]
