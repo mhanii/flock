@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import time
 
-from flock.common import io, paths, proc
+from flock.common import db, io, paths, proc
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -111,7 +111,7 @@ class Store:
                 yield
                 self._db.execute("COMMIT")
             except BaseException:
-                self._db.execute("ROLLBACK")
+                db.rollback(self._db)
                 raise
 
     def all(self, sql: str, *args) -> list[dict]:
