@@ -6,7 +6,7 @@ import re
 
 from flock.common import git
 
-MAX_BYTES = 5_000_000
+MAX_BYTES = 50_000_000  # Of a binary file. This many take some seconds.
 SECRETS = [
     # Without a known prefix, a long run without hyphens: `sk-` also starts the class names of loading placeholders.
     ("clave sk-", re.compile(r"(?<![\w-])sk-(?:(?:proj|ant|live|test|svcacct|admin)-[A-Za-z0-9_-]{20,}|(?:[\w-]*-)?[A-Za-z0-9]{20,})")),
@@ -17,12 +17,28 @@ SECRETS = [
     ("token de Slack", re.compile(r"(?<!\w)(?:xox[abprs]|xapp)-[A-Za-z0-9-]{20,}")),
     ("clave privada", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")),
     ("clave de Stripe", re.compile(r"(?<!\w)[sr]k_live_[A-Za-z0-9]{20,}")),
-    ("token de GitLab", re.compile(r"(?<![\w-])glpat-[\w-]{20,}")),
+    ("token de GitLab", re.compile(r"(?<![\w-])gl(?:pat|dt|ptt|rt)-[\w-]{20,}")),
     ("token de npm", re.compile(r"(?<!\w)npm_[A-Za-z0-9]{36}(?!\w)")),
     ("token de Hugging Face", re.compile(r"(?<!\w)hf_[A-Za-z0-9]{34,}(?!\w)")),
+    ("clave secreta de AWS", re.compile(r"aws_?secret_?(?:access_?)?key\W{1,6}[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])", re.I)),
+    ("clave de Azure", re.compile(r"AccountKey=[A-Za-z0-9+/]{86}==")),
+    ("secreto de Google", re.compile(r"(?<![\w-])GOCSPX-[\w-]{28}")),
+    ("clave de Groq", re.compile(r"(?<!\w)gsk_[A-Za-z0-9]{48,}")),
+    ("clave de Perplexity", re.compile(r"(?<![\w-])pplx-[A-Za-z0-9]{40,}")),
+    ("clave de Replicate", re.compile(r"(?<!\w)r8_[A-Za-z0-9]{37}(?!\w)")),
+    ("clave de Supabase", re.compile(r"(?<!\w)(?:sb_secret_[\w-]{24,}|sbp_[0-9a-f]{40}(?!\w))")),
+    ("clave de SendGrid", re.compile(r"(?<!\w)SG\.[\w-]{22}\.[\w-]{43}")),
+    ("secreto de webhook de Stripe", re.compile(r"(?<!\w)whsec_[A-Za-z0-9+/]{32,}")),
+    ("webhook de Slack", re.compile(r"hooks\.slack\.com/services/T\w{8,}/B\w{8,}/\w{20,}")),
+    ("bot de Telegram", re.compile(r"(?<!\w)\d{8,10}:AA[\w-]{33}(?![\w-])")),
+    ("token de DigitalOcean", re.compile(r"(?<!\w)do[opr]_v1_[0-9a-f]{64}")),
+    ("token de PyPI", re.compile(r"(?<![\w-])pypi-AgE[\w-]{50,}")),
+    ("token de Docker", re.compile(r"(?<!\w)dckr_pat_[\w-]{27}")),
+    ("token de Shopify", re.compile(r"(?<!\w)shp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}")),
 ]
 # What people write where the key goes: sk-proj-xxxxxxxx, sk-ant-your-api-key.
-_GAP = re.compile(r"x{6}|your|clave|example|placeholder", re.I)
+_GAP = re.compile(r"x{6,}|your|clave|example|placeholder", re.I)
+_COUNTING = re.compile(r"12345\d*|abcd[a-z]*", re.I)
 _EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![\w-])")
 _IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])")
 _FAKE_DOMAIN = re.compile(r"(?:^|\.)(?:example|test|invalid|localhost|domain|email|acme)(?:\.|$)|noreply|\.(?:png|jpe?g|svg|webp)$", re.I)
@@ -36,10 +52,24 @@ def _valid_iban(text: str) -> bool:
     return int(digits) % 97 == 1
 
 
+def _is_gap(key: str) -> bool:
+    """One of those words, and nothing next to it that could still be the key: it may be there by chance, or to hide it."""
+    rest = _COUNTING.sub(" ", _GAP.sub(" ", key))
+    return bool(_GAP.search(key)) and not any(
+        len(set(run)) >= 10 and sum(c.isdigit() for c in run) >= 2 for run in re.findall(r"[A-Za-z0-9]{20,}", rest))
+
+
+def redact(text: str) -> str:
+    """The same text without its credentials, for what leaves this computer or stays in the history of Git."""
+    for _, pattern in SECRETS:
+        text = pattern.sub(lambda m: m[0] if _is_gap(m[0]) else "[credencial]", text)
+    return text
+
+
 def scan_line(text: str) -> tuple[str, str] | None:
     """(severity, label) of the worst finding. P0 is a credential; P1 is personal data worth a look."""
     for label, pattern in SECRETS:
-        if any(not _GAP.search(m[0]) for m in pattern.finditer(text)):
+        if any(not _is_gap(m[0]) for m in pattern.finditer(text)):
             return "P0", label
     if any(_valid_iban(m[0]) for m in _IBAN.finditer(text)):
         return "P1", "IBAN"
@@ -82,8 +112,14 @@ def scan_diff(diff: str) -> list[dict]:
     for name, number, text in added_lines(diff):
         hit = scan_line(text.replace("\0", ""))  # UTF-16 puts one after each letter.
         if hit:
-            out.append({"severity": hit[0], "label": hit[1], "file": name, "line": number})
+            out.append({"severity": hit[0], "label": hit[1], "file": redact(name), "line": number})
     return out
+
+
+def scan_names(names: list[str]) -> list[dict]:
+    """A name also stays in Git."""
+    hits = [(name, scan_line(name)) for name in names]
+    return [{"severity": "P0", "label": hit[1], "file": redact(name), "line": None} for name, hit in hits if hit and hit[0] == "P0"]
 
 
 def scan_binary(cwd: Path, *change: str, most: float = MAX_BYTES) -> list[dict]:
@@ -91,7 +127,8 @@ def scan_binary(cwd: Path, *change: str, most: float = MAX_BYTES) -> list[dict]:
     top, out = Path(git.out(cwd, "rev-parse", "--show-toplevel")), []
     stat = git.run(top, "diff", git.OUTSIDE, *change, "--no-renames", "--numstat", "-z").stdout.split("\0")
     names = [s[4:] for s in stat if s.startswith("-\t-\t")]
-    names = [n for n in names if (top / n).is_file() and (top / n).stat().st_size <= most]
+    names += git.conflicts(top)  # Git says nothing of these until somebody adds them.
+    names = [n for n in names if not (top / n).is_file() or (top / n).stat().st_size <= most]  # A staged one may no longer be here.
     for i in range(0, len(names), 100):  # Windows limits the length of a command.
         diff = git.run(top, "diff", git.OUTSIDE, *change, "--text", "-U0", *git.PATCH, "--", *(f":(literal){n}" for n in names[i:i + 100])).stdout
         out += [hit for hit in scan_diff(diff) if hit["severity"] == "P0"]

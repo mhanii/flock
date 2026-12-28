@@ -33,6 +33,15 @@ def parse_iso(value: str | None) -> float | None:
     return (parsed if parsed.tzinfo else parsed.astimezone()).timestamp()
 
 
+def private_dir(path: Path) -> Path:
+    """Create a folder that the other users of this computer cannot open: it has logs, prompts and settings. One that exists is left as it is."""
+    path = Path(path)
+    if not path.is_dir():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
 def atomic_write_text(path: Path, text: str) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

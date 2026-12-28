@@ -360,6 +360,8 @@ def save(path: Path, data: dict, header: str = "") -> None:
     text = dumps(data)
     if tomllib.loads(text) != json.loads(json.dumps(data)):
         raise ValueError("La configuración no se puede guardar sin pérdidas")
+    if Path(path) == paths.user_config():
+        io.private_dir(path.parent)
     io.atomic_write_text(Path(path).resolve(), (f"# {header}\n" if header else "") + text.lstrip("\n"))
 
 

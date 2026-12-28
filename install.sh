@@ -17,6 +17,7 @@ done
 app="$HOME/.flock/app"
 bin="$HOME/.local/bin"
 rm -rf "$app.new"  # An installation that was cut short.
+(umask 077; mkdir -p "$HOME/.flock")  # It has your settings and the logs: only for you.
 mkdir -p "$app.new" "$bin"
 for item in flk.py flock packs profiles roles schemas dashboard skills LICENSE NOTICE.md; do
   cp -R "$source_dir/$item" "$app.new/"

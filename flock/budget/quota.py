@@ -38,7 +38,7 @@ class Quota:
     def __init__(self, config: dict, path=None):
         self.config = config
         path = path or paths.user_home() / "quota.db"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        io.private_dir(path.parent)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, timeout=15, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row

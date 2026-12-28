@@ -7,7 +7,7 @@ import shutil
 import stat
 import sys
 
-from flock.common import git, paths
+from flock.common import git, io, paths
 
 
 def _force(func, path, _exc) -> None:
@@ -22,6 +22,7 @@ def create(root: Path, name: str, branch: str, start: str) -> Path:
     if path.is_dir() and git.ok(path, "rev-parse", "--is-inside-work-tree"):
         git.pin(root, path)
         return path
+    io.private_dir(paths.user_home())
     path.parent.mkdir(parents=True, exist_ok=True)
     git.run(root, "worktree", "prune")
     if git.ok(root, "rev-parse", "-q", "--verify", f"refs/heads/{branch}"):

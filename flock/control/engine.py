@@ -30,6 +30,7 @@ from flock.control.lessons import Learning
 from flock.control.replan import DROPPED, Replanning, asked_planner, to_planner
 from flock.control.size import Sizing
 from flock.control.store import CLOSED, Store
+from flock.guards import secrets
 from flock.verify import commands, compact, context, gates, packs as packs_mod, repo_map, review, scope
 
 TICK = 0.25
@@ -1076,7 +1077,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
             git.run(tree, "reset", "--soft", task["head_sha"])
             if joined:  # It closed the merge itself. Newer versions of Git do not let update-ref write this.
                 Path(git.out(tree, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD")).write_text(base + "\n", encoding="utf-8", newline="\n")
-        git.commit_all(tree, f"{task['title']}\n\nFlock-Task: {task['key']}")
+        git.commit_all(tree, f"{secrets.redact(task['title'])}\n\nFlock-Task: {task['key']}")
         self.store.update("tasks", task["id"], head_sha=git.head(tree))
 
     def _reviews(self, run: dict, task: dict, tree: Path, base: str, results: list[dict]):
@@ -1200,7 +1201,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
             before = git.head(tree)
             if task["head_sha"] and git.out(self.root, "rev-parse", f"refs/heads/{task['branch']}") != task["head_sha"]:
                 self.store.event("integration", f"La rama de {task['key']} se ha movido después de las comprobaciones. Se integra lo que se comprobó", run["id"], task_id)
-            files = worktrees.merge(tree, task["head_sha"] or task["branch"], f"Integrar {task['key']}: {task['title']}")
+            files = worktrees.merge(tree, task["head_sha"] or task["branch"], f"Integrar {task['key']}: {secrets.redact(task['title'])}")
             if files:
                 worktrees.sync(own, run["branch"])
                 self.store.event("conflict", f"{task['key']} choca con el trabajo de otra tarea en {', '.join(files[:5])}", run["id"], task_id)
@@ -1441,7 +1442,7 @@ def merge_run(store: Store, root: Path, run: dict) -> str:
     touched = set(git.out(root, "diff", "--name-only", f"{run['base_sha']}...{run['branch']}").splitlines())
     if clash := sorted(dirty & touched):
         raise ValueError(f"Tienes cambios sin guardar en archivos que se van a fusionar: {', '.join(clash[:5])}")
-    files = worktrees.merge(root, tip, f"{io.clip(run['title'] or 'Flock', 72)}\n\nFlock-Run: {run['id']}")
+    files = worktrees.merge(root, tip, f"{io.clip(secrets.redact(run['title'] or 'Flock'), 72)}\n\nFlock-Run: {run['id']}")
     if files:
         raise ValueError(f"Conflicto con cambios nuevos en {run['base_branch']}: {', '.join(files[:5])}. No se ha cambiado nada")
     sha = git.head(root)

@@ -559,7 +559,42 @@ class HiddenFiles(Repo):
         self.assertEqual(len(hooks.check_staged(self.repo / "docs")[0]), 2)
 
 
+class Private(TeamTest):
+    KEY = "ghp_" + "a1B2" * 9
+
+    def test_a_credential_in_the_name_of_a_file_or_of_a_task(self):
+        (self.repo / f"{self.KEY}.txt").write_text("x\n", encoding="utf-8")
+        res = gates.guard(self.repo, "HEAD", task("a"), git.changed_files(self.repo, "HEAD"))
+        self.assertEqual(res["verdict"], "ABORT")
+        self.assertNotIn(self.KEY, json.dumps(res), "it must not travel into logs or prompts")
+        (self.repo / f"{self.KEY}.txt").unlink()
+        self.agents({"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
+        self.session.start(f"usa {self.KEY}", plan=plan({**task("a"), "title": f"Con {self.KEY}"}))
+        self.start_engine()
+        self.question("merge")
+        self.session.merge()
+        self.assertNotIn(self.KEY, git.out(self.repo, "log", "--format=%B"))
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
+    def test_other_users_cannot_open_what_flock_keeps(self):
+        for folder in (self.repo / ".flock", paths.user_home()):
+            self.assertEqual(folder.stat().st_mode & 0o077, 0, folder)
+
+
 class Credentials(unittest.TestCase):
+    def test_a_word_of_an_example_does_not_hide_a_real_key(self):
+        real = "Zq8Lm2Xc9Vb4Nk7Tr1Wd"
+        for text in ("sk-proj-" + real + "-example", "sk-ant-" + "your" + real, "ghp_" + real + "xxxxxx" + real):
+            self.assertEqual((secrets.scan_line(f"K={text}") or [""])[0], "P0", text)
+            self.assertNotIn(real, secrets.redact(f"K={text}"))
+
+    def test_more_services(self):
+        for text in ("aws_secret_access_key = " + "wJa1rXUt/K7MDENG+bPx" * 2, "AccountKey=" + "aB3d" * 21 + "aB==", "GOCSPX" + "-" + "a1B2" * 7,
+                     "SG." + "a1B2c3" * 3 + "a1B2." + "a1B2c3" * 7 + "a", "shpat" + "_" + "0a1b" * 8, "whsec" + "_" + "a1B2" * 8):
+            self.assertEqual((secrets.scan_line(text) or [""])[0], "P0", text[:12])
+        for text in ("aws_secret_access_key = os.environ['AWS_SECRET_ACCESS_KEY']", "integrity sha512-" + "aB3d" * 21 + "aB==", "SG.name.other"):
+            self.assertIsNone(secrets.scan_line(text), text)
+
     def test_other_services(self):
         for key in ("sk_" + "live_" + "a1B2" * 6, "glpat-" + "a1B2" * 5, "npm_" + "a1B2" * 9, "hf_" + "a1B2" * 9, "ASIA" + "C1" * 8,
                     "xapp-1-" + "A1B2" * 8, "-----BEGIN PGP PRIVATE KEY " + "BLOCK-----"):

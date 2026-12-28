@@ -19,14 +19,14 @@ def guard(worktree: Path, base: str, task: dict, changed: list[str],
         verdict = "FAIL"
         issues.append(gate.issue("guard.encoding", "Accents were saved with the wrong encoding", file=name, line=line, fix_hint=(
             "Rewrite the damaged text as UTF-8. In PowerShell pass -Encoding utf8 when reading and writing.")))
-    found = [*secrets.scan_diff(diff), *secrets.scan_binary(worktree, base, most=max_file_mb * 1e6)]
+    found = [*secrets.scan_diff(diff), *secrets.scan_binary(worktree, base, most=max_file_mb * 1e6), *secrets.scan_names(changed)]
     for hit in {(h["file"], h["line"]): h for h in found}.values():  # A file that the project now marks as binary is seen in both ways.
         if hit["severity"] == "P0":
             verdict = "ABORT"
         issues.append(gate.issue("guard.secret", f"posible {hit['label']}", severity=hit["severity"],
                                  file=hit["file"], line=hit["line"], fix_hint="Usa una variable de entorno."))
     for name in changed:
-        if name.lower() == hooks.CONTRACT:
+        if name.casefold() == hooks.CONTRACT:
             verdict = "ABORT"
             issues.append(gate.issue("guard.contract", "Solo un humano puede cambiar el contrato", file=name))
         path = worktree / name

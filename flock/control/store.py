@@ -68,7 +68,7 @@ class Store:
     def __init__(self, root: Path):
         self.root = Path(root)
         folder = paths.state_dir(self.root)
-        folder.mkdir(parents=True, exist_ok=True)
+        io.private_dir(folder)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(folder / "flock.db", timeout=20, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row

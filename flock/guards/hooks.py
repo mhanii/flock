@@ -48,10 +48,11 @@ def install(root: Path) -> str:
 def check_staged(cwd: Path) -> tuple[list[str], list[str]]:
     """(blocking problems, warnings) for the staged change."""
     diff = git.run(cwd, "diff", "--cached", "-U0", *git.PATCH).stdout
+    names = git.run(cwd, "diff", "--cached", "--no-renames", "--name-only", "-z").stdout.split("\0")
     errors, warnings = [], []
-    for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(cwd, "--cached")]:
-        (errors if hit["severity"] == "P0" else warnings).append(f"{hit['file']}:{hit['line']}: posible {hit['label']}")
+    for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(cwd, "--cached"), *secrets.scan_names(names)]:
+        where = f"{hit['file']}:{hit['line']}" if hit["line"] else hit["file"]
+        (errors if hit["severity"] == "P0" else warnings).append(f"{where}: posible {hit['label']}")
     if any(os.environ.get(m) for m in _AGENT_MARKS):
-        names = git.run(cwd, "diff", "--cached", "--no-renames", "--name-only", "-z").stdout.split("\0")
-        errors += [f"{n}: solo un humano puede cambiar el contrato" for n in names if n.lower() == CONTRACT]
+        errors += [f"{n}: solo un humano puede cambiar el contrato" for n in names if n.casefold() == CONTRACT]
     return errors, warnings
