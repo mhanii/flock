@@ -118,7 +118,7 @@ def _by_hand(root: Path, run: dict, end: str | None) -> tuple[str, list[str]]:
 
 
 def _diff(root: Path, *args: str) -> str:
-    return git.run(root, "diff", "--no-color", "--no-ext-diff", *git.PREFIXES, "--no-renames", *args, check=False).stdout
+    return git.run(root, "diff", *git.PATCH, "--no-renames", *args, check=False).stdout
 
 
 def _merged_before(store, run: dict) -> dict | None:
@@ -145,7 +145,7 @@ def _history(store, run: dict) -> tuple[str, str]:
         return "", ""
     span = f"{run['base_sha']}..{tip}"
     aside = [f":(exclude,icase)*{end}" for end in review._NOISE]
-    steps = git.run(store.root, "log", "--reverse", "--no-merges", "-p", "--no-color", "--no-ext-diff", *git.PREFIXES, "--no-renames", "--format=commit: %s", span, "--", ".", *aside,
+    steps = git.run(store.root, "log", "--reverse", "--no-merges", "-p", *git.PATCH, "--no-renames", "--format=commit: %s", span, "--", ".", *aside,
                     check=False).stdout
     return steps, _diff(store.root, span, "--", ".", *aside)
 

@@ -19,7 +19,8 @@ def guard(worktree: Path, base: str, task: dict, changed: list[str],
         verdict = "FAIL"
         issues.append(gate.issue("guard.encoding", "Accents were saved with the wrong encoding", file=name, line=line, fix_hint=(
             "Rewrite the damaged text as UTF-8. In PowerShell pass -Encoding utf8 when reading and writing.")))
-    for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(worktree, base, most=max_file_mb * 1e6)]:
+    found = [*secrets.scan_diff(diff), *secrets.scan_binary(worktree, base, most=max_file_mb * 1e6)]
+    for hit in {(h["file"], h["line"]): h for h in found}.values():  # A file that the project now marks as binary is seen in both ways.
         if hit["severity"] == "P0":
             verdict = "ABORT"
         issues.append(gate.issue("guard.secret", f"posible {hit['label']}", severity=hit["severity"],

@@ -362,7 +362,7 @@ class CancelledTask(TeamTest):
 
         def slow(into, branch, message):
             files = merge(into, branch, message)
-            if branch.endswith("/b"):  # The checks of the whole run now, and the person does not want it any more.
+            if message.startswith("Integrar b"):  # The checks of the whole run now, and the person does not want it any more.
                 self.session.cancel_task("b")
             return files
         self.session.start("x", plan=plan(task("a"), task("b", after=["a"])))
