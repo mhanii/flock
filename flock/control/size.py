@@ -77,7 +77,8 @@ class Sizing:
         with review.workspace(self.root, []) as folder:
             result, problem = self._ask_model(run_id, None, "size", lambda r: invoke.Turn(
                 context.join(RUBRIC, dynamic), folder, model=r.model, effort=r.effort, schema=form, permission="read_only", timeout_s=240,
-                log_path=self._logs(run_id, "size") / f"{int(time.time())}.log"), work=("general", "normal"), stop=stop)
+                log_path=self._logs(run_id, "size") / f"{int(time.time())}.log"), work=("general", "normal"), stop=stop,
+                wait=not before)  # The plan would have to wait all the same, and a small change needs none.
         said = result.data if result is not None and result.ok and result.data else {}
         with self.store.tx():  # They may have decided while the model was thinking.
             mine = read(self.store, run_id)

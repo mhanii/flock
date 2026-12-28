@@ -47,6 +47,14 @@
       "{session}"
     ]
   },
+  "older_groups": {
+    "0.180": {
+      "effort": [
+        "-c",
+        "model_reasoning_effort={effort}"
+      ]
+    }
+  },
   "permission_modes": {
     "read_only": [
       "-s",

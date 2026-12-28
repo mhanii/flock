@@ -30,6 +30,11 @@ _MODEL = re.compile(
     r"invalid\s+model\s+(?:selection|name|id)\b|not\s+recogni[sz]ed\s+as\s+a\s+known\s+model|unknown\s+model\b|model[\s_]not[\s_]found|"
     rf"\bmodel:?\s+(?:{_NAME}\s+)?(?:was\s+not\s+found|not\s+found|does\s+not\s+exist|is\s+not\s+supported)|"
     r"selected\s+model\b.{0,90}may\s+not\s+exist", re.I)
+_OUTAGE = re.compile(
+    r"\boverloaded|\b(?:status|http|error|code)\W{0,4}(?:code\W{0,3})?5(?:0[0234]|2\d)\b|service\s+(?:is\s+)?(?:temporarily\s+)?unavailable|bad\s+gateway|gateway\s+time-?out|"
+    r"internal\s+server\s+error|connection\s+(?:refused|reset|closed|error|timed\s+out|lost)|network\s+(?:error|is\s+unreachable)|unable\s+to\s+connect|"
+    r"could\s+not\s+(?:connect|resolve)|error\s+sending\s+request|stream\s+disconnected|fetch\s+failed|socket\s+hang\s+up|"
+    r"\bE(?:CONNREFUSED|CONNRESET|TIMEDOUT|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH)\b", re.I)
 _RETRY = re.compile(
     r"(?:retry[-_\s]*after\s*[:=]?\s*|try\s+again\s+in\s+|resets?\s+in\s+)((?:\d+(?:\.\d+)?\s*[a-z]*\s*)+)", re.I)
 _UNTIL = re.compile(r"try\s+again\s+at\s+(?:([a-z]{3})\s+(\d{1,2})[a-z]{2},\s+(\d{4})\s+)?(\d{1,2}:\d{2}\s+[ap]m)", re.I)
@@ -80,6 +85,7 @@ class TurnResult:
     error_kind: str = "none"  # none | quota | auth | timeout | interrupted | cli_missing | unknown
     error: str = ""
     retry_after_s: float | None = None
+    outage: bool = False  # An "unknown" error of the service or the network, not of the agent: later, the same turn works.
     wrong_model: bool = False  # An "unknown" error that repeating cannot fix: this account does not offer the model.
 
 
@@ -117,7 +123,7 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         prompt = f"Your full instructions are in the file {PROMPT_FILE} in this folder. Read all of it and follow it."
 
     argv = registry.build_argv(
-        manifest, executable, permission=turn.permission, images=images if caps["image_input"] == "args" else [],
+        registry.for_installed(manifest, executable) if turn.effort else manifest, executable, permission=turn.permission, images=images if caps["image_input"] == "args" else [],
         values={"prompt": prompt, "workspace": str(workspace), "workspace_json": json.dumps(str(workspace)),
                 "model": turn.model, "effort": turn.effort, "session": turn.session_id if caps["resume"] else "",
                 "no_skills": "" if turn.skills else ",Skill", "schema_file": schema_file,
@@ -210,9 +216,10 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
     if unread and not error and not parsed.text and not parsed.structured:
         error = f"No se pudo leer lo que respondió: {unread[0]}"
     if error_kind == "none" and (code or error):
-        # Never look for quota errors in the model's own words: it may be writing about them.
+        # Never look for quota errors in the model's own words: it may be writing about them. Nor in the warnings
+        # around an error that the CLI explains: a tool that is not signed in is not the account.
         error = error or stderr.strip()[-1500:] or f"exit code {code}"
-        error_kind = "quota" if parsed.status in (402, 429) else _classify(error + "\n" + stderr[-1500:])
+        error_kind = "quota" if parsed.status in (402, 429) else "unknown" if parsed.status >= 500 else _classify(error)
     elif error_kind == "timeout":
         error = f"Sin terminar tras {io.human_duration(turn.timeout_s)}"
     wait = None
@@ -223,6 +230,7 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         data=_storable(parsed.structured or (io.find_json_object(parsed.text) if turn.schema else None)),
         session_id=parsed.session_id, usage=parsed.usage, duration_s=time.monotonic() - start, exit_code=code,
         error_kind=error_kind, error=error, retry_after_s=wait,
+        outage=error_kind == "unknown" and (parsed.status >= 500 or bool(_OUTAGE.search(error))),
         wrong_model=error_kind == "unknown" and bool(_MODEL.search(error)))
 
 

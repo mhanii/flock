@@ -46,7 +46,8 @@ def run(root: Path | None) -> int:
             tool = registry.get(entry["tool"])
             error = errors.get(entry["account"])
             detail = describe_windows(entry) + (" · adaptador experimental" if tool.get("experimental") else "")
-            line(False if error else True, f"  {entry['account']}", detail, f"flk accounts login {entry['account']}")
+            closed = not error and probes.signed_in(active[entry["account"]]) is False  # Some CLIs answer all the same, only with no limits.
+            line(not (error or closed), f"  {entry['account']}", "sin sesión iniciada" if closed else detail, f"flk accounts login {entry['account']}")
     finally:
         quota.close()
     for name, variant in config["packs"].items():

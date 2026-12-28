@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from flock.common import io, paths, proc, schema
 
@@ -84,6 +85,33 @@ def pool_for(tool: str, model: str) -> str:
         if re.search(pool["match"], model or "", re.I):
             return pool["name"]
     return pools[0]["name"] if pools else "default"
+
+
+@lru_cache(maxsize=64)
+def _version(command: str, stamp: float) -> tuple[int, ...] | None:
+    """What the program says that it is. `stamp` changes when it is updated."""
+    try:
+        said = proc.run([command, "--version"], cwd=tempfile.gettempdir(), timeout=20, env=proc.clean_env()).output
+    except OSError:
+        return None
+    found = re.search(r"\b\d+(?:\.\d+)+", said)
+    return tuple(map(int, found[0].split("."))) if found else None
+
+
+def for_installed(manifest: dict, command: str) -> dict:
+    """The manifest as the installed version understands it. If it does not say which one it is, as the latest."""
+    older = manifest.get("older_groups")
+    if not older:
+        return manifest
+    try:
+        version = _version(command, os.stat(command).st_mtime)
+    except OSError:
+        return manifest
+    groups = dict(manifest["groups"])
+    for before, changed in older.items():
+        if version and version < tuple(map(int, before.split("."))):
+            groups |= changed
+    return {**manifest, "groups": groups}
 
 
 _SLOT = re.compile(r"\{([a-z_]+)\}")

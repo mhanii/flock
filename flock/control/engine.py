@@ -44,6 +44,11 @@ class Job:
     why: str = ""
 
 
+OUTAGE_S = (10, 300)  # How long to leave a service that does not answer: the first time, and at most.
+SILENT = "el servicio de"  # How the reason begins when that is what is missing, and not the quota.
+OUTAGE_ASK_S = 3600  # After this long without an answer, a person decides.
+
+
 class Stopped(Exception):
     """The work of this thread is no longer wanted, or will be done again later."""
 
@@ -56,6 +61,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
         self.jobs: dict[str, Job] = {}
         self.slots: dict[str, str] = {}    # {slot: account} of the agents at work here. The count is shared with other projects.
         self.broken: dict[str, str] = {}   # Accounts that cannot run: not logged in or not installed.
+        self.signed_out: set[str] = set()  # Those of them whose CLI says that there is no session.
+        self.down: dict[str, tuple[float, int, bool]] = {}  # Accounts to leave alone: until when, how many times in a row, and if it is the service.
         self.refused: set[tuple[str, str]] = set()  # (account, model) that its CLI says it does not have.
         self.pick_lock, self.merge_lock = threading.Lock(), threading.Lock()
         self.env = ""
@@ -146,6 +153,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
             except ValueError as exc:
                 self.store.event("error", f"Los packs siguen como estaban: {exc}")
             self.broken.clear()
+            self.signed_out.clear()
             self.refused.clear()
             self.store.event("config", "Configuración actualizada")
 
@@ -196,14 +204,28 @@ class Engine(Sizing, Directing, Learning, Replanning):
 
     def _quota_job(self, every: float) -> None:
         probes.refresh(self.quota, max_age_s=every * 0.8)
+        self._signed_in_again()
         warn = float(self.config["quota"]["warn_pct"])
         for entry in self.quota.snapshot():
             for w in entry["windows"]:
                 key = f"warned:{entry['account']}:{w['pool']}:{w['window']}"
-                if w["used_pct"] >= warn and self.store.meta(key) != str(w["resets_at"]):
+                said = self.store.meta(key)
+                if w["used_pct"] >= warn and (said is None or abs(float(said) - w["resets_at"]) > 1800):  # The same limit may move by a few seconds.
                     self.store.meta(key, str(w["resets_at"]))
                     self.store.event("quota", f"{entry['account']} ({w['pool']}) al {w['used_pct']:.0f}% de su límite de "
                                               f"{w['window']}. Las tareas nuevas usarán otra cuenta si la hay.")
+
+    def _signed_in_again(self) -> None:
+        """Someone may open the session with the CLI itself, outside Flock. Only what was seen closed can be seen open:
+        some CLIs say that there is a session, and the provider no longer takes it."""
+        for name in [n for n in self.broken if n in self.config["accounts"]]:
+            signed = probes.signed_in(self.config["accounts"][name])
+            if signed is False:
+                self.signed_out.add(name)
+            elif signed and name in self.signed_out:
+                self.signed_out.discard(name)
+                self.broken.pop(name, None)
+                self.store.event("account", f"{name} vuelve a tener la sesión iniciada")
 
     def recover(self) -> None:
         """Pick up where a previous supervisor left off."""
@@ -412,7 +434,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 if self._needs_direction(run, t):
                     continue  # Only the tasks of that pack wait. The rest go on.
                 last = self.store.one("SELECT escalated FROM turns WHERE task_id=? AND kind='worker' ORDER BY id DESC LIMIT 1", t["id"])
-                choice = self._reserve(t["kind"], t["difficulty"], escalated=bool(t["escalated"]), override=t["route"],
+                choice = self._reserve(t["kind"], t["difficulty"], patient=True, escalated=bool(t["escalated"]), override=t["route"],
                                        session=(t["session_account"], bool(last and last["escalated"])) if t["session_id"] else None)
                 if choice.route:
                     self._set(t, status="running", started_at=now, reason="", account=choice.route.account,
@@ -420,8 +442,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
                     self._spawn(name, self._work, t["id"], choice.route, choice.reason)
                 elif choice.wake_at:
                     if choice.wake_at - now > 60 and t["reason"] != choice.reason:
-                        self.store.event("quota", f"{t['key']} espera cuota hasta {time.strftime('%d/%m %H:%M', time.localtime(choice.wake_at))}: "
-                                                  f"{choice.reason}", run["id"], t["id"])
+                        self._say_wait(t["key"], choice, run["id"], t["id"])
                     self._set(t, wake_at=min(choice.wake_at, now + 300), reason=choice.reason)
                 else:
                     self._pause(t, "stalled", f"No hay ninguna cuenta que pueda trabajar: {choice.reason}",
@@ -469,12 +490,45 @@ class Engine(Sizing, Directing, Learning, Replanning):
         return bool(reason)
 
     # ================================================================ accounts
-    def _reserve(self, kind: str, difficulty: str = "normal", skip: set[str] = frozenset(), **options) -> Choice:
+    def _say_wait(self, who: str, choice: Choice, run_id: str, task_id: str | None = None) -> None:
+        what = "al servicio" if choice.reason.startswith(SILENT) else "cuota"
+        self.store.event("quota", f"{who} espera {what} hasta {time.strftime('%d/%m %H:%M', time.localtime(choice.wake_at))}: {choice.reason}", run_id, task_id)
+
+    def _leave_alone(self, account: str, service: bool) -> None:
+        until, times, _ = self.down.get(account, (0.0, 0, False))
+        if until <= time.time():  # Otherwise, another agent has already met the same failure.
+            wait = min(OUTAGE_S[1], OUTAGE_S[0] * 2 ** min(times, 10)) if service else OUTAGE_S[1]
+            self.down[account] = (time.time() + wait, times + 1, service)
+
+    def _pick(self, kind: str, difficulty: str, skip: set[str], patient: bool, options: dict) -> Choice:
+        """Accounts that do not answer go last. If there is nobody else, a patient caller waits for them and the rest try all the same."""
+        def pick(besides: set[str]) -> Choice:
+            return self.router.pick(kind, difficulty, busy=self.quota.busy(), skip=skip | besides, refused=set(self.refused), **options)
+        away = {name: (until, service) for name, (until, _, service) in list(self.down.items()) if until > time.time()}
+        choice = pick(set(away))
+        if choice.route or not away:
+            return choice
+        silent = {name for name, (_, service) in away.items() if service and patient}
+        choice = pick(silent)
+        if choice.route or not silent:
+            return choice
+        first = pick(set()).route
+        if not first or first.account not in silent:
+            return choice
+        until = min([away[name][0] for name in silent] + ([choice.wake_at] if choice.wake_at else []))
+        return Choice(None, until, f"{SILENT} {first.account} no responde")
+
+    def _reserve(self, kind: str, difficulty: str = "normal", skip: set[str] = frozenset(), patient: bool = False, **options) -> Choice:
         with self.pick_lock:
             for _ in range(20):
-                choice = self.router.pick(kind, difficulty, busy=self.quota.busy(), skip=set(self.broken) | skip, refused=set(self.refused), **options)
+                try:
+                    choice = self._pick(kind, difficulty, set(self.broken) | skip, patient, options)
+                except ValueError as exc:  # It was given to an account that has been removed since.
+                    return Choice(None, 0, str(exc))
                 if not choice.route:
-                    return choice
+                    closed = next((n for n in self.broken if f"{n}: " in choice.reason), None)
+                    return choice if choice.wake_at or not closed else replace(
+                        choice, reason=f"{choice.reason}. Para volver a usarla: flk accounts login {closed}")
                 account = choice.route.account
                 if slot := self.quota.acquire(account, int(self.config["accounts"][account].get("max_parallel", 2)), self.root.name):
                     self.slots[slot] = account
@@ -514,7 +568,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
                                 usage.cached_tokens, usage.output_tokens, usd)
         if result.error_kind == "quota":
             until = self.quota.trip(route.account, route.pool, result.error, result.retry_after_s)
-            self.store.event("quota", f"{route.account} ha llegado a su límite. Vuelve a las "
+            day = "" if time.localtime(until)[:3] == time.localtime()[:3] else time.strftime("el %d/%m ", time.localtime(until))
+            self.store.event("quota", f"{route.account} ha llegado a su límite. Vuelve {day}a las "
                                       f"{time.strftime('%H:%M', time.localtime(until))}", run_id, task_id)
         elif result.error_kind in ("auth", "cli_missing"):
             self.broken[route.account] = result.error
@@ -524,7 +579,10 @@ class Engine(Sizing, Directing, Learning, Replanning):
             self.refused.add((route.account, route.model))
             self.store.event("account", f"{route.account} no ofrece el modelo {route.model}, así que se salta en este trabajo. "
                                         f"Los que tiene: flk models {route.account}", run_id, task_id)
+        elif result.outage:
+            self._leave_alone(route.account, True)
         elif result.ok:
+            self.down.pop(route.account, None)
             self.quota.reset_breaker(route.account, route.pool)
         return result
 
@@ -554,16 +612,32 @@ class Engine(Sizing, Directing, Learning, Replanning):
 
     def _ask_model(self, run_id: str, task_id: str | None, kind: str, make_turn, *, avoid_tool: str | None = None,
                    work: tuple[str, str] | None = None, insist: str = "", stay: str | None = None,
-                   stop: threading.Event | None = None) -> tuple[invoke.TurnResult | None, str]:
+                   stop: threading.Event | None = None, wait: bool = False) -> tuple[invoke.TurnResult | None, str]:
         """Planner, directors and reviewers: try accounts in order until one answers. Returns (result, problem).
         work borrows the person's preferences for a kind of task and its difficulty.
         stay is the account that holds the conversation, if there is one: it goes first.
+        wait is for what the job cannot do without: it waits for the quota, or for a service that does not answer, as tasks do.
         insist is what to say, once and in the same conversation, to a model that ends without a valid answer."""
         problem, tries, hiccups, silent = "", 0, Counter(), set()
         patience = time.time() + (3600 if kind == "prototype" else 12)
+        told, unanswered = "", 0.0
         while tries < 6:
-            choice = self._reserve(*(work or (kind,)), avoid_tool=avoid_tool, session=(stay, True) if stay else None, skip=silent)
+            choice = self._reserve(*(work or (kind,)), avoid_tool=avoid_tool, session=(stay, True) if stay else None, skip=silent, patient=wait)
             if not choice.route:
+                if wait and choice.wake_at:
+                    down = choice.reason.startswith(SILENT)
+                    unanswered = (unanswered or time.time()) if down else 0.0
+                    if down and time.time() - unanswered > OUTAGE_ASK_S:
+                        return None, problem or choice.reason
+                    if choice.wake_at - time.time() > 5 and choice.reason != told:
+                        told = choice.reason
+                        self._say_wait("El plan", choice, run_id, task_id)
+                    if (stop or self.stopping).wait(min(15, max(0.2, choice.wake_at - time.time()))):
+                        return None, "detenido"
+                    if self.outdated or self.stopping.is_set():
+                        raise Stopped  # The next supervisor begins this again.
+                    tries = 0
+                    continue
                 if choice.wake_at and choice.wake_at - time.time() < 5 and time.time() < patience:  # Only busy: a slot opens soon.
                     if (stop or self.stopping).wait(2):
                         return None, "detenido"
@@ -584,6 +658,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
             if result.ok or result.error_kind == "interrupted":
                 return result, ""
             problem = f"{choice.route.account}: {io.clip(result.error, 200)}"
+            if result.outage and wait:
+                continue
             if result.error_kind not in ("quota", "auth", "cli_missing") and not result.wrong_model:
                 if result.error_kind != "unknown" or result.usage.output_tokens:
                     return None, problem
@@ -640,7 +716,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         if learned := lessons.text(self.store):
             prompt += f"\n{learned}\n"
         for attempt in range(2):
-            result, problem = self._ask_model(run_id, None, "plan", lambda r: invoke.Turn(
+            result, problem = self._ask_model(run_id, None, "plan", wait=True, make_turn=lambda r: invoke.Turn(
                 prompt, tree, model=r.model, effort=r.effort, schema=form, permission="read_only", timeout_s=900,
                 log_path=self._logs(run_id, "plan") / f"{int(time.time())}.log"), stop=stop)
             if result is None or result.error_kind == "interrupted":
@@ -835,10 +911,11 @@ class Engine(Sizing, Directing, Learning, Replanning):
             self._release(route)
         self.store.update("tasks", task_id, pid=None)
         if result.ok:
+            self.store.meta(f"outage:{task_id}", "0")
             self._set(task, note="", failure="")
             self._reply(run, task, role, result)
             return
-        if not sessions:
+        if not sessions or result.outage and not result.usage.output_tokens:
             mail.put_back(self.store, inbox)
         self._turn_failed(task, result, job.why)
 
@@ -859,9 +936,20 @@ class Engine(Sizing, Directing, Learning, Replanning):
             self._set(task, status="ready", wake_at=0, session_id=None, session_account=None, note=(
                 "Another agent started this task and had to stop. Its partial work is in this folder: check `git status` "
                 "and `git diff`, keep what is good and finish.") + self._left(task))
+        elif result.outage and not self._unanswered_for_long(task):
+            self.store.event("retry", f"{task['key']}: el servicio de {task['account']} no responde: {io.clip(result.error, 200)}", task["run_id"], task["id"])
+            values = {"note": "Your previous turn was cut off by the service, not by a problem with the task. Check `git status` and `git diff`, "
+                              "then finish the task." + self._left(task)} if result.usage.output_tokens else {
+                "session_id": task["session_id"], "session_account": task["session_account"]}  # Nothing was said: the conversation is still the one before.
+            self._set(task, status="ready", wake_at=0, **values)
         else:
             attempt = task["attempt"] + 1
             text = f"{task['key']}: el agente falló ({kind}): {io.clip(result.error, 300)}"
+            if result.outage:
+                self._stalled(task, f"{text}. Lleva una hora sin responder")
+                return
+            if kind == "unknown" and attempt > 1 and not result.usage.output_tokens:
+                self._leave_alone(task["account"], False)  # Twice without a word: let somebody else try, if there is anybody.
             self.store.event("error", text, task["run_id"], task["id"])
             values = {"attempt": attempt, "wake_at": time.time() + (0 if kind == "timeout" else 10 * attempt),
                       "note": "Your previous turn ended early. Check `git status` and `git diff`, then finish the task."
@@ -873,6 +961,15 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 self._stalled(task, text)
             else:
                 self._set(task, status="ready")
+
+    def _unanswered_for_long(self, task: dict) -> bool:
+        key = f"outage:{task['id']}"
+        since = float(self.store.meta(key) or 0)
+        if since and time.time() - since > OUTAGE_ASK_S:
+            self.store.meta(key, "0")
+            return True
+        self.store.meta(key, str(since or time.time()))
+        return False
 
     def _too_long(self, task: dict) -> bool:
         """Every step reads the whole conversation again, so a long one makes each correction expensive."""

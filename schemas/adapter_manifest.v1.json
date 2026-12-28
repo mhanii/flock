@@ -198,6 +198,19 @@
       },
       "description": "Variables that give an extra account its own login. {profile} is its folder. Without this, the CLI allows one account per system user."
     },
+    "older_groups": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Groups that were written in another way before a version: {version: groups}."
+    },
     "min_version": {
       "type": "string",
       "description": "Older versions of the CLI have other flags."

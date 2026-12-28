@@ -75,7 +75,15 @@ def codex_app_server(command: str, env: dict) -> tuple[list[dict], list[str]]:
     try:
         call(0, "initialize", {"clientInfo": {"name": "flock", "title": "Flock", "version": __version__}})
         send(method="initialized")
-        limits = call(1, "account/rateLimits/read").get("rateLimits") or {}
+        try:
+            limits = call(1, "account/rateLimits/read").get("rateLimits") or {}
+        except ProbeError:  # An API key has no limits to read, but it works. Without a session, it does not.
+            who = call(3, "account/read", {})
+            if who.get("requiresOpenaiAuth") and not who.get("account"):
+                raise ProbeError("sin sesión: ejecuta codex login") from None
+            if (who.get("account") or {}).get("type") == "chatgpt":
+                raise
+            limits = {}
         models = [m["id"] for m in call(2, "model/list", {}).get("data", []) if m.get("id")]
     except (queue.Empty, OSError, ValueError) as exc:
         raise ProbeError(f"app-server no responde: {type(exc).__name__}") from exc
@@ -169,6 +177,17 @@ def grok_usage(command: str, env: dict) -> tuple[list[dict], list[str]]:
 
 PROBES = {"codex_app_server": codex_app_server, "agy_usage": agy_usage, "claude_usage": claude_usage,
           "grok_usage": grok_usage, "opencode_models": opencode_models}
+
+
+def signed_in(account: dict) -> bool | None:
+    """What the CLI says about its session. None if it has no way to tell, or did not manage to answer."""
+    manifest = registry.get(account["tool"])
+    status, command = manifest.get("login_status_args"), registry.find_command(account["tool"], account.get("command"))
+    if not status or not command:
+        return None
+    done = proc.run([command, *status], cwd=tempfile.gettempdir(), timeout=30,
+                    env=proc.clean_env(account.get("env"), drop_store_aliases=manifest.get("drop_store_aliases", False)))
+    return None if done.code in (124, 127) else done.code == 0
 
 
 def probe(account: dict) -> tuple[list[dict], list[str]]:
