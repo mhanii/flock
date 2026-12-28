@@ -213,6 +213,11 @@ class Engine(Sizing, Directing, Learning, Replanning):
         """Pick up where a previous supervisor left off."""
         for chat in self.store.all("SELECT id FROM chats WHERE ended_at IS NULL"):
             self.store.close_chat(chat["id"], "interrupted")
+        for old in self.store.all("SELECT * FROM runs WHERE status='merged' AND worktree IS NOT NULL"):  # It died while it was tidying up.
+            try:
+                clean_run(self.store, self.root, old)
+            except (git.GitError, OSError):
+                pass  # A file in use, for example. It is only space on the disk.
         run = self.store.active_run()
         if not run:
             return
@@ -248,20 +253,23 @@ class Engine(Sizing, Directing, Learning, Replanning):
                     and intent(q["answer"] or "") == "later":
                 self.store.update("messages", q["id"], closed_at=None, answer=None)  # Nothing is decided: the question stays open.
                 continue
-            if run and q["kind"] == "merge":  # Apart: Git takes its time, and a merge cannot be undone with the rest.
-                self.store.update("messages", q["id"], kind="merge/handled")
-                if q["answer"]:
-                    self._answer_merge(run, q["answer"])
-                continue
+            problem = ""
+            if run and q["kind"] == "merge" and run["status"] == "review" and intent(q["answer"] or "") == "yes":
+                try:  # Apart: Git takes its time. The answer counts as read when it is over: if this dies halfway, it is done again, and what is already merged stays as it is.
+                    merge_run(self.store, self.root, run)
+                except (git.GitError, ValueError) as exc:
+                    problem = f"No se pudo fusionar: {exc}"
             with self.store.tx():
                 self._apply_answer(run, q)
+                if problem:
+                    self._ask_merge(run, problem)
 
     def _apply_answer(self, run: dict | None, q: dict) -> None:
         self.store.update("messages", q["id"], kind=q["kind"] + "/handled")
         if not run or not q["answer"]:
             return
         handler = {"plan": self._answer_plan, "budget": self._answer_budget,
-                   "direction": self._answer_direction}.get(q["kind"])
+                   "direction": self._answer_direction, "merge": self._answer_merge}.get(q["kind"])
         if handler:
             handler(run, q["answer"])
         elif q["task_id"] and (task := self.store.task(q["task_id"])):
@@ -280,14 +288,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
             self.store.update("runs", run["id"], status="planning")
 
     def _answer_merge(self, run: dict, answer: str) -> None:
-        if run["status"] != "review" or intent(answer) in ("no", "skip", "later"):
-            return
-        if intent(answer) == "yes":
-            try:
-                merge_run(self.store, self.root, run)
-            except (git.GitError, ValueError) as exc:
-                self._ask_merge(run, f"No se pudo fusionar: {exc}")
-            return
+        if run["status"] != "review" or intent(answer) in ("yes", "no", "skip", "later"):
+            return  # A yes is already done.
         self._fix(run, "ajustes", io.clip(answer, 60), answer, sender="human")
 
     def _owner(self, done: list[dict], file: str | None) -> dict | None:
