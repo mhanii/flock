@@ -343,6 +343,10 @@ class Menu:
             elif index == 5:
                 if problem := detect.sign_in(account, {n: x for n, x in self.data["accounts"].items() if n != name}):
                     print(ui.paint(f"{problem} Vuelve a iniciar sesión en {name}.", "yellow"))
+                else:
+                    quota = Quota(self.data)
+                    quota.forget(name)
+                    quota.close()
                 self.probe(only=[name])
             elif ui.confirm(f"¿Quitar {name}?", False):
                 self.forget(name)
@@ -597,6 +601,20 @@ class Menu:
         print("Para cambiar cualquier cosa: flk config")
 
 
+def _tokens(text: str) -> int:
+    """'2M', '1,5 millones', '500k' or '1.000.000', in tokens. 0 if there is no number."""
+    match = re.match(r"\s*(\d[\d.,]*)\s*(millones|millón|millon|mill|m\b|mil|k)?", text, re.I)
+    if not match:
+        return 0
+    number, unit = match[1].rstrip(".,"), (match[2] or "").lower()
+    if not unit or re.fullmatch(r"\d{1,3}([.,]\d{3})+", number):
+        number = re.sub(r"[.,]", "", number)
+    try:
+        return round(float(number.replace(",", ".")) * {"": 1, "k": 1000, "mil": 1000}.get(unit, 1_000_000))
+    except ValueError:
+        return 0
+
+
 def manual_windows(name: str) -> list[dict]:
     """Ask for the limits of an account that cannot report them."""
     print(f"Límites de {name}. Flock descontará lo que gaste desde ahora.")
@@ -611,9 +629,9 @@ def manual_windows(name: str) -> list[dict]:
             except ValueError as exc:
                 print(ui.paint(f"  {exc}", "yellow"))
         hours = ui.number("  ¿Cada cuántas horas se reinicia?", 168, 1, 8784)
-        tokens = "".join(c for c in ui.ask("  Tokens que incluye, más o menos (vacío si no lo sabes)") if c.isdigit())
+        tokens = _tokens(ui.ask("  Tokens que incluye, más o menos (2M, 500k; vacío si no lo sabes)"))
         out.append({"name": label, "pool": "default", "used_pct": used, "hours": hours, "set_at": io.utc_now(),
-                    "resets_at": io.iso(time.time() + left), **({"limit_tokens": int(tokens)} if tokens and int(tokens) else {})})
+                    "resets_at": io.iso(time.time() + left), **({"limit_tokens": tokens} if tokens else {})})
         if not ui.confirm("  ¿Tiene otro límite?", False):
             return out
 

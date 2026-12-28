@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -370,6 +371,7 @@ def cmd_quota(a) -> int:
 
 
 def _quota_set(a) -> int:
+    from flock.budget.quota import typed_window
     data = cfg.read(paths.user_config())
     account = data.get("accounts", {}).get(a.account or "")
     if account is None:
@@ -380,9 +382,14 @@ def _quota_set(a) -> int:
         raise ValueError("--hours y --limit-tokens deben ser mayores que 0")
     windows = [w for w in account.get("windows", []) if not (w.get("name") == a.window and w.get("pool", "default") == a.pool)]
     old = next((w for w in account.get("windows", []) if w not in windows), {})
-    new = {**old, "name": a.window, "pool": a.pool, "set_at": io.utc_now()}
+    new = {"set_at": io.utc_now(), **old, "name": a.window, "pool": a.pool}
+    used, since, resets = typed_window(new, now := time.time())
+    if (io.parse_iso(new["set_at"]) or 0) < since:  # It has started again since it was written. What was used before does not count.
+        new |= {"used_pct": used, "set_at": io.iso(since), "resets_at": io.iso(resets)}
+        if not resets:
+            del new["resets_at"]
     if a.used is not None:
-        new["used_pct"] = a.used
+        new |= {"used_pct": a.used, "set_at": io.iso(now)}  # Without it, what has been spent since then still counts.
     if a.resets:
         new["resets_at"] = io.iso(time.time() + io.parse_duration(a.resets))
     if a.hours:
@@ -412,6 +419,8 @@ def cmd_accounts(a) -> int:
     if not a.name:
         raise ValueError(f"Falta el nombre: flk accounts {a.action} NOMBRE")
     if a.action == "add":
+        if re.search(r"[/@\s]", a.name):
+            raise ValueError("El nombre de una cuenta no puede llevar espacios, / ni @, porque se escribe cuenta/modelo@esfuerzo")
         found = detect.accounts()
         if a.name in found and not a.tool:
             accounts[a.name] = found[a.name]
@@ -437,6 +446,10 @@ def cmd_accounts(a) -> int:
     elif a.action == "login":
         if problem := detect.sign_in(accounts[a.name], {n: x for n, x in accounts.items() if n != a.name}):
             raise ValueError(f"{a.name}: {problem} Repite: flk accounts login {a.name}")
+        quota = _quota()
+        quota.forget(a.name)
+        quota.close()
+        cfg.save(paths.user_config(), data, cfg.HEADER)  # So that a supervisor that had set the account aside tries it again.
         print(f"{a.name}: sesión iniciada.")
         return exit_codes.PASS
     elif a.action == "remove":
@@ -445,6 +458,7 @@ def cmd_accounts(a) -> int:
             for level in cfg.DIFFICULTY:
                 if level in prefs:
                     prefs[level] = [r for r in prefs[level] if r.partition("/")[0].partition("@")[0] != a.name]
+        data["work"] = {kind: prefs for kind, prefs in data.get("work", {}).items() if any(prefs.get(level) for level in cfg.DIFFICULTY)}
     else:
         accounts[a.name]["enabled"] = a.action == "enable"
     cfg.save(paths.user_config(), data, cfg.HEADER)

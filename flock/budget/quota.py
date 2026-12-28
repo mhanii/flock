@@ -17,6 +17,7 @@ from flock.common import io, paths, proc
 
 SLOT_S = 90  # A slot that nobody renews for this long belongs to a supervisor that hung.
 MIN_WAIT_S = 5  # Some providers ask for milliseconds. Starting an agent takes longer than that.
+LONGEST_WAIT_S = 6 * 3600
 FRESH_S = 30 * 60  # An older automatic reading only counts until its window resets.
 
 _SCHEMA = """
@@ -34,6 +35,23 @@ CREATE TABLE IF NOT EXISTS probes (account TEXT PRIMARY KEY, at REAL, error TEXT
 """
 
 
+def typed_window(w: dict, now: float) -> tuple[float, float, float | None]:
+    """Where a limit written by the person is now: (% used when its count began, when that was, when it starts again)."""
+    hours = float(w.get("hours", 0) or 0)
+    used, since, resets = float(w.get("used_pct", 0)), io.parse_iso(w.get("set_at")) or 0.0, io.parse_iso(w.get("resets_at"))
+    if hours and not resets:  # Nobody said when it starts again: it began when it was written, or it slides.
+        resets, since = (since + hours * 3600, since) if since else (None, now - hours * 3600)
+    if resets and resets <= now:
+        used, since = 0.0, resets
+        if hours:
+            cycles = int((now - resets) // (hours * 3600))
+            since = resets + cycles * hours * 3600
+            resets = since + hours * 3600
+        else:
+            resets = None
+    return used, since, resets
+
+
 class Quota:
     def __init__(self, config: dict, path=None):
         self.config = config
@@ -42,7 +60,14 @@ class Quota:
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, timeout=15, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA journal_mode=WAL")
+        for left in range(100, -1, -1):  # SQLite does not wait for its lock to change this mode, and two projects may open it at once.
+            try:
+                self._db.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError:
+                if not left:
+                    raise
+                time.sleep(0.1)
         self._db.executescript(_SCHEMA)
 
     def close(self) -> None:
@@ -56,13 +81,18 @@ class Quota:
     # -------------------------------------------------------------- writing
     def record_windows(self, account: str, rows: list[dict], now: float | None = None) -> None:
         now = now or time.time()
+        fullest = {(r["pool"], r["window"]): r for r in sorted(rows, key=lambda r: r["used_pct"])}  # Two may have the same name.
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
-            self._db.execute("DELETE FROM windows WHERE account=?", (account,))
-            self._db.executemany(
-                "INSERT INTO windows VALUES (?,?,?,?,?,?)",
-                [(account, r["pool"], r["window"], r["used_pct"], r.get("resets_at") or 0, now) for r in rows])
-            self._db.execute("COMMIT")
+            try:
+                self._db.execute("DELETE FROM windows WHERE account=?", (account,))
+                self._db.executemany(
+                    "INSERT INTO windows VALUES (?,?,?,?,?,?)",
+                    [(account, r["pool"], r["window"], r["used_pct"], r.get("resets_at") or 0, now) for r in fullest.values()])
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
 
     def record_probe(self, account: str, error: str = "", models: list[str] | None = None) -> None:
         with self._lock:
@@ -79,17 +109,30 @@ class Quota:
 
     def trip(self, account: str, pool: str, error: str, retry_after_s: float | None = None) -> float:
         """Open the breaker. Without a hint from the provider, wait 1, 2, 4... minutes, up to 6 hours."""
-        row = self._all("SELECT failures FROM breaker WHERE account=? AND pool=?", account, pool)
-        failures = (row[0]["failures"] if row else 0) + 1
-        until = time.time() + min(21600, max(MIN_WAIT_S, retry_after_s or 60 * 2 ** (failures - 1)))
+        now = time.time()
+        row = self._all("SELECT failures, cooldown_until FROM breaker WHERE account=? AND pool=?", account, pool)
+        failures, before = (row[0]["failures"], row[0]["cooldown_until"]) if row else (0, 0.0)
+        if now - before > LONGEST_WAIT_S:  # That was another limit.
+            failures = 0
+        if before <= now:  # Otherwise, an agent that was already working has met the same limit.
+            failures += 1
+        wait = retry_after_s if retry_after_s and retry_after_s > 0 else 60 * 2 ** min(failures - 1, 10)
+        until = max(before, now + min(LONGEST_WAIT_S, max(MIN_WAIT_S, wait)))
         with self._lock:
             self._db.execute("INSERT OR REPLACE INTO breaker VALUES (?,?,?,?,?)",
                              (account, pool, failures, until, io.clip(error, 240)))
         return until
 
-    def reset_breaker(self, account: str, pool: str | None = None) -> None:
+    def reset_breaker(self, account: str, pool: str) -> None:
+        """A turn went well. A pause that is still on stays: that turn began before it."""
         with self._lock:
-            self._db.execute("DELETE FROM breaker WHERE account=? AND (? IS NULL OR pool=?)", (account, pool, pool))
+            self._db.execute("DELETE FROM breaker WHERE account=? AND pool=? AND cooldown_until<=?", (account, pool, time.time()))
+
+    def forget(self, account: str) -> None:
+        """Someone signed in again, maybe as another person: its limits and models are to be read again."""
+        with self._lock:
+            for table in ("breaker", "windows", "probes"):
+                self._db.execute(f"DELETE FROM {table} WHERE account=?", (account,))
 
     # -------------------------------------------------------------- who is using each account, in any project
     def busy(self) -> dict[str, int]:
@@ -144,7 +187,8 @@ class Quota:
 
     def probe_age(self, account: str) -> float:
         row = self._all("SELECT at FROM probes WHERE account=?", account)
-        return time.time() - row[0]["at"] if row else float("inf")
+        age = time.time() - row[0]["at"] if row else -1
+        return age if age >= 0 else float("inf")  # The clock was ahead when it was read.
 
     def _spent(self, account: str, pool: str, since: float) -> int:
         """Tokens that count towards a manual limit: new input and output. Cached input is not counted."""
@@ -155,19 +199,8 @@ class Quota:
     def _manual(self, account: str, now: float) -> list[dict]:
         out = []
         for w in self.config["accounts"].get(account, {}).get("windows", []):
-            pool, hours = w.get("pool", "default"), float(w.get("hours", 0) or 0)
-            used, since = float(w.get("used_pct", 0)), io.parse_iso(w.get("set_at")) or 0.0
-            resets = io.parse_iso(w.get("resets_at"))
-            if hours and not resets:  # Nobody said when it starts again: it began when it was written, or it slides.
-                resets, since = (since + hours * 3600, since) if since else (None, now - hours * 3600)
-            if resets and resets <= now:
-                used, since = 0.0, resets
-                if hours:
-                    cycles = int((now - resets) // (hours * 3600))
-                    since = resets + cycles * hours * 3600
-                    resets = since + hours * 3600
-                else:
-                    resets = None
+            pool = w.get("pool", "default")
+            used, since, resets = typed_window(w, now)
             if w.get("limit_tokens"):
                 used += 100.0 * self._spent(account, pool, since) / float(w["limit_tokens"])
             out.append({"account": account, "pool": pool, "window": w.get("name", "manual"),
@@ -204,6 +237,8 @@ class Quota:
         for w in self.windows(account, now):
             if w["pool"] not in (pool, "default"):
                 continue
+            if w["stale"] and not w["resets_at"]:
+                continue  # Old, and it does not say until when it holds. If it still does, the provider will say so.
             left = min(left, 100.0 - w["used_pct"])
             if w["used_pct"] >= ceiling:
                 wake = max(wake, w["resets_at"] or now + 900)

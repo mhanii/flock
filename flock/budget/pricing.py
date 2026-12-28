@@ -18,15 +18,19 @@ RATES |= {name.removeprefix("claude-"): rate for name, rate in RATES.items() if 
 DEFAULT = (3.0, 0.3, 15.0)
 
 
+def _rate(name: str, table: dict) -> tuple[float, float, float]:
+    # The longest matching prefix wins, so "gpt-6-luna-x" never falls into a shorter family.
+    match = max((k for k in table if name.startswith(k)), key=len, default=None)
+    return table[match] if match else DEFAULT
+
+
 def estimate(model: str, usage: Usage, overrides: dict | None = None) -> float:
     if usage.cost_usd is not None:
         return round(usage.cost_usd, 6)
     table = dict(RATES)
     for name, r in (overrides or {}).items():
-        table[name.lower()] = (r.get("input_per_1m", 3.0), r.get("cached_per_1m", 0.3), r.get("output_per_1m", 15.0))
-    name = (model or "").lower()
-    # The longest matching prefix wins, so "gpt-6-luna-x" never falls into a shorter family.
-    match = max((k for k in table if name.startswith(k)), key=len, default=None)
-    fresh, cached, output = table[match] if match else DEFAULT
+        usual = _rate(name.lower(), RATES)
+        table[name.lower()] = tuple(r.get(key, rate) for key, rate in zip(("input_per_1m", "cached_per_1m", "output_per_1m"), usual))
+    fresh, cached, output = _rate((model or "").lower(), table)
     return round(((usage.input_tokens - usage.cached_tokens) * fresh + usage.cached_tokens * cached
                   + usage.output_tokens * output) / 1e6, 6)

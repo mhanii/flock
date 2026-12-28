@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import date, time as dt_time
 import json
 from pathlib import Path, PureWindowsPath
 import re
@@ -16,6 +17,7 @@ PERMISSIONS = ("sandbox", "auto", "bypass")
 OWN_WORK = {"plan": "Planificar", "review": "Revisar"}  # What Flock itself asks for. No task is of these kinds.
 PROFILE_MAY = ("kinds", "instructions", "roles", "packs", "autonomy", "limits", "critic", "verify", "context")
 DIFFICULTY = ("normal", "advanced")
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
 DEFAULTS: dict = {
     "profile": "software",  # A folder of profiles/ with settings for one kind of team.
@@ -196,8 +198,9 @@ class Watch:
         except (ValueError, OSError):
             return False
         self.stamp = now
-        self.config.clear()
-        self.config.update(fresh)
+        self.config.update(fresh)  # Never empty: the agents that are working read it meanwhile.
+        for gone in set(self.config) - set(fresh):
+            del self.config[gone]
         return True
 
 
@@ -216,6 +219,27 @@ def _validate_kinds(found) -> list[str]:
             out.append(f"kinds.{name} debe ser un nombre corto, o false para quitarlo")
     if not found.get("general"):
         out.append("kinds.general no se puede quitar: es el de todo lo que no encaja en otro")
+    return out
+
+
+def _is_number(value, least: float, most: float = float("inf")) -> bool:
+    return type(value) in (int, float) and least <= value <= most
+
+
+def _account_problems(account: dict) -> list[str]:
+    out = []
+    if not _is_number(account.get("use_up_to", 100), 1, 100):
+        out.append("use_up_to debe ser un número entre 1 y 100")
+    if not _is_number(account.get("max_parallel", 2), 1, 1000):
+        out.append("max_parallel debe ser un número, 1 o más")
+    if not isinstance(account.get("enabled", True), bool):
+        out.append("enabled debe ser true o false")
+    windows = account.get("windows", [])
+    if not isinstance(windows, list) or not all(isinstance(w, dict) for w in windows):
+        return [*out, "windows es una lista de límites. Escríbelos con: flk quota set"]
+    for w in windows:
+        out += [f"windows: {key} debe ser un número, 0 o más" for key in ("used_pct", "hours", "limit_tokens") if not _is_number(w.get(key) or 0, 0)]
+        out += [f"windows: {key} debe ser una fecha, p. ej. 2026-12-31T09:00:00" for key in ("resets_at", "set_at") if w.get(key) and not io.parse_iso(w[key])]
     return out
 
 
@@ -267,8 +291,14 @@ def validate(config: dict) -> list[str]:
             out.append(f"accounts.{name} necesita 'tool'")
         elif account.get("quota", "auto") not in ("auto", "manual", "hybrid"):
             out.append(f"accounts.{name}.quota debe ser auto, manual o hybrid")
-        elif not 1 <= account.get("use_up_to", 100) <= 100:
-            out.append(f"accounts.{name}.use_up_to debe estar entre 1 y 100")
+        else:
+            out += [f"accounts.{name}.{problem}" for problem in _account_problems(account)]
+    for name, rate in config["pricing"].items():
+        if not isinstance(rate, dict):
+            out.append(f'pricing.{name} debe ser una sección: [pricing."{name}"]')
+            continue
+        out += [f"pricing.{name}.{key} debe ser un número, en dólares por millón de tokens"
+                for key in ("input_per_1m", "cached_per_1m", "output_per_1m") if key in rate and not _is_number(rate[key], 0)]
     if not isinstance(config["roles"], list):
         out.append('roles es una lista de nombres, p. ej. ["qa", "security"]. El modelo se elige en [work]')
     for kind, prefs in config["work"].items():
@@ -280,14 +310,18 @@ def validate(config: dict) -> list[str]:
             continue
         for key, value in prefs.items():
             if key == "only":
+                if not isinstance(value, bool):
+                    out.append(f"work.{kind}.only debe ser true o false")
                 continue
             if key not in DIFFICULTY or not isinstance(value, list):
                 out.append(f"work.{kind}.{key} no es válido: usa normal, advanced (listas) u only")
                 continue
             for route in value:
-                account = str(route).partition("/")[0].partition("@")[0]
+                account, _, effort = str(route).partition("/")[0].partition("@")
                 if account not in config["accounts"]:
                     out.append(f"work.{kind}.{key} usa la cuenta '{account}', que no existe")
+                elif effort and effort not in EFFORTS:
+                    out.append(f"work.{kind}.{key}: no entiendo '{route}'. El esfuerzo es uno de {', '.join(EFFORTS)}")
     return out
 
 
@@ -306,6 +340,8 @@ def _value(v) -> str:
         return repr(v)
     if isinstance(v, str):
         return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, (date, dt_time)):  # Written by hand, without quotes.
+        return v.isoformat()
     if isinstance(v, list):
         return "[" + ", ".join(_value(i) for i in v) + "]"
     if isinstance(v, dict):
@@ -331,7 +367,7 @@ def dumps(data: dict, prefix: str = "") -> str:
 
 def save(path: Path, data: dict, header: str = "") -> None:
     text = dumps(data)
-    if tomllib.loads(text) != json.loads(json.dumps(data)):
+    if json.dumps(tomllib.loads(text), default=str, sort_keys=True) != json.dumps(data, default=str, sort_keys=True):
         raise ValueError("La configuración no se puede guardar sin pérdidas")
     io.atomic_write_text(Path(path).resolve(), (f"# {header}\n" if header else "") + text.lstrip("\n"))
 

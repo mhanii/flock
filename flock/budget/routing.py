@@ -13,9 +13,9 @@ import time
 
 from flock.adapters import registry
 from flock.budget.quota import Quota
+from flock.common.config import EFFORTS as _EFFORTS
 
-_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-_ROUTE = re.compile(rf"^(?P<account>[^/\s]+)(?:/(?P<model>.*?))?(?:@(?P<effort>{'|'.join(_EFFORTS)}))?$")
+_ROUTE = re.compile(rf"^(?P<account>[^/@\s]+)(?:/(?P<model>.*?))?(?:@(?P<effort>{'|'.join(_EFFORTS)}))?$")
 
 
 @dataclass(frozen=True)
