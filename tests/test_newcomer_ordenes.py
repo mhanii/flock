@@ -13,7 +13,7 @@ from flock.control.session import Session
 from tests.helpers import TeamTest
 
 
-class WrongOrders(TeamTest):
+class OrdersCase(TeamTest):
     def setUp(self):
         super().setUp()
         self.addCleanup(os.chdir, os.getcwd())
@@ -36,6 +36,9 @@ class WrongOrders(TeamTest):
     def open_job(self) -> str:
         return self.session.start("algo", plan={"summary": "x", "tasks": [{"key": "api", "what": "a"}, {"key": "web", "what": "b", "scope": ["w"]}]})
 
+
+
+class WrongOrders(OrdersCase):
     def test_argparse_speaks_spanish_and_suggests(self):
         for args, said in ((["mergee"], "¿Querías decir merge?"), (["xyzw"], "no existe la orden 'xyzw'"), (["run", "x", "--budjet", "3"], "flk run: sobra --budjet 3. ¿Querías decir --budget?"),
                            (["run", "una", "web"], "va entre comillas"), (["cancel"], "falta: agente"), (["level", "L9"], "Puede ser: L0, L1, L2, L3"),
