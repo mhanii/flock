@@ -173,6 +173,7 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         if caps["stdin_prompt"]:  # Apart: a long prompt does not fit in the pipe, and a CLI that hangs would never empty it.
             threading.Thread(target=write, daemon=True).start()
         while child.popen.poll() is None:
+            child.watch()
             if stop is not None and stop.wait(0.1):
                 error_kind = "interrupted"
             elif time.monotonic() - start > turn.timeout_s:

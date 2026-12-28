@@ -2,11 +2,14 @@
 
 On Windows each child joins a Job Object with KILL_ON_JOB_CLOSE, so a crash of the supervisor also
 ends its agents. On POSIX each child leads its own process group. Agent CLIs start their commands in other
-groups, so on Linux each child also carries a mark in its environment, which its descendants inherit.
+groups, so each child also carries a mark in its environment, which its descendants inherit. Linux shows it in
+/proc. On macOS `ps` shows it, but not for Apple's own binaries, so there we also note the descendants now and then.
 """
 from __future__ import annotations
 
+import calendar
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +20,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from flock.common import paths
 
 WINDOWS = os.name == "nt"
 
@@ -29,6 +34,11 @@ _SESSION_VARS = {
 _SIGN_IN = {"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
 _KEYS = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}  # Nor pay with a key that is not its own.
 _MARK = "FLOCK_CHILD"
+_PROC = Path("/proc")
+_WATCH_S = 3.0
+_marks: dict[int, str] = {}  # Of each child that is running.
+_seen: dict[str, dict[int, int]] = {}  # {mark: {pid: when it began}}, where there is no /proc.
+_ROW = re.compile(r"\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+\w{3}\s+(\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s*(.*)", re.S)  # Of `ps`.
 FLOOD = 200_000_000  # Bytes. A command that writes more than this is in a loop, and would fill the disk before its time is up.
 _SESSION_PREFIXES = ("CLAUDE_CODE_", "CURSOR_AGENT", "FLOCK_TASK")
 
@@ -122,6 +132,9 @@ class Child:
             env[_MARK] = ".".join(filter(None, (env.get(_MARK) or os.environ.get(_MARK), self._mark.partition("=")[2])))
         self.popen = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=stdin, stdout=stdout,
                                       stderr=stderr, **options)
+        self._look_at = 0.0
+        if not WINDOWS:
+            _marks[self.pid] = self._mark
         if WINDOWS:
             self._job = _new_job()
             if self._job and not _k32.AssignProcessToJobObject(self._job, int(self.popen._handle)):
@@ -132,7 +145,14 @@ class Child:
     def pid(self) -> int:
         return self.popen.pid
 
+    def watch(self, now: bool = False) -> None:
+        """Call it often while the command runs. Where there is no /proc, it notes what the command has started, before it is orphaned."""
+        if not WINDOWS and (now or time.monotonic() >= self._look_at) and not _has_proc():
+            _follow(self._mark, self.pid if self.popen.returncode is None else None)
+            self._look_at = time.monotonic() + _WATCH_S
+
     def kill(self) -> None:
+        self.watch(now=True)
         if WINDOWS:
             if self._job:
                 _k32.TerminateJobObject(self._job, 1)
@@ -152,14 +172,22 @@ class Child:
             _k32.CloseHandle(self._job)
             self._job = None
         elif not WINDOWS:
+            self.watch(now=True)
             kill_group(self.pid, grace=0.2)
             kill_marked(self._mark)
+            if _marks.get(self.pid) == self._mark:
+                del _marks[self.pid]
+
+
+def _has_proc() -> bool:
+    return (_PROC / "self" / "environ").exists()
 
 
 def _marked(mark: str) -> list[int]:
-    """Linux only: elsewhere there is no /proc."""
+    if not _has_proc():
+        return list(_follow(mark))
     found, name = [], mark.partition("=")[2].encode()
-    for path in Path("/proc").glob("[0-9]*/environ"):
+    for path in _PROC.glob("[0-9]*/environ"):
         try:
             if any(e.startswith(f"{_MARK}=".encode()) and name in e.partition(b"=")[2].split(b".") for e in path.read_bytes().split(b"\0")):
                 found.append(int(path.parent.name))
@@ -168,13 +196,54 @@ def _marked(mark: str) -> list[int]:
     return found
 
 
+def _notes(mark: str) -> Path:
+    return paths.user_home() / "running" / f"{mark.partition('=')[2]}.json"
+
+
+def _follow(mark: str, pid: int | None = None) -> dict[int, int]:
+    """What a child has running, without /proc: it (`pid`), what carries its mark, what we saw before and what any of them started.
+
+    It stays in a file, so that another supervisor can end it if this one dies."""
+    if mark not in _seen:
+        try:
+            _seen[mark] = {int(k): int(v) for k, v in json.loads(_notes(mark).read_text(encoding="utf-8")).items()}
+        except (OSError, ValueError, AttributeError):
+            _seen[mark] = {}
+    table, name, before = _table(), mark.partition("=")[2], _seen[mark]
+    if not table:
+        return {}  # It could not be known now. What we saw is kept.
+    ours = {p: row[2] for p, row in table.items() if p == pid or name in row[3] and row[1] == os.getuid()
+            and any(name in found.split(".") for found in re.findall(rf"\b{_MARK}=([\w.]+)", row[3]))}
+    _seen[mark] = now = _with_descendants(_same(before, table) | ours, table)
+    if now.keys() != before.keys():
+        try:
+            _notes(mark).parent.mkdir(parents=True, exist_ok=True)
+            part = _notes(mark).with_suffix(".tmp")
+            part.write_text(json.dumps(now), encoding="utf-8")
+            part.replace(_notes(mark))
+        except OSError:
+            pass  # A full disk. It is still in memory.
+    return now
+
+
+def _forget(mark: str) -> None:
+    if _seen.pop(mark, None) is not None:
+        try:
+            _notes(mark).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def mark_of(pid: int) -> str:
-    """The mark of a child, to find later what it leaves behind. Empty where there is no /proc."""
+    """The mark of a child of this process, to find later what it leaves behind."""
+    return _marks.get(pid, "")
+
+
+def _signal(pid: int, sig: int) -> None:
     try:
-        env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-    except OSError:
-        return ""
-    return next((f"{_MARK}={e.decode().rpartition('.')[2].removeprefix(f'{_MARK}=')}" for e in env if e.startswith(f"{_MARK}=".encode())), "")
+        os.kill(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def kill_marked(mark: str, grace: float = 0.5) -> None:
@@ -182,14 +251,12 @@ def kill_marked(mark: str, grace: float = 0.5) -> None:
         deadline, told = time.monotonic() + wait, set()
         while left := set(_marked(mark)):
             for pid in left - told:
-                try:
-                    os.kill(pid, sig)
-                except (ProcessLookupError, PermissionError):
-                    pass
+                _signal(pid, sig)
             told |= left
             if time.monotonic() > deadline:
                 break
             time.sleep(0.05)
+    _forget(mark)
 
 
 def kill_group(pid: int, grace: float = 2.0) -> None:
@@ -205,6 +272,57 @@ def kill_group(pid: int, grace: float = 2.0) -> None:
             except (ProcessLookupError, PermissionError):
                 return
             time.sleep(0.05)
+
+
+def _table() -> dict[int, tuple[int, int, int, str]]:
+    """{pid: (parent, user, when it began, command and environment)} of what is running, for where there is no /proc.
+
+    Apple shows the environment of our own processes, except those of its protected binaries (/bin/sleep, for example)."""
+    try:
+        rows = subprocess.run(["ps", "axeww" if sys.platform == "linux" else "-axEww", "-o", "pid=,ppid=,uid=,stat=,lstart=,command="], capture_output=True,
+                              timeout=10, env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout.decode("utf-8", errors="replace").split("\n")
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    out = {}
+    for row in map(_ROW.match, rows):
+        if row and not row[4].startswith("Z"):  # It has ended, and only waits to be collected.
+            out[int(row[1])] = (int(row[2]), int(row[3]), calendar.timegm(time.strptime(row[5], "%b %d %H:%M:%S %Y")), row[6])
+    return out
+
+
+def _same(known: dict[int, int], table: dict) -> dict[int, int]:
+    """Those that go on. The system gives the number of one that ended to another, which began later. Linux rounds the hour, so it may change by one."""
+    return {pid: born for pid, born in known.items() if pid in table and abs(table[pid][2] - born) <= 1}
+
+
+def _with_descendants(known: dict[int, int], table: dict) -> dict[int, int]:
+    found = dict(known)
+    while more := {pid: row[2] for pid, row in table.items() if row[0] in found and pid not in found}:
+        found |= more
+    return found
+
+
+def kill_tree(popen: subprocess.Popen) -> None:
+    """End a command that shares our process group, and what it started."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(popen.pid)], capture_output=True)
+    else:
+        table = _table()
+        family = _with_descendants({popen.pid: table[popen.pid][2]}, table) if popen.pid in table else {}
+        family.pop(popen.pid, None)
+        popen.terminate()  # First alone and politely: Git removes its locks.
+        try:
+            popen.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if family := _same(family, _table()) if family else {}:
+                for pid in family:
+                    _signal(pid, sig)
+                time.sleep(0.3)
+    if popen.poll() is None:
+        popen.kill()
+    popen.wait(timeout=10)
 
 
 def alive(pid: int | None) -> bool:
@@ -281,6 +399,7 @@ def run(argv: list[str], *, cwd: Path, timeout: float, env: dict | None = None) 
         timed_out = flood = False
         try:
             while True:
+                child.watch()
                 try:
                     code = child.popen.wait(timeout=max(0, min(0.5, start + timeout - time.monotonic())))
                     break
