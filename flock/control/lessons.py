@@ -311,7 +311,8 @@ class Learning:
 
     def _excused(self, task: dict) -> frozenset[str]:
         """Rules that have already sent this task back enough times. Its author insists, and may be doing what the person asked for."""
-        seen = [i["rule"] for g in self.store.all("SELECT result FROM gates WHERE task_id=? AND gate=? AND verdict='FAIL'", task["id"], checks.NAME)
+        since = float(self.store.meta(f"respecified:{task['id']}") or 0)  # With other instructions it starts again.
+        seen = [i["rule"] for g in self.store.all("SELECT result FROM gates WHERE task_id=? AND gate=? AND verdict='FAIL' AND ts>?", task["id"], checks.NAME, since)
                 for i in g["result"]["issues"] if i["severity"] == "P0"]
         return frozenset(rule for rule in seen if seen.count(rule) >= STRIKES)
 
@@ -319,6 +320,8 @@ class Learning:
         """What was let through is said where the person decides: in the summary of the task."""
         for i in (i for res in results if res["gate"] == checks.NAME for i in res["issues"] if i["severity"] == "P2"):
             said = f"No cumple una regla aprendida, y su autor insiste: {i['message']}"
+            if said in (task["summary"] or ""):
+                continue  # The same work, checked again after a pause.
             self.store.event("learn", f"{task['key']}: {said}", task["run_id"], task["id"])
             task["summary"] = f"{task['summary']}\n{said}"
             self.store.update("tasks", task["id"], summary=task["summary"])
