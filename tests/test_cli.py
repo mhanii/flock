@@ -51,6 +51,33 @@ class Cli(TeamTest):
         self.assertIn("Elige solo una", self.flk("run", "algo", "--small", "--full", code=1))
         self.assertEqual(json.loads(self.flk("status", "--json"))["run"]["status"], "merged")
 
+    def test_a_plan_that_cannot_be_read_is_said_in_words(self):
+        bad = {"roto.json": "{", "lista.json": "[]", "sin-resumen.json": '{"tasks": []}'}
+        for name, text in bad.items():
+            (self.tmp / name).write_text(text)
+        for name in ("no-existe.json", *bad):
+            said = self.flk("run", "--plan", str(self.tmp / name), code=1)
+            self.assertNotIn("Traceback", said)
+            self.assertIn(name if name != "sin-resumen.json" else "El plan no es válido", said)
+        self.assertIsNone(self.store.last_run())
+
+    def test_an_order_that_is_rejected_does_not_make_a_repository(self):
+        folder = self.tmp / "carpeta sin git ñ"
+        folder.mkdir()
+        repo, self.repo = self.repo, folder
+        try:
+            for args in (["run"], ["run", "algo", "--small", "--full"], ["run", "--plan", "no-existe.json"], ["run", "x", "--single", "--kind", "nada"]):
+                self.flk(*args, code=1)
+                self.assertEqual(list(folder.iterdir()), [], args)
+        finally:
+            self.repo = repo
+
+    def test_a_quota_that_makes_no_sense_is_not_saved(self):
+        before = config.read(paths.user_config())
+        for wrong in (["--used", "140"], ["--used", "-5"], ["--used", "nan"], ["--hours", "0"], ["--hours", "-1"], ["--limit-tokens", "-4"]):
+            self.flk("quota", "set", "uno", *wrong, code=1)
+        self.assertEqual(config.read(paths.user_config()), before)
+
     def test_a_worker_cannot_approve_its_own_work(self):
         self.assertIn("no puede", self.flk("merge", code=3, env={"FLOCK_WORKER": "1"}))
 
@@ -72,6 +99,23 @@ class Cli(TeamTest):
         self.assertIn("No entiendo", self.flk("prefer", "general", "nadie/x", code=1))
         self.flk("accounts", "remove", "dos")
         self.assertEqual(config.load()["work"]["data"]["advanced"], [])
+
+    def test_models_and_queue_say_what_is_missing(self):
+        self.assertIn("No existe la cuenta 'nadie'", self.flk("models", "nadie", code=1))
+        self.flk("accounts", "disable", "uno")
+        self.assertIn("flk accounts enable uno", self.flk("models", "uno"))
+        self.flk("accounts", "disable", "dos")
+        self.assertIn("No hay cuentas activas", self.flk("models"))
+        self.assertIn("No hay nada en cola", self.flk("queue", "first"))
+        first = self.session.start("abierto", plan=plan(task("a")))
+        waits = self.session.start("espera", plan=plan(task("b")))
+        self.assertIn("flk queue first TRABAJO", self.flk("queue", "first", code=1))
+        self.flk("queue", "remove", waits)
+        self.session.stop()
+        self.assertEqual(self.store.last_run()["id"], first, "one that never began is not the last job")
+        self.flk("resume")
+        self.assertEqual(self.store.run(first)["status"], "running")
+        self.session.stop()
 
     def test_a_task_can_be_corrected_before_approving_the_plan(self):
         config.update(paths.user_config(), {"work": {"frontend": {"advanced": ["dos/mock@high"]}}})

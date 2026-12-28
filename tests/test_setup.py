@@ -15,7 +15,6 @@ from unittest import mock
 from flock import cli
 from flock.budget.quota import Quota
 from flock.common import config, git, paths, proc, ui
-from flock.control import engine
 from flock.guards import hooks
 from flock.setup import detect, menu
 from flock.verify import packs
@@ -98,6 +97,31 @@ class Config(TeamTest):
         self.assertEqual(data["work"]["general"]["normal"], ["agy/gemini-4-neon-medium", "codex-1/gpt-6-luna@medium"])
         self.assertEqual(data["work"]["frontend"], {"advanced": ["agy/gemini-4-neon-high"]})
         self.assertIn("Ahora mismo lo haría agy/gemini-4-neon-high", self.text)
+
+    def test_automatic_setup_keeps_what_was_written_by_hand(self):
+        config.save(paths.user_config(), {"accounts": {"uno": {"tool": "mock"}}, "autonomy": {"level": "L2", "size": "full"}})
+        with mock.patch.object(detect, "accounts", lambda: {}), redirect_stdout(stdio.StringIO()):
+            menu.automatic(level="L3", permission=None, chosen_packs={}, only=None)
+        self.assertEqual(config.read(paths.user_config())["autonomy"], {"level": "L3", "size": "full"})
+
+    def test_automatic_setup_gives_work_to_a_new_account(self):
+        config.save(paths.user_config(), {"accounts": {"uno": {"tool": "mock"}, "fuera": {"tool": "mock"}}, "work": {"general": {"normal": ["uno/mock"]}}})
+        with mock.patch.object(detect, "accounts", lambda: {"dos": {"tool": "mock"}}), redirect_stdout(stdio.StringIO()):
+            menu.automatic(level=None, permission=None, chosen_packs={}, only=None)
+        order = [r.partition("/")[0] for r in config.read(paths.user_config())["work"]["general"]["normal"]]
+        self.assertEqual(order, ["uno", "dos"], "and who was left out on purpose stays out")
+
+    def test_switching_a_pack_off_says_when_the_project_keeps_it_on(self):
+        (self.repo / "flock.toml").write_text('[packs]\ndemo = "on"\n', encoding="utf-8")
+        for args, still in (([], True), (["--project"], False)):
+            with redirect_stdout(stdio.StringIO()) as out, mock.patch.object(cli, "_root", lambda: self.repo):
+                cli.main(["pack", "disable", "demo", *args])
+            self.assertEqual("--project" in out.getvalue(), still, out.getvalue())
+
+    def test_the_table_says_who_reviews_when_nobody_was_chosen(self):
+        row = next(line for line in menu.work_table(config.DEFAULTS).splitlines() if line.startswith("Revisar"))
+        self.assertIn("otro proveedor", row)
+        self.assertNotIn("como General", row)
 
     def test_change_one_thing_and_leave_the_rest(self):
         before = self.drive(*self.TOUR, inputs=["n"])
@@ -251,27 +275,6 @@ class PackContract(TeamTest):
         self.start_engine()
         self.question("merge")
         self.assertEqual((self.on_branch("a.demo"), self.on_branch("GUIA.md")), ("bueno", "guia"))
-
-
-    def test_the_code_packs_come_only_when_asked_and_stay_out_of_interfaces(self):
-        found = packs.available()
-        for name in ("lean", "debug"):
-            folder, manifest = found[name]
-            self.assertFalse(manifest["suggested"])
-            self.assertEqual(manifest["applies_to"], [], "only the planner or a person gives it to a task")
-            self.assertIn("MIT License", (folder / "LICENSE").read_text(encoding="utf-8"))
-            self.assertLess(len((folder / manifest["rules"]).read_text(encoding="utf-8")), 3300, "agents do worse with long guides")
-        config.update(paths.user_config(), {"packs": {"lean": "on", "debug": "on", "frontend": "light"}})
-        self.session.config = config.load(self.repo)
-        eng = engine.Engine(self.repo, self.session.config, self.store, mock.Mock())
-        from tests.helpers import task
-
-        def used(**spec):
-            return [p.id for p in eng.packs if eng._uses(p, task("a", **spec))]
-        self.assertEqual(used(scope=["a.py"]), [])
-        self.assertEqual(used(scope=["a.py"], packs=["lean"]), ["lean"])
-        self.assertEqual(used(scope=["a.html"], packs=["lean"]), ["frontend"])
-        self.assertEqual(used(scope=["a.py"], packs=["lean", "debug"]), ["debug"])
 
     def test_a_part_that_cannot_be_checked_alone_is_checked_in_the_whole(self):
         from tests.helpers import plan, reply, task

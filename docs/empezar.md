@@ -30,7 +30,7 @@ Necesitas Git y Python 3.11 o posterior.
 ```
 
 El primero es para Windows y el segundo para Linux o WSL. Ninguno pide permisos de administrador. Al terminar abren la
-configuración.
+configuración. Cuando acabes, abre una terminal nueva: la que has usado para instalar puede no conocer todavía la orden `flk`.
 
 ## 3. Responde a cuatro preguntas
 
@@ -92,10 +92,12 @@ toca y las comprobaciones que pasa:
 Hay más formas de mirar:
 
 ```bash
-flk dashboard   # panel en el navegador, con todos tus proyectos
+flk dashboard   # panel en el navegador, con el proyecto de esta carpeta
 flk status      # resumen en la terminal
 flk watch       # en directo
 ```
+
+En el panel también puedes empezar o poner en cola otro trabajo, pausar, continuar, ver los resultados y los trabajos anteriores, y cambiar de proyecto.
 
 Cerrar la terminal no para el trabajo. Si Flock te necesita, la pregunta te espera sin gastar nada.
 

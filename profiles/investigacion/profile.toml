@@ -1,0 +1,24 @@
+title = "Investigación"
+description = "Buscar, contrastar y redactar. El resultado son documentos, y se revisa que cada dato tenga su fuente."
+
+roles = []  # The ones that come with Flock are for software.
+
+[kinds]
+frontend = false
+backend = false
+tests = false
+docs = false
+sources = "Buscar fuentes"
+analysis = "Analizar"
+writing = "Redactar"
+factcheck = "Contrastar"
+
+[instructions]
+worker = "worker.md"
+planner = "planner.md"
+reviewer = "reviewer.md"
+
+[packs]
+frontend = "off"
+lean = "off"
+debug = "off"

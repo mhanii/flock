@@ -22,15 +22,10 @@ _STYLE = {"done": "green", "failed": "red", "error": "red", "blocker": "red", "q
           "account": "yellow", "budget": "yellow", "turn": "cyan", "gate": "dim", "fyi": "dim"}
 
 
-def tokens(n: int | None) -> str:
-    n = n or 0
-    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1000 else str(n)
-
-
 def spending(spent: dict) -> str:
     cached = f" ({100 * spent['cached'] / spent['input']:.0f}% en caché)" if spent["input"] else ""
     money = f" · {spent['usd']:.2f} USD" if spent["usd"] else ""
-    return f"{spent['turns']} turnos · {tokens(spent['input'])} entrada{cached} · {tokens(spent['output'])} salida{money}"
+    return f"{spent['turns']} turnos · {io.human_tokens(spent['input'])} entrada{cached} · {io.human_tokens(spent['output'])} salida{money}"
 
 
 def status(session: Session) -> str:
@@ -50,7 +45,7 @@ def status(session: Session) -> str:
     for t in snap["tasks"]:
         text, style = STATUS[t["status"]]
         detail = t["step"] if t["status"] in ("running", "checking") else t["reason"] if t["status"] != "done" else t["summary"]
-        rows.append([t["key"], ui.paint(text, style), t["account"] or "", tokens((t["usage"] or {}).get("input")), io.clip(detail, 70)])
+        rows.append([t["key"], ui.paint(text, style), t["account"] or "", io.human_tokens((t["usage"] or {}).get("input")), io.clip(detail, 70)])
     if rows:
         lines += ["", ui.table(rows, ["TAREA", "ESTADO", "CUENTA", "TOKENS", "DETALLE"])]
     for q in snap["questions"]:
@@ -73,6 +68,7 @@ def follow(session: Session, *, since: int | None = None) -> int:
         raise ValueError("No hay ningún trabajo que seguir")
     last = since if since is not None else (store.one("SELECT MAX(id) n FROM events")["n"] or 0)
     seen: set[str] = set()
+    learned = False
     try:
         while True:
             for e in store.all("SELECT * FROM events WHERE id>? AND (run_id=? OR run_id IS NULL) ORDER BY id", last, run["id"]):
@@ -108,6 +104,12 @@ def follow(session: Session, *, since: int | None = None) -> int:
                 print("\nEn pausa. Continúa con: flk resume")
                 return exit_codes.PASS
             if run["status"] not in ACTIVE_RUN:
+                if ui.interactive() and (session.learning() or learned):  # Once more when it ends: what it proposes has just been written.
+                    learned = session.learning()
+                    if learned and not store.supervisor_alive():
+                        session.ensure_supervisor()
+                    time.sleep(0.3)
+                    continue
                 print("\n" + ui.paint(f"{RUN_STATUS[run['status']].capitalize()}.", "bold"), spending(store.spent(run["id"])))
                 return {"merged": exit_codes.PASS, "done": exit_codes.PASS, "cancelled": exit_codes.ABORTED}.get(run["status"], exit_codes.FAIL)
             if run["status"] in ("planning", "running") and not store.supervisor_alive():

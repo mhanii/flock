@@ -51,12 +51,12 @@ def _plain(text: str) -> str:
     return unicodedata.normalize("NFD", text.lower()).encode("ascii", "ignore").decode()
 
 
-def kind_named(text: str) -> str:
+def kind_named(text: str, config: dict) -> str:
     """'datos', 'Documentación' or 'data' -> the name used in the file."""
-    for kind, title in cfg.WORK.items():
+    for kind, title in cfg.work(config).items():
         if _plain(text) in (kind, _plain(title)):
             return kind
-    raise ValueError(f"No conozco el trabajo '{text}'. Hay: {', '.join(t.lower() for t in cfg.WORK.values())}")
+    raise ValueError(f"No conozco el trabajo '{text}'. Hay: {', '.join(t.lower() for t in cfg.work(config).values())}")
 
 
 def _chain(routes: list[str]) -> str:
@@ -79,9 +79,9 @@ def _describe_work(kind: str, prefs: dict) -> str:
 
 def work_table(config: dict) -> str:
     rows = []
-    for kind, title in cfg.WORK.items():
+    for kind, title in cfg.work(config).items():
         prefs = config["work"].get(kind, {})
-        usual = "todas las cuentas" if kind == "general" else "como General"
+        usual = "todas las cuentas" if kind == "general" else "mejor de otro proveedor" if kind == "review" else "como General"
         hard = "" if kind in ("plan", "review") else _chain(prefs.get("advanced", [])) or ui.paint("con más esfuerzo", "dim")
         then = "" if kind == "general" else "espera" if prefs.get("only") else "sigue con General"
         rows.append([title, _chain(prefs.get("normal", [])) or ui.paint(usual, "dim"), hard, then])
@@ -90,7 +90,7 @@ def work_table(config: dict) -> str:
 
 def _sections(config: dict) -> dict[str, tuple[str, str]]:
     active = [n for n, a in config["accounts"].items() if a.get("enabled", True)]
-    special = [f"{cfg.WORK[k]}: {_describe_work(k, v)}" for k, v in config["work"].items() if k != "general" and (v.get("normal") or v.get("advanced"))]
+    special = [f"{cfg.kind_title(config, k)}: {_describe_work(k, v)}" for k, v in config["work"].items() if k != "general" and k in cfg.work(config) and (v.get("normal") or v.get("advanced"))]
     general = _describe_work("general", config["work"].get("general", {}))
     on = [f"{n} ({v})" for n, v in config["packs"].items() if v and v != "off"]
     return {
@@ -122,11 +122,13 @@ def save_work(kind: str, level: str, routes: list[str] | None, only: bool | None
             prefs["only"] = True
     if not any(prefs.get(k) for k in cfg.DIFFICULTY):
         del data["work"][kind]
+    elif kind not in cfg.compose(data)["kinds"] and kind not in cfg.OWN_WORK and kind not in cfg.profile_kinds():
+        data.setdefault("kinds", {})[kind] = False  # Only this project has it. In the others the name is known, and off.
     _write(data)
 
 
 def _write(data: dict) -> None:
-    problems = cfg.validate(cfg.merge(cfg.DEFAULTS, data))
+    problems = cfg.validate(cfg.compose(data))
     if problems:
         raise ValueError("\n".join(problems))
     cfg.save(paths.user_config(), data, cfg.HEADER)
@@ -175,16 +177,25 @@ def snapshot(accounts: dict, max_age_s: float = 0, only: list[str] | None = None
         quota.close()
 
 
+def _here(data: dict) -> dict[str, str]:
+    """The kinds of work of the project of this folder, or those of the person."""
+    try:
+        return cfg.work(cfg.load(git.toplevel(Path.cwd())))
+    except (ValueError, OSError):
+        return cfg.work(cfg.compose(data))
+
+
 class Menu:
     def __init__(self):
         self.data = cfg.read(paths.user_config())
         self.data.setdefault("accounts", {})
+        self.titles = _here(self.data)
         self.status: dict[str, dict] = {}
 
     # -------------------------------------------------------------- shared
     @property
     def config(self) -> dict:
-        return cfg.merge(cfg.DEFAULTS, self.data)
+        return cfg.compose(self.data)
 
     def active(self) -> list[str]:
         return [n for n, a in self.data["accounts"].items() if a.get("enabled", True)]
@@ -350,13 +361,13 @@ class Menu:
 
     # -------------------------------------------------------------- who does what
     def preferences(self) -> None:
-        cursor, kinds = 0, list(cfg.WORK)
+        cursor, kinds = 0, list(self.titles)
         if not self.active():
             print(ui.paint("Antes añade una cuenta.", "yellow"))
             return
         while True:
             work = self.data.get("work", {})
-            index = ui.select("¿Quién hace qué?", [(cfg.WORK[k], _describe_work(k, work.get(k, {}))) for k in kinds], cursor, note=[KEEP_ORDER], back=True)
+            index = ui.select("¿Quién hace qué?", [(self.titles[k], _describe_work(k, work.get(k, {}))) for k in kinds], cursor, note=[KEEP_ORDER], back=True)
             if index is None:
                 return
             cursor = index
@@ -374,7 +385,7 @@ class Menu:
                          ("Volver a lo general", "borra lo especial de este trabajo")]
             note = [f"Ahora mismo {'lo haría' if len(levels) == 1 else 'el ' + ('normal' if v == 'normal' else 'avanzado') + ' lo haría'} {self.now(kind, v)}"
                     for v in levels]
-            index = ui.select(cfg.WORK[kind], rows, cursor, note=note, back=True)
+            index = ui.select(self.titles[kind], rows, cursor, note=note, back=True)
             if index is None:
                 return
             cursor = index
@@ -396,7 +407,7 @@ class Menu:
         """Mark routes in order of preference. None if the person goes back."""
         chosen = list(self.data.get("work", {}).get(kind, {}).get(level, []))
         options = list(dict.fromkeys([*chosen, *(suggested(n, self.data["accounts"][n], self.models(n), level == "advanced") for n in self.active())]))
-        title = f"{cfg.WORK[kind]}{', trabajo avanzado' if level == 'advanced' else ''}: ¿quién va primero?"
+        title = f"{self.titles[kind]}{', trabajo avanzado' if level == 'advanced' else ''}: ¿quién va primero?"
         while True:
             rows = [(o, self.status.get(a := o.partition("/")[0].partition("@")[0]) and self.account_line(a) or "") for o in options]
             got = ui.multiselect(title, [*rows, ("Otro modelo...", "elige cuenta, modelo y esfuerzo")], [options.index(c) for c in chosen],
@@ -566,16 +577,16 @@ class Menu:
         save_work("general", "normal", routes or self.data["work"]["general"]["normal"])
         self.data = cfg.read(paths.user_config())
         print(f"{ui.paint('✓', 'green')} En general: {_chain(self.data['work']['general']['normal'])}")
-        kinds = [k for k in cfg.WORK if k != "general"]
-        for i in ui.multiselect("¿Quieres a alguien concreto para algún trabajo? Si no, continúa", [cfg.WORK[k] for k in kinds],
+        kinds = [k for k in self.titles if k != "general"]
+        for i in ui.multiselect("¿Quieres a alguien concreto para algún trabajo? Si no, continúa", [self.titles[k] for k in kinds],
                                 note=["Por ejemplo, tu mejor modelo de diseño para el frontend avanzado."]) or []:
             level = "normal"
             if len(_levels(kinds[i])) > 1:
-                level = cfg.DIFFICULTY[ui.select(f"{cfg.WORK[kinds[i]]}: ¿para cuál?", ["Para todo", "Solo para lo avanzado"])]
+                level = cfg.DIFFICULTY[ui.select(f"{self.titles[kinds[i]]}: ¿para cuál?", ["Para todo", "Solo para lo avanzado"])]
             if (routes := self.pick_order(kinds[i], level)) is not None:
                 save_work(kinds[i], level, routes)
                 self.data = cfg.read(paths.user_config())
-                print(f"{ui.paint('✓', 'green')} {cfg.WORK[kinds[i]]}: {_describe_work(kinds[i], self.data['work'].get(kinds[i], {}))}")
+                print(f"{ui.paint('✓', 'green')} {self.titles[kinds[i]]}: {_describe_work(kinds[i], self.data['work'].get(kinds[i], {}))}")
 
         step(3, "Autonomía")
         self.autonomy(echo=True)
@@ -625,7 +636,8 @@ def run(section: str | None = None) -> None:
 def automatic(*, level: str | None, permission: str | None, chosen_packs: dict, only: list[str] | None) -> None:
     """flk config --yes: detect everything, ask nothing. Accounts that do not answer stay off."""
     data = cfg.read(paths.user_config())
-    accounts = {**detect.accounts(), **data.get("accounts", {})}
+    known = data.get("accounts", {})
+    accounts = {**detect.accounts(), **known}
     if only and (unknown := [n for n in only if n not in accounts]):
         raise ValueError(f"No encuentro estas cuentas: {', '.join(unknown)}. Detectadas: {', '.join(accounts) or 'ninguna'}")
     status = snapshot(accounts) if accounts else {}
@@ -636,9 +648,11 @@ def automatic(*, level: str | None, permission: str | None, chosen_packs: dict, 
     if not active:
         raise ValueError("No hay ninguna cuenta utilizable. Inicia sesión en alguna CLI y repite: flk config")
     data |= {"accounts": accounts, "permissions": permission or data.get("permissions", "auto"),
-             "autonomy": {"level": level or data.get("autonomy", {}).get("level", "L1")}}
+             "autonomy": {**data.get("autonomy", {}), "level": level or data.get("autonomy", {}).get("level", "L1")}}
     if not data.get("work", {}).get("general"):
         data.setdefault("work", {})["general"] = {"normal": [suggested(n, accounts[n], status[n]["models"]) for n in active]}
+    for name in (n for n in active if n not in known):
+        join_general(data, name, {name: status[name]["models"]})
     _write(data)
     for name, variant in chosen_packs.items():
         pack_admin.enable(name, "off") if variant == "off" else pack_admin.install(name, variant)

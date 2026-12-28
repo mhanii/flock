@@ -64,7 +64,7 @@ def write_json(path: Path, payload) -> None:
 
 def read_json(path: Path, default=None):
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return default
 
@@ -133,6 +133,11 @@ def human_duration(seconds: float) -> str:
     if days:
         return f"{days}d {hours}h"
     return f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+
+
+def human_tokens(n: int | None) -> str:
+    n = n or 0
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1000 else str(n)
 
 
 def tree(folder: Path, aside: tuple[str, ...] = ()) -> list[Path]:

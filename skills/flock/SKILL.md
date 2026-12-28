@@ -34,6 +34,7 @@ which of the user's models does it, so do not choose models yourself unless they
 - Approving the plan and merging belong to the user. Show them the question and pass on their answer: `flk answer ID "..."`.
   Answer yourself only what the user already decided.
 - Red alerts are for the user: never run `flk ack` on your own.
+- After a job closes, Flock may propose a rule learned from what the user corrected. Only the user accepts it: show it and pass on their answer.
 
 ## While it runs
 

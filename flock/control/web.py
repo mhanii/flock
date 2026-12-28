@@ -88,7 +88,7 @@ class Hub:
                 working.append({k: t[k] for k in ("key", "title", "status", "step", "account", "model", "started_at")})
         last = store.one("SELECT ts, kind, text FROM events WHERE run_id=? ORDER BY id DESC LIMIT 1", run["id"])
         return {"run": {k: run[k] for k in ("id", "title", "status", "level", "created_at", "finished_at", "base_branch")}, "tasks": counts, "working": working,
-                "questions": [{k: q[k] for k in ("id", "kind", "type", "sender", "text", "options", "created_at")} for q in mail.open_questions(store, run["id"])],
+                "questions": [{k: q[k] for k in ("id", "kind", "type", "sender", "text", "options", "created_at")} for q in mail.open_questions(store)],
                 "queue": len(store.queue()), "supervisor": store.supervisor_alive(), "last": last, "spent": store.spent(run["id"]),
                 "moved_at": last["ts"] if last else run["created_at"]}
 
@@ -106,7 +106,7 @@ class Hub:
         for t in snap["tasks"]:
             t["lane"] = sorted(lanes.get(t["id"], []), key=lambda x: x["start"])
         history = s.store.all("SELECT id, title, status, created_at, finished_at FROM runs WHERE status!='queued' ORDER BY created_at DESC LIMIT 30")
-        return {**snap, "id": key, "history": history, "trials": self._trials(key, s, run_id)}
+        return {**snap, "id": key, "kinds": cfg.kinds(s.config), "history": history, "trials": self._trials(key, s, run_id)}
 
     def _trials(self, key: str, s: Session, run_id: str | None) -> list[dict]:
         """Where each prototype can be tried."""

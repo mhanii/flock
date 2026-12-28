@@ -1,18 +1,28 @@
 """Look for credentials and personal data in the lines a change adds. Patterns from teamwork (MIT, M Hani)."""
 from __future__ import annotations
 
+from pathlib import Path
 import re
 
+from flock.common import git
+
+MAX_BYTES = 5_000_000
 SECRETS = [
     # Without a known prefix, a long run without hyphens: `sk-` also starts the class names of loading placeholders.
     ("clave sk-", re.compile(r"(?<![\w-])sk-(?:(?:proj|ant|live|test|svcacct|admin)-[A-Za-z0-9_-]{20,}|(?:[\w-]*-)?[A-Za-z0-9]{20,})")),
     ("token de GitHub", re.compile(r"(?<!\w)(?:gh[opusr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})")),
     ("clave de Google", re.compile(r"(?<!\w)AIza[0-9A-Za-z_-]{35}")),
     ("clave de xAI", re.compile(r"(?<![\w-])xai-[A-Za-z0-9_-]{20,}")),
-    ("clave de AWS", re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])")),
-    ("token de Slack", re.compile(r"(?<!\w)xox[abprs]-[A-Za-z0-9-]{20,}")),
-    ("clave privada", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("clave de AWS", re.compile(r"(?<![A-Za-z0-9])A(?:KIA|SIA)[0-9A-Z]{16}(?![A-Za-z0-9])")),
+    ("token de Slack", re.compile(r"(?<!\w)(?:xox[abprs]|xapp)-[A-Za-z0-9-]{20,}")),
+    ("clave privada", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")),
+    ("clave de Stripe", re.compile(r"(?<!\w)[sr]k_live_[A-Za-z0-9]{20,}")),
+    ("token de GitLab", re.compile(r"(?<![\w-])glpat-[\w-]{20,}")),
+    ("token de npm", re.compile(r"(?<!\w)npm_[A-Za-z0-9]{36}(?!\w)")),
+    ("token de Hugging Face", re.compile(r"(?<!\w)hf_[A-Za-z0-9]{34,}(?!\w)")),
 ]
+# What people write where the key goes: sk-proj-xxxxxxxx, sk-ant-your-api-key.
+_GAP = re.compile(r"x{6}|your|clave|example|placeholder", re.I)
 _EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![\w-])")
 _IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])")
 _FAKE_DOMAIN = re.compile(r"(?:^|\.)(?:example|test|invalid|localhost|domain|email|acme)(?:\.|$)|noreply|\.(?:png|jpe?g|svg|webp)$", re.I)
@@ -29,7 +39,7 @@ def _valid_iban(text: str) -> bool:
 def scan_line(text: str) -> tuple[str, str] | None:
     """(severity, label) of the worst finding. P0 is a credential; P1 is personal data worth a look."""
     for label, pattern in SECRETS:
-        if pattern.search(text):
+        if any(not _GAP.search(m[0]) for m in pattern.finditer(text)):
             return "P0", label
     if any(_valid_iban(m[0]) for m in _IBAN.finditer(text)):
         return "P1", "IBAN"
@@ -70,7 +80,19 @@ def scan_diff(diff: str) -> list[dict]:
     """Findings never include the matched text, so a secret does not travel into logs or prompts."""
     out = []
     for name, number, text in added_lines(diff):
-        hit = scan_line(text)
+        hit = scan_line(text.replace("\0", ""))  # UTF-16 puts one after each letter.
         if hit:
             out.append({"severity": hit[0], "label": hit[1], "file": name, "line": number})
+    return out
+
+
+def scan_binary(cwd: Path, *change: str, most: float = MAX_BYTES) -> list[dict]:
+    """Credentials in the files that a diff leaves out as binary: UTF-16 text, or marked with -diff in .gitattributes."""
+    top, out = Path(git.out(cwd, "rev-parse", "--show-toplevel")), []
+    stat = git.run(top, "diff", *change, "--no-renames", "--numstat", "-z").stdout.split("\0")
+    names = [s[4:] for s in stat if s.startswith("-\t-\t")]
+    names = [n for n in names if (top / n).is_file() and (top / n).stat().st_size <= most]
+    for i in range(0, len(names), 100):  # Windows limits the length of a command.
+        diff = git.run(top, "diff", *change, "--text", "-U0", "--no-color", "--no-ext-diff", *git.PREFIXES, "--", *(f":(literal){n}" for n in names[i:i + 100])).stdout
+        out += [hit for hit in scan_diff(diff) if hit["severity"] == "P0"]
     return out

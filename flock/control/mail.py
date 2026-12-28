@@ -13,9 +13,9 @@ from flock.control.store import CLOSED, Store
 # These start a turn in an idle worker. The rest wait for a turn that happens anyway.
 MAX_TEXT = 30_000  # Far beyond any useful message: only a runaway agent gets there.
 WAKES = ("request", "answer", "decision", "feedback")
-HUMAN = "human"
+HUMAN, PLANNER = "human", "planner"
 _ALL, _HUMAN = ("all", "todos"), ("human", "parent", "main", "orchestrator", "humano")
-RESERVED = {*_ALL, *_HUMAN}  # No task can have one of these names: its mail would go to somebody else.
+RESERVED = {*_ALL, *_HUMAN, PLANNER}  # No task can have one of these names: its mail would go to somebody else.
 
 
 def send(store: Store, *, run_id: str | None, sender: str, to: str, type: str, text: str, urgent: bool = False,
@@ -134,9 +134,10 @@ def close(store: Store, message_id: str, answer: str) -> dict:
 
 
 def cancel_questions(store: Store, run_id: str, task_id: str | None = None, *, alerts: bool = False) -> None:
-    """With `alerts`, also those of a job that has ended: they must not stop the next one."""
+    """With `alerts`, also those of a job that has ended: they must not stop the next one.
+    A rule that was proposed is for other jobs: it goes on waiting for its answer whatever happens to this one."""
     store.execute("UPDATE messages SET closed_at=?, answer='' WHERE run_id=? AND (type='question' OR ? AND type='blocker') AND closed_at IS NULL "
-                  "AND (? IS NULL OR task_id=?)", time.time(), run_id, alerts, task_id, task_id)
+                  "AND kind IS NOT 'lesson' AND (? IS NULL OR task_id=?)", time.time(), run_id, alerts, task_id, task_id)
 
 
 def tell_human(store: Store, *, run_id: str | None, text: str, sender: str = "flock") -> None:

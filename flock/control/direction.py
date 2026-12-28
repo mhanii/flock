@@ -15,7 +15,7 @@ import time
 
 from flock.adapters import invoke, registry
 from flock.common import gate, io
-from flock.control import mail, size as sizes
+from flock.control import lessons, mail, size as sizes
 from flock.control.answers import intent
 from flock.verify import compact, context, review
 
@@ -127,6 +127,8 @@ class Directing:
                 self._direction(run_id, {"status": "none"})  # The project already has what it needs.
             return
         dynamic = f"Brief, in the person's words:\n{run['goal']}\n\n{assignment['text']}"
+        if learned := lessons.text(self.store):
+            dynamic += f"\n\n{learned}"
         if state.get("notes"):
             before = io.read_json(values["answer_file"], {})
             dynamic += f"\n\nYour previous proposal:\n{json.dumps(before, ensure_ascii=False)[:9000]}\n\nThe person answered:\n{state['notes']}"
@@ -206,6 +208,7 @@ class Directing:
 
         What the check finds is repaired in the same conversation. If it repeats the same complaint after a correction it may be the check who
         is wrong: it stops blocking and the person is told. What is shown is the best version, not the last one."""
+        piece = {**piece, "prompt": "\n\n".join(filter(None, [piece["prompt"], lessons.text(self.store)]))}
         folder, file, aside = Path(piece["folder"]), Path(piece["folder"]) / piece["open"], tuple(piece.get("aside") or ())
         tries, before, began = folder / ".flock" / "tries", None, time.time()
         views = folder / ".flock" / "views.json"
@@ -285,10 +288,15 @@ class Directing:
         if good is not versions[-1]:
             io.copy_tree(good["kept"], folder, aside, clean=True)
             self.store.event("direction", f"La última corrección era peor: se enseña la versión {versions.index(good) + 1} de {len(versions)}", run_id)
+        count, minutes = len(io.tree(folder, aside)), (time.time() - began) / 60
+        with self.store.tx():  # Kept to know whether a page in more files takes longer.
+            made = json.loads(self.store.meta(f"made:{run_id}") or "[]")
+            made.append({"choice": piece["choice"], "files": count, "minutes": round(minutes, 1), "rounds": len(versions), "small": bool(request)})
+            self.store.meta(f"made:{run_id}", json.dumps(made))
         left = "; ".join(io.clip(i["message"], 160) for i in good["issues"] if i["severity"] in ("P0", "P1"))[:600]
         return {"choice": piece["choice"], "folder": str(folder), "open": str(file), "summary": summary, "measured": good["measured"], "left": left,
                 "doubt": good["doubt"], "ideas": "; ".join(io.clip(i["message"], 200) for i in good["ideas"][:3]), "small": bool(request),
-                "took": f"{(time.time() - began) / 60:.0f} min, {len(versions)} vuelta{'s' if len(versions) > 1 else ''}"} if file.is_file() else None
+                "took": f"{minutes:.0f} min, {len(versions)} vuelta{'s' if len(versions) > 1 else ''}, {count} archivo{'s' if count != 1 else ''}"} if file.is_file() else None
 
     def _step(self, run_id: str, text: str) -> None:
         """What is being done now, for who looks at the job."""

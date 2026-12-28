@@ -45,6 +45,13 @@ class Docs(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 60)
 
+    def test_nothing_is_left_undocumented(self):
+        text = "\n".join(p.read_text(encoding="utf-8") for p in PAGES)
+        orders = next(a.choices for a in parser()._actions if a.dest == "command")
+        self.assertEqual([n for n in orders if not re.search(rf"flk {n}\b", text)], [])
+        names = [k for section, values in config.DEFAULTS.items() for k in (values if isinstance(values, dict) and values else [section])]
+        self.assertEqual([n for n in names if not re.search(rf"\b{n}\b", text)], [])
+
     def test_every_setting_is_valid(self):
         for page in PAGES:
             for body in blocks(page.read_text(encoding="utf-8"), "toml"):
@@ -52,7 +59,7 @@ class Docs(unittest.TestCase):
                 self.assertEqual(config.validate(config.merge(config.DEFAULTS, data)), [], page.name)
                 for section, value in data.items():
                     self.assertIn(section, config.DEFAULTS, page.name)
-                    if section not in ("accounts", "work", "packs", "pricing") and isinstance(value, dict):
+                    if section not in ("accounts", "work", "packs", "pricing", "kinds") and isinstance(value, dict):
                         self.assertLessEqual(set(value), set(config.DEFAULTS[section]), f"{page.name}: [{section}]")
 
     def test_every_link_goes_somewhere(self):

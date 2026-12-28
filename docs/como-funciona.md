@@ -40,6 +40,11 @@ todos los agentes y la revisión final comprueba que se cumplen.
 El código lo revisa antes de enseñártelo. Rechaza dependencias en círculo y comandos imposibles, y si dos tareas en paralelo
 tocarían el mismo archivo, pone una detrás de la otra.
 
+**Si un acuerdo resulta imposible**, el agente que lo descubre se lo dice al planificador, en vez de arreglarlo cada uno a su manera. Los demás
+paran, lo que ya estaba terminado se comprueba y se une, y el planificador rehace solo lo que queda. Quien estaba a medias conserva sus archivos
+y su conversación. En los niveles en los que apruebas el plan, apruebas también el cambio: ves por qué se rehace, qué se conserva y qué cambia.
+Se rehace tres veces como mucho por trabajo (`max_replans`). Después decides tú, o en `L3` esa tarea se da por fallida.
+
 **Por qué así.** Planificar bien una vez evita que los agentes se pregunten cosas. Si el formato de la API está en el plan, quien
 hace la web y quien hace el servidor pueden trabajar a la vez.
 
@@ -188,6 +193,26 @@ hasta que la confirmes con `flk ack`.
 
 Todo se reúne en una rama aparte, donde se ha probado en conjunto. `flk merge` la lleva a la tuya. Si tienes cambios sin guardar
 en los mismos archivos, o si hay un conflicto, no toca nada y te lo dice.
+
+## 9. Aprender de lo que corriges
+
+Al cerrar un trabajo, Flock reúne lo que dijiste para cambiar el resultado y lo que retocaste a mano en los archivos del trabajo anterior. Si no hubo
+correcciones, no gasta nada. Si las hubo, un modelo propone una regla con su motivo, dos como mucho, y tú decides: `guardar`, `no guardar` o escribirla con
+tus palabras. Sin tu sí no se guarda ninguna.
+
+- **Mejor una comprobación que una frase.** Si el fallo se ve en una línea de un archivo, la regla lleva un patrón que comprueba el código, sin gastar tokens.
+  Antes de proponértelo se prueba: debe encontrar lo que rechazaste y dejar pasar lo que aceptaste. Si no, la regla se queda en frase.
+- **Las reciben todos:** quien planifica, quien propone el diseño, los agentes y la revisión final.
+- **Tu petición manda.** Si un agente insiste tras dos avisos, quizá porque esta vez has pedido otra cosa, la regla deja de bloquear y te lo dice antes de fusionar.
+- **Son diez como máximo.** Una lista larga empeora a los agentes. Se guardan en `.flock`, dentro del proyecto y fuera de Git.
+
+```bash
+flk learn             # las reglas y las propuestas que esperan
+flk learn now         # mira ya el último trabajo, con lo que has cambiado a mano desde que lo fusionaste
+flk learn remove 2
+```
+
+Para apagarlo: `learn = false` en `[context]`.
 
 ## Dónde se ahorra
 

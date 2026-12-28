@@ -113,6 +113,19 @@ flk prefer documentación codex-2/gpt-6-luna@low
 flk prefer documentación --clear
 ```
 
+### Tus propios tipos de trabajo
+
+Si los que vienen no encajan con lo que haces, añade los tuyos o quita los que sobran, en tu `config.toml` o en el `flock.toml` de un proyecto:
+
+```toml
+[kinds]
+translation = "Traducir"    # nombre interno = "nombre que ves"
+frontend = false            # este no se usa
+```
+
+El planificador los usa como los demás, y cada uno puede tener su propio orden: `flk prefer traducir codex-1/gpt-6-luna@medium`. `general`
+no se puede quitar, porque recoge lo que no encaja en ningún otro.
+
 `flk prefer` a secas muestra la tabla completa, y `flk models` los modelos de cada cuenta. Un modelo se escribe
 `cuenta/modelo@esfuerzo`. El esfuerzo existe en Codex, Claude Code y Grok; en Antigravity va en el nombre del modelo.
 
@@ -155,6 +168,10 @@ flk size full
 Las pruebas y los controles de seguridad son los mismos. Si el cambio acaba tocando mucho más de lo previsto, pasa solo a revisión completa. Para que nunca
 mida nada: `size = "full"` en `[autonomy]`.
 
+Cuando el proyecto ya ha terminado cinco trabajos parecidos (del mismo tamaño y tipo), al empezar te dice cuánto suelen tardar, cuántos tokens gastan y cuántas
+correcciones necesitan, en cada tamaño del que tenga datos. Es el valor central de los veinte últimos y solo cuenta el tiempo en que trabaja alguien: no lo que
+espera por ti, por una cuota o en pausa. Con menos de cinco no dice nada. Tampoco con `size = "full"` en `[autonomy]`, porque entonces no mide las peticiones.
+
 Si dices que algo no te importa ("ignora los fps"), las comprobaciones dejan de devolver el trabajo por eso. Solo vale para lo que el pack permite: nunca para
 errores, credenciales ni archivos protegidos.
 
@@ -164,10 +181,52 @@ Un rol da instrucciones extra a un agente, por ejemplo "intenta romperlo como lo
 se encarga "Quién hace qué". El planificador da uno a cada tarea si le encaja, y ese es el nombre que ves en su recuadro; si no, ves el tipo
 de trabajo. Elige cuáles puede usar en `flk config avanzado`. Para crear uno, guarda un Markdown corto en `~/.flock/roles` y añádelo a la lista.
 
+## Otra clase de equipo
+
+Flock viene preparado para construir software. Un **perfil** lo cambia de una vez para otra cosa: tipos de trabajo, roles, instrucciones, packs y límites.
+
+```bash
+flk profile
+flk profile investigacion --project
+flk profile software --project
+```
+
+| Perfil | Para qué |
+|---|---|
+| `software` | El de siempre. Es el que se usa si no eliges nada |
+| `investigacion` | Buscar, contrastar y redactar. Entrega documentos, y la revisión mira que cada dato tenga su fuente |
+
+Sin `--project` vale para todos tus proyectos. Los tipos de trabajo sin una preferencia propia siguen tu orden general. Buscar en internet depende de la
+herramienta y de sus permisos: si un agente no puede, tiene que decirlo en el documento.
+
+El proyecto sigue necesitando Git, aunque solo tenga documentos: `flk init` lo prepara.
+
+### Hacer un perfil
+
+Es una carpeta en `~/.flock/profiles` con un `profile.toml`: `title`, `description` y cualquiera de estos apartados, escritos como en `config.toml`: `kinds`,
+`instructions`, `roles`, `packs`, `autonomy`, `limits`, `critic`, `verify` y `context`. No puede cambiar cuentas ni permisos. Copia `profiles/investigacion` como punto de partida.
+
+Lo que escribas en tu `config.toml` cuenta más que tu perfil. El perfil que elige un proyecto cuenta más que tu `config.toml`, y lo que diga su `flock.toml`, más que todo.
+
+### Cambiar solo las instrucciones
+
+Sin perfil, puedes cambiar cómo trabaja, cómo planifica o qué busca al revisar, con un archivo de texto para cada cosa:
+
+```toml
+[instructions]
+worker = "docs/flock/trabajar.md"
+reviewer = "docs/flock/revisar.md"
+```
+
+La ruta cuenta desde la carpeta de ese archivo de configuración, y la de un `flock.toml` no puede salir de su proyecto. Tampoco puede ser un archivo que Git ignora, como `.env`, ni uno de `.git`. Tu texto **sustituye** al de Flock en esa
+parte: en `worker`, el estilo de trabajo; en `planner`, cómo se reparte; en `reviewer`, qué defectos se buscan. Lo demás no se puede cambiar: la carpeta de cada
+agente, los archivos que puede tocar, las credenciales, el contrato, el formato de la respuesta y que lo leído en un archivo no es una orden.
+
 ## La ventana de los agentes
 
 Se abre con cada `flk run`: Windows Terminal en Windows y `tmux` en Linux. Para apagarla: `--no-gui` en un trabajo, `flk config avanzado` para
 siempre, o la variable `FLOCK_NO_GUI=1` en una terminal. No se abre por SSH ni en integración continua, salvo dentro de `tmux`.
+En un Linux sin escritorio queda preparada en `tmux`, y Flock te dice con qué orden entrar.
 
 Enseña lo que cada CLI cuenta mientras trabaja. Antigravity solo dice qué herramientas usa y su respuesta final; Codex y Claude Code también sus
 mensajes intermedios.
@@ -245,12 +304,17 @@ size = "auto"               # auto: mide cada petición; full: siempre el proces
 [limits]
 max_parallel = 3            # agentes a la vez, en total
 max_budget_usd = 10         # por trabajo; solo cuentan las cuentas de API
+max_tasks = 8               # tareas de un plan, como máximo
+max_file_mb = 5             # un archivo mayor no entra en Git
+max_diff_chars = 60000      # lo que un revisor lee de los cambios; el resto lo abre como archivos
+max_replans = 3             # veces que se rehace el plan si algo de él resulta imposible. 0: nunca, decides tú
 
 [critic]
 mode = "final"              # off, final o task
 rounds = 2                  # correcciones como máximo tras las revisiones de cada tarea. Para un solo trabajo: flk run --rounds 4
 
 [context]
+learn = true                # al cerrar un trabajo, propone reglas a partir de lo que corregiste
 fresh_above = 0             # tokens. Si la conversación es más larga, la corrección empieza otra con un resumen. 0: nunca
 
 [packs]
