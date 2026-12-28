@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from flock.common import config, git
-from flock.control import engine, lessons, mail, projects
+from flock.control import lessons, mail, projects
 from flock.control.web import Hub
 from tests.helpers import TeamTest, plan, reply, task
 from tests.test_lessons import BLUE, GREEN, RULE, learns
@@ -147,13 +148,13 @@ class Combined(TeamTest):
     def test_a_proposal_survives_the_job_that_is_reopened(self):
         self.corrected(RULE)
         self.session.answer("ahora no")
-        engine.close_run(self.store, self.store.active_run(), "cancelled", "x")
+        self.enterContext(mock.patch.object(self.session, "ensure_supervisor"))
+        self.session.stop()
         self.start_engine()
         self.question("lesson")
         self.rest()
-        engine.reopen_run(self.store, self.repo, self.store.last_run())
-        run = self.store.active_run()
-        engine.merge_run(self.store, self.repo, run)
+        self.session.resume()
+        self.session.merge()
         self.assertEqual([q["kind"] for q in mail.open_questions(self.store)], ["lesson"])
 
     def test_the_panel_counts_a_proposal_while_there_is_another_job(self):
