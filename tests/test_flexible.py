@@ -274,5 +274,18 @@ class Team(TeamTest):
         self.assertEqual(self.on_branch("a.txt").strip(), long)
 
 
+class Measured(TeamTest):
+    settings = {"kinds": {"tr": "Traducir"}, "autonomy": {"level": "L3", "size": "auto"}}
+
+    def test_who_measures_a_change_knows_what_the_kinds_of_the_person_mean(self):
+        self.agents(
+            {"match": r"how much process.*tr \(Traducir\)", "reply": {"size": "small", "title": "Uno", "why": "", "kind": "tr", "touches": [], "ignore": []}},
+            {"match": "Task: cambio", "write": {"a.txt": "x"}, "reply": reply()})
+        self.session.start("traduce el título")
+        self.start_engine()
+        self.question("merge")
+        self.assertEqual(self.store.tasks(self.store.last_run()["id"])[0]["kind"], "tr")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -100,7 +100,7 @@
     "type": "string"
    },
    "minItems": 0,
-   "maxItems": 8
+   "maxItems": 12
   },
   "ambition": {
    "type": "string",

@@ -74,7 +74,8 @@ def fit(text: str, room: int) -> str:
     return text[:room].rstrip()
 
 
-def build(workspace: Path, task: dict) -> str:
+def build(workspace: Path, task: dict, *, prototype: bool = False, told: bool = False) -> str:
+    """`prototype`: a page without a build, where nothing can be installed. `told`: its prompt already has what the person added, whole."""
     design_file = workspace / "DESIGN.md"
     if not is_visual(task) or not design_file.is_file():
         return ""
@@ -83,6 +84,8 @@ def build(workspace: Path, task: dict) -> str:
     limit = SHOWCASE if re.search(r"(?m)^Ambition: showcase$", design) else LIMIT
     # Their own words go first and are never shortened. A planner's summary of them has already turned "cool" into "subtle".
     said = re.findall(r"(?m)^- The person (?:asked for|added when choosing): (.+)$", design)[:14]
+    if told:
+        said = re.findall(r"(?m)^- The person asked for: (.+)$", design)
     design = re.sub(r"(?m)^- The person (?:asked for|added when choosing): .*\n?", "", design)
     orders = "# What the person asked for, in their own words. They win over the task and over DESIGN.md\n" + "\n".join(f"- {s}" for s in said) + "\n\n" if said else ""
     chosen = (workspace / CHOSEN).is_file()
@@ -105,7 +108,7 @@ def build(workspace: Path, task: dict) -> str:
         recipes.append("sound")
     # Skills and recipes are files to open; the design itself is what the prompt carries.
     tail = "\n\n".join(filter(None, (study, command, look))) + skills.block(
-        design, recipes, workspace, composed=not chosen and taste.start(workspace, design)) + catalog.block(design, recipes, workspace)
+        design, recipes, workspace, composed=not chosen and taste.start(workspace, design)) + ("" if prototype else catalog.block(design, recipes, workspace))
     return title + fit(design_extract(design), limit - len(title) - len(tail) - 3) + "\n\n" + tail + "\n"
 
 

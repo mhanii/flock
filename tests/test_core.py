@@ -87,6 +87,74 @@ class Plans(unittest.TestCase):
         for blank in ([" "], ["sh", "-c", " "], [""]):
             self.assertIn("vacío", self.check(task("a", verify=[blank]))[1][0], blank)
 
+    def test_a_command_for_a_shell_is_found_also_when_it_comes_in_pieces(self):
+        for bad in (["cd", "web", "&&", "npm", "test"], ["npm", "test", "||", "true"], ["pytest", "2>&1"], ["cd", "web"], ["CI=1", "pytest"]):
+            self.assertIn("shell", self.check(task("a", verify=[bad]))[1][0], bad)
+        for good in (["pytest", "-k", "a or b"], ["python", "-c", "print(1 > 0); x = 2"], ["grep", "a|b", "x.py"], ["npm", "--prefix", "web", "test"]):
+            self.assertEqual(self.check(task("a", verify=[good]))[0]["tasks"][0]["verify"], [good])
+
+    def test_what_can_be_repaired_does_not_ask_the_planner_again(self):
+        raw = task(" ", what="Do it", after=["dos", "dos", " dos "], role="QA", packs=["Frontend", "frontend"])
+        lazy = {k: v for k, v in task("Dos").items() if k not in ("role", "packs", "preview", "difficulty")} | {"id": 2, "acceptance": ["", "ok"]}
+        fixed, errors, _ = plans.check({**plan({**raw, "title": ""}, lazy), "interfaces": [" "], "questions": [""], "notes": "x"}, roles={"qa"}, packs={"frontend"})
+        self.assertEqual(errors, [])
+        one, two = fixed["tasks"]
+        self.assertEqual((one["title"], one["depends_on"], one["role"], one["packs"]), ("Do it", ["dos"], "qa", ["frontend"]))
+        self.assertEqual((two["difficulty"], two["acceptance"]), ("normal", ["ok"]))
+        self.assertEqual((fixed["interfaces"], fixed["questions"]), ([], []), "a blank question would stop the job to ask nothing")
+        long = "la-misma-clave-larguisima-de-una-tarea-"
+        keys = [t["key"] for t in self.check(task(long + "uno", scope=["a"]), task(long + "dos", scope=["b"], after=[long + "uno"]))[0]["tasks"]]
+        self.assertEqual(len(set(keys)), 2)
+        self.assertLessEqual(max(map(len, keys)), 32)
+        self.assertIn("unique", self.check(task("a"), task("a"))[1][0])
+        self.assertIn("empty", self.check({**task("a"), "what": " ", "title": ""})[1][0])
+
+    def test_what_is_taken_from_the_plan_is_said(self):
+        notes = " ".join(self.check(task("a", role="chef", packs=["lean"]))[2])
+        self.assertIn("chef", notes)
+        self.assertIn("lean", notes)
+
+    def test_how_to_open_a_page_is_made_usable(self):
+        def opened(command, url):
+            fixed, errors, notes = self.check({**task("a"), "preview": {"command": command, "url": url, "routes": ["/"]}})
+            self.assertEqual(errors, [])
+            return fixed["tasks"][0]["preview"] and (fixed["tasks"][0]["preview"]["command"], fixed["tasks"][0]["preview"]["url"]), notes
+        npm = ["npm", "run", "dev", "--", "--port", "{port}"]
+        self.assertEqual(opened([" ".join(npm)], "http://localhost:{port}")[0], (npm, "http://localhost:{port}"))
+        self.assertEqual(opened(npm, "http://localhost:3000/app")[0], (npm, "http://localhost:{port}/app"))
+        self.assertEqual(opened(["python", "-m", "http.server", "8000"], "http://127.0.0.1:8000")[0],
+                         (["python", "-m", "http.server", "{port}"], "http://127.0.0.1:{port}"))
+        own = (["node", "server.js"], "http://localhost:3000")  # It may be the only port that it knows.
+        self.assertEqual(opened(*own)[0], own)
+        found, notes = opened(["cd web && npm run dev"], "http://localhost:{port}")
+        self.assertIsNone(found)
+        self.assertIn("shell", notes[0])
+
+    def test_who_only_reads_neither_waits_for_the_others_nor_makes_them_wait(self):
+        tasks = task("a", scope=["src"]), {**task("mira", role="qa", verify=[["pytest"]]), "scope": []}, task("b", scope=["docs"])
+        fixed, _, notes = plans.check(plan(*tasks), roles={"qa"}, packs=set(), readers={"qa"})
+        self.assertEqual([t["depends_on"] for t in fixed["tasks"]], [[], [], []])
+        self.assertEqual(fixed["tasks"][1]["verify"], [], "nobody would run it, and later it would fail as if it were of another task")
+        self.assertEqual(len(notes), 1)
+
+    def test_the_test_that_a_task_must_pass_is_in_its_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "old_test.py").write_text("")
+
+            def scopes(*tasks):
+                return [t["scope"] for t in plans.check(plan(*tasks), roles=set(), packs=set(), tree=Path(tmp))[0]["tasks"]]
+            self.assertEqual(scopes(task("a", scope=["src"], verify=[["pytest", "tests/test_a.py::test_x"], ["python", "-m", "unittest", "tests.test_b"]])),
+                             [["src", "tests/test_a.py", "tests/test_b.py"]])
+            self.assertEqual(scopes(task("a", scope=["src"], verify=[["pytest", "old_test.py"], ["python", "-m", "json.tool", "src/x.json"], ["node", "/tmp/x.js"]])), [["src"]])
+            self.assertEqual(scopes(task("a", scope=["src"], verify=[["pytest", "tests/test_a.py"]]), task("b", scope=["tests"]))[0], ["src"], "it is somebody else's")
+            self.assertEqual(scopes(task("a", verify=[["pytest", "tests/test_a.py"]])), [[]])
+
+    def test_a_program_that_is_not_here_goes_back_once(self):
+        one = plan(task("a", verify=[["no-such-program", "x"], ["python", "x.py"], ["./run.sh"]]))
+        self.assertIn("no-such-program", plans.check(one, roles=set(), packs=set(), here=True)[1][0])
+        self.assertIn("no-such-program", plans.check(one, roles=set(), packs=set(), here=True, insists=True)[2][0])
+        self.assertEqual(plans.check(one, roles=set(), packs=set())[1:], ([], []))
+
 
 class Guards(unittest.TestCase):
     def test_secrets(self):
@@ -121,6 +189,11 @@ class Logs(unittest.TestCase):
         text = compact.compact(raw, max_lines=40, max_chars=2000)
         self.assertIn("boom", text)
         self.assertLessEqual(len(text), 2000)
+
+    def test_errors_without_the_word_error_are_kept(self):
+        noise = [f"line {n}" for n in range(300)]
+        for said in ("./main.go:3:2: undefined: foo", "thread 'main' panicked at src/main.rs:2:5:"):
+            self.assertIn(said, compact.compact("\n".join([*noise[:150], said, *noise[150:]])))
 
     def test_fingerprint_ignores_noise_but_not_the_error(self):
         a = "FAILED test_a in 1.23s at 0xabc\nAssertionError: x"
@@ -397,6 +470,46 @@ class Adapters(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 6)
 
 
+class Reading(unittest.TestCase):
+    """What models really write around the answer they were asked for."""
+    ANSWER = {"status": "waiting", "summary": "falta {x}", "question": None, "messages": [], "preview": None}
+
+    def read(self, *said, name="worker_reply"):
+        return schema.pick(list(reversed(said)), name)
+
+    def test_the_answer_is_found_among_other_objects(self):
+        text = json.dumps(self.ANSWER)
+        for case in (text, f"```json\n{text}\n```", f"{text}\n\nThe endpoint returns {{\"id\": 1}}.", f"{text}\n{{}}", f"{{\"id\": 1}}\n{text}",
+                     f"{text}\n{json.dumps(schema.load('worker_reply'))}", json.dumps({"result": self.ANSWER}), json.dumps([self.ANSWER]),
+                     json.dumps(self.ANSWER, indent=1)[:-2] + ",\n}"):
+            self.assertEqual(self.read(case), self.ANSWER, case[:80])
+        self.assertEqual(self.read(text, "Done. The function returns {a}."), self.ANSWER, "it said goodbye after answering")
+        self.assertEqual(self.read(text.replace("falta ", "falta\n"))["summary"], "falta\n{x}")
+        self.assertEqual(self.read(json.dumps({**self.ANSWER, "status": "done"}), text), self.ANSWER, "the last one counts")
+
+    def test_a_piece_of_a_cut_answer_is_not_the_answer(self):
+        cut = json.dumps({**self.ANSWER, "messages": [{"to": "b", "type": "fyi", "text": "t"}]})[:-20]
+        self.assertIsNone(self.read(cut))
+
+    def test_a_wrong_plan_is_the_one_that_is_corrected(self):
+        found = self.read('{"summary": "s", "tasks": []}\nFor example: {"id": 1}', name="plan")
+        self.assertEqual(found["summary"], "s")
+
+    def test_every_cli(self):
+        text = json.dumps(self.ANSWER)
+        for kind, event in (("codex", lambda t: {"type": "item.completed", "item": {"type": "agent_message", "text": t}}),
+                            ("claude", lambda t: {"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}}),
+                            ("grok", lambda t: {"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}}),
+                            ("opencode", lambda t: {"type": "text", "part": {"type": "text", "text": t}}),
+                            ("copilot", lambda t: {"type": "assistant.message", "data": {"content": t}})):
+            parser = streams.PARSERS[kind]()
+            for said in ("I start.", text, "Everything is ready."):
+                parser.feed(json.dumps(event(said)))
+            out = parser.finish()
+            self.assertEqual((out.text, invoke._answer(out, "worker_reply")), ("Everything is ready.", self.ANSWER), kind)
+        self.assertEqual(invoke._answer(streams.Parsed(text=text, structured={}), "worker_reply"), self.ANSWER)
+
+
 class Contracts(unittest.TestCase):
     def test_config_round_trip(self):
         data = {"permissions": "auto", "accounts": {"a b": {"tool": "x", "env": {"H": "~/.x"}, "windows": [{"name": "s", "hours": 5}]}},
@@ -426,8 +539,13 @@ class Contracts(unittest.TestCase):
         self.assertEqual(one.split(context.DELIMITER)[0], two.split(context.DELIMITER)[0])
 
     def test_schemas_for_models_are_strict(self):
+        known = {"$schema", "title", "type", "enum", "const", "properties", "required", "additionalProperties", "items", "minItems", "maxItems",
+                 "minLength", "maxLength", "pattern", "minimum", "maximum"}
+
         def walk(node):
             if isinstance(node, dict):
+                if "type" in node and not isinstance(node["type"], dict):
+                    self.assertLessEqual(node.keys(), known, "our own validator would pass over it")
                 if "properties" in node:
                     self.assertEqual(set(node["required"]), set(node["properties"]))
                     self.assertIs(node["additionalProperties"], False)
@@ -436,8 +554,11 @@ class Contracts(unittest.TestCase):
             elif isinstance(node, list):
                 for child in node:
                     walk(child)
-        for name in ("plan", "worker_reply", "review", "lessons"):
-            walk(schema.load(name))
+        with tempfile.TemporaryDirectory() as tmp:
+            own = [schema.adapted(name, Path(tmp), ["general", "research"], 30) for name in ("plan", "size")]
+            packs = [str(f) for f in (paths.DATA / "packs").glob("*/*.schema.json")]
+            for name in ("plan", "worker_reply", "review", "lessons", "size", *own, *packs):
+                walk(schema.load(name))
 
     def test_verify_commands_never_use_a_shell(self):
         self.assertEqual(commands.normalize(["npm run test"]), ["npm", "run", "test"])

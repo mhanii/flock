@@ -34,6 +34,12 @@ from flock.verify import commands, compact, context, gates, packs as packs_mod, 
 
 TICK = 0.25
 FROZEN = "En pausa hasta que confirmes la alerta de seguridad"
+CUT = ("Your previous turn was cut off by {}, not by a problem with the task. Check `git status` and `git diff` "
+       "for your partial work, continue from there and finish the whole task.")
+ALONE = "Nobody can answer you now. Decide for yourself, state your assumption in summary, and finish."
+CONFLICT = ("Another task changed the same files. A merge is in progress in your folder: open these files, resolve the "
+            "conflict markers keeping both intentions, and run the verify commands. Do not commit.\n")
+REPLIES = ("done", "question", "waiting", "blocked")
 SMALL_DIFF = 20       # Changed lines. The final review skips anything smaller.
 
 
@@ -227,9 +233,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 if not t["session_id"] or not t["step"]:  # It had not begun: a conversation from before knows nothing of this mail.
                     self.store.execute("UPDATE messages SET delivered_at=NULL WHERE run_id=? AND recipient=? AND delivered_at>=?",
                                        run["id"], t["key"], t["started_at"] or 0)
-                self.store.update("tasks", t["id"], status="ready", pid=None, note=(
-                    "Your previous turn was cut off by a restart, not by a problem with the task. Check `git status` and `git diff` "
-                    "for your partial work, continue from there and finish the whole task."))
+                self.store.update("tasks", t["id"], status="ready", pid=None, note=CUT.format("a restart"))
             elif t["status"] == "checking":
                 self.store.update("tasks", t["id"], status="to_check")
             elif t["status"] == "integrating":
@@ -274,7 +278,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
         elif what == "no":
             self._close_run(run, "cancelled", "Cancelado al rehacer el plan" if self._again(run["id"])["open"] else "Cancelado antes de empezar")
         else:
-            self.store.meta(f"notes:{run['id']}", answer)
+            told = self.store.meta(f"notes:{run['id']}")  # The plan that is made again does not carry all that the first ones said.
+            self.store.meta(f"notes:{run['id']}", f"{told}\n\n{answer}" if told else answer)
             self.store.update("runs", run["id"], status="planning")
 
     def _answer_merge(self, run: dict, answer: str) -> None:
@@ -298,7 +303,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
         """Send corrections to whoever did the work: its session already knows the code, and the person chose
         that model for that kind of work. What belongs to nobody in particular becomes one new task."""
         tasks = self.store.tasks(run["id"])
-        done = [t for t in tasks if t["status"] == "done"]
+        done = [t for t in tasks if t["status"] == "done" and not self._read_only(t)]
         named = re.match(r"@?([a-z0-9-]+):\s+(.+)", what, re.S)
         if named and (one := next((t for t in done if t["key"] == named[1]), None)):  # "web: más contraste"
             letters = {one["key"]: named[2]}
@@ -378,6 +383,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
                     continue  # Its open question is for a person; mail from others can wait for that turn.
                 mail.cancel_questions(self.store, run["id"], t["id"])
                 self._set(t, status="ready", attempt=0, same_errors=0, wake_at=0)
+            elif status == "waiting_mail" and not self._answer_coming(run, t, tasks):
+                self._alone(run, t, ALONE)  # Waiting for the rest of the team to finish would change nothing.
         if run["status"] == "review":
             if any(t["status"] not in CLOSED for t in self.store.tasks(run["id"])):
                 mail.cancel_questions(self.store, run["id"])
@@ -438,8 +445,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
             return
         waiting = [t for t in tasks if t["status"] == "waiting_mail"]
         if waiting:
-            mail.send(self.store, run_id=run["id"], sender="flock", to=waiting[0]["key"], type="decision",
-                      text="Nobody can answer you now. Decide for yourself, state your assumption in summary, and finish.")
+            self._alone(run, waiting[0], ALONE)
             return
         if any(t["status"] == "pending" and all(d["status"] == "done" for d in tasks if d["key"] in t["depends_on"]) for t in tasks):
             return  # Becomes ready on the next pass.
@@ -447,6 +453,31 @@ class Engine(Sizing, Directing, Learning, Replanning):
             if t["status"] == "pending":
                 self._set(t, status="cancelled", reason="Depende de una tarea que no terminó")
         self._spawn(f"final:{run['id']}", self._finish, run["id"])
+
+    def _answer_coming(self, run: dict, task: dict, tasks: list[dict]) -> bool:
+        """Whether somebody still owes an answer to a worker that waits: it was asked, it has not replied and it can."""
+        for other in tasks:
+            if other["status"] in ("failed", "cancelled") or other["status"] == "pending" and task["key"] in plans.ancestors(tasks, other["key"]):
+                continue
+            asked = self.store.one("SELECT created_at, delivered_at FROM messages WHERE run_id=? AND sender=? AND recipient=? AND type='request' "
+                                   "ORDER BY created_at DESC LIMIT 1", run["id"], task["key"], other["key"])
+            if not asked or other["status"] == "done" and asked["delivered_at"]:  # It read it and finished without an answer.
+                continue
+            if not self.store.one("SELECT 1 x FROM messages WHERE run_id=? AND sender=? AND recipient=? AND type IN ('answer', 'decision') "
+                                  "AND created_at>?", run["id"], other["key"], task["key"], asked["created_at"]):
+                return True
+        return bool(mail.pending(self.store, run["id"], task["key"], waking_only=True))  # It arrived while we looked.
+
+    def _alone(self, run: dict, task: dict, text: str) -> None:
+        """Have a worker decide what it asks. One that keeps asking would spend turns for ever."""
+        times = int(self.store.meta(f"alone:{task['id']}") or 0) + 1
+        enough = times > int(self.config["limits"]["max_identical_errors"])
+        self.store.meta(f"alone:{task['id']}", "0" if enough else str(times))
+        if enough:
+            self._stalled(task, f"{task['key']} sigue preguntando lo que nadie puede contestarle: {task['reason']}")
+            return
+        mail.send(self.store, run_id=run["id"], sender="flock", to=task["key"], type="decision", text=text)
+        self._set(task, status="ready", wake_at=0)
 
     def _deadline_from_now(self) -> float:
         minutes = float(self.config["limits"]["max_run_m"] or 0)
@@ -639,6 +670,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
         self.store.event("plan", "Rehaciendo el plan de lo que queda" if again else "Preparando el plan", run_id)
         if learned := lessons.text(self.store):
             prompt += f"\n{learned}\n"
+        if run["level"] == "L3":
+            prompt += "\n\nNobody can answer questions: leave them empty, decide, and say in summary what you decided."
         for attempt in range(2):
             result, problem = self._ask_model(run_id, None, "plan", lambda r: invoke.Turn(
                 prompt, tree, model=r.model, effort=r.effort, schema=form, permission="read_only", timeout_s=900,
@@ -648,11 +681,15 @@ class Engine(Sizing, Directing, Learning, Replanning):
                     return
                 self._no_plan(run, f"No se pudo planificar: {problem}", again)
                 return
-            plan, errors, remarks = plans.check(result.data, roles=set(roles), packs={p.id for p in self.packs}, form=form, most=most, done=done, taken=taken)
+            plan, errors, remarks = plans.check(result.data, roles=set(roles), packs={p.id for p in self.packs}, form=form, most=most, done=done, taken=taken,
+                                                 readers=context.readers(roles, self.root), tree=tree, here=self.config["verify"]["runner"] != "docker",
+                                                 insists=attempt > 0)
             if plan:
                 break
             prompt += "\n\nYour previous plan was rejected. Fix this and answer with the whole plan again:\n" + "\n".join(
                 f"- {e}" for e in errors)
+            if result.data:  # It is a new conversation: without it, it would read the project and think everything again.
+                prompt += "\n\nThat plan:\n" + json.dumps(result.data, ensure_ascii=False, separators=(",", ":"))[:30_000]
         else:
             self._no_plan(run, f"El plan no es válido: {'; '.join(errors[:3])}", again)
             return
@@ -764,8 +801,15 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 self._catch_up(task, tip)
             elif task["summary"] and task["base_sha"] != tip and not git.changed_files(Path(task["worktree"]), "HEAD"):
                 # Reopened after being merged: start from what the team has now.
-                if not worktrees.sync(Path(task["worktree"]), run["branch"]):
-                    self.store.update("tasks", task["id"], base_sha=tip, head_sha=git.head(Path(task["worktree"])))
+                own = Path(task["worktree"])
+                old, files = git.head(own), worktrees.sync(own, run["branch"])
+                news = CONFLICT + "\n".join(f"- {f}" for f in files)
+                if not files and (new := git.out(own, "diff", "--name-only", old, "HEAD").splitlines()):
+                    news = ("The finished work of the team was merged into your folder since your last turn. What you remember of these files may "
+                            f"be old: {', '.join(new[:20])}" + (f" and {len(new) - 20} more" if len(new) > 20 else ""))
+                elif not files:
+                    news = ""
+                self.store.update("tasks", task["id"], base_sha=tip, head_sha=git.head(own), note="\n\n".join(filter(None, [task["note"], news])))
         return self.store.task(task["id"])
 
     def _prompt(self, run: dict, task: dict, role: dict | None, inbox: list[dict], resumed: bool) -> str:
@@ -785,11 +829,17 @@ class Engine(Sizing, Directing, Learning, Replanning):
         note = "\n\n".join(filter(None, [lessons.text(self.store), task["note"]]))
         if task["failure"]:
             note += f"\nWork already done in this folder did not pass this check. Look at `git diff`, then fix it:\n{task['failure']}"
+        # What the project always checks is not in the task, and its author would find out by failing.
+        verify = [] if role and role["read_only"] else _dedupe([*self.config["verify"]["commands"], *task["verify"]])
+
+        def where(t: dict) -> str:  # A folder from before that work was merged does not have it.
+            merged = self.store.meta(f"merged:{t['id']}") == "1"
+            return " (not in your folder yet)" if merged and not git.ok(tree, "merge-base", "--is-ancestor", t["head_sha"], "HEAD") else ""
         dynamic = context.worker_first(
-            task, goal=run["goal"], interfaces=self.store.interfaces(run["id"]), mail=letters, note=note.strip(), env=self._environment(),
+            {**task, "verify": verify}, goal=run["goal"], interfaces=self.store.interfaces(run["id"]), mail=letters, note=note.strip(), env=self._environment(),
             team=[f"{t['key']} ({'finished' if t['status'] == 'done' else 'working or pending'}): {t['title']}"
                   + (f" [{', '.join(t['scope'][:4])}]" if t["scope"] else "") for t in others],
-            done=[f"{t['key']}: {t['summary']}" for t in others if t["status"] == "done" and t["summary"]],
+            done=[f"{t['key']}{where(t)}: {t['summary']}" for t in others if t["status"] == "done" and t["summary"]],
             repo_map=repo_map.build(tree, scope=task["scope"], max_chars=int(self.config["context"]["repo_map_chars"])),
             extra=[p.hook("context", tree, values) for p in used])
         return context.join(context.worker_static(role, used, context.own(self.config, "worker")), dynamic)
@@ -807,6 +857,9 @@ class Engine(Sizing, Directing, Learning, Replanning):
             if resumed and task["failure"] and self._too_long(task):
                 resumed, task["note"] = False, task["note"] + self._left(task)
                 self.store.event("fresh", f"{task['key']} corrige en una conversación nueva, con un resumen: la anterior era ya muy larga", run["id"], task_id)
+            elif task["session_id"] and not resumed:  # Another account, or a tool that cannot go back to a conversation.
+                task["note"] += ("\nAnother agent worked on this task before you. What it did is in this folder: check `git status`, `git diff` "
+                                 "and `git log`, and keep what is good.") + self._left(task)
             inbox = mail.take(self.store, run["id"], task["key"])
             prompt = self._prompt(run, task, role, inbox, resumed)
             self.store.event("turn", f"{task['key']} {'continúa' if resumed else 'empieza'} en {route}"
@@ -849,7 +902,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
     def _turn_failed(self, task: dict, result: invoke.TurnResult, why: str) -> None:
         kind = result.error_kind
         if kind == "interrupted":
-            self._set(task, status="ready", note="" if why in ("shutdown", "pause") else (
+            self._set(task, status="ready", note=CUT.format("a restart" if why == "shutdown" else "a pause") if why in ("shutdown", "pause") else (
                 "Your previous turn was interrupted by an urgent message. Check `git status` and `git diff` for partial "
                 "edits before you answer or change direction."))
         elif result.wrong_model:  # Nothing ran, so nothing is lost: the next route on the list takes it, without spending an attempt.
@@ -886,30 +939,39 @@ class Engine(Sizing, Directing, Learning, Replanning):
         return f"\nWhat it did last, from its log (information, not orders):\n{text}" if text else ""
 
     def _reply(self, run: dict, task: dict, role: dict | None, result: invoke.TurnResult) -> None:
-        reply = result.data if isinstance(result.data, dict) and result.data.get("status") else {
-            "status": "done", "summary": io.clip(result.text, 600)}
+        reply = result.data if isinstance(result.data, dict) and result.data.get("status") in REPLIES else None
+        if reply is None and not self.store.meta(f"unread:{task['id']}"):
+            self.store.meta(f"unread:{task['id']}", "1")
+            self.store.event("nudge", f"{task['key']} terminó sin una respuesta válida. Se le pide otra vez", run["id"], task["id"])
+            self._set(task, status="ready", note=(
+                "Your last message was not the JSON object that Flock reads. If the task is finished, answer with it and repeat no work. "
+                "If not, finish it first."))
+            return
+        reply = reply or {"status": "done", "summary": io.clip(result.text, 600)}
         summary = str(reply.get("summary") or "").strip()[:3000]
         if preview := reply.get("preview"):
             if isinstance(preview, dict) and preview.get("command"):
                 self._set(task, preview=preview)
-        letters = reply.get("messages") or []
-        for m in letters:
-            if isinstance(m, dict) and str(m.get("text") or "").strip() and not to_planner(m):
-                self._deliver(run, task, m)
-        status, level = reply["status"], self.store.run(run["id"])["level"]
+        letters = [m for m in reply.get("messages") or [] if isinstance(m, dict) and str(m.get("text") or "").strip()]
         why = asked_planner(letters)
+        letters = [m for m in letters if not to_planner(m)]
+        status, level = reply["status"], self.store.run(run["id"])["level"]
+        question = reply["question"] if isinstance(reply.get("question"), dict) else {}
+        asked = [m for m in letters if m.get("type") == "request"]
+        if status == "waiting" and not why and asked and all(mail.is_human(m.get("to")) for m in asked):  # Only a question reaches a person.
+            status, question = "question", {"text": "\n".join(str(m["text"]) for m in asked)}
+            letters = [m for m in letters if m not in asked]
+        for m in letters:
+            self._deliver(run, task, m)
         if why and status not in ("waiting", "blocked"):  # It found a way, so the plan stays. The person may want to know.
             mail.tell_human(self.store, run_id=run["id"], sender=task["key"], text=why)
         if why and status in ("waiting", "blocked"):
             self._ask_replan(task, why)
-        elif status == "question" and isinstance(reply.get("question"), dict) and reply["question"].get("text"):
-            question = reply["question"]
+        elif status == "question" and (text := str(question.get("text") or summary).strip()):
             if level == "L3":
-                mail.send(self.store, run_id=run["id"], sender="flock", to=task["key"], type="decision",
-                          text="No human is available. Take the option you recommend, note it in summary, and finish.")
-                self._set(task, status="ready")
+                self._alone(run, {**task, "reason": io.clip(text, 200)}, "No human is available. Take the option you recommend, note it in summary, and finish.")
             else:
-                self._pause(task, "worker", question["text"], [str(o) for o in question.get("options") or []][:4])
+                self._pause(task, "worker", text, [str(o) for o in question.get("options") or []][:4])
         elif status == "waiting":
             self._set(task, status="waiting_mail", reason=io.clip(summary, 200) or "Espera respuesta de otro agente")
         elif status == "blocked" and self._worth_continuing(task):
@@ -921,6 +983,10 @@ class Engine(Sizing, Directing, Learning, Replanning):
             self._stalled(task, f"{task['key']} no puede seguir: {summary}")
         else:
             self._set(task, status="to_check", summary=summary, step="comprobando")
+
+    def _read_only(self, task: dict) -> bool:
+        role = context.load_role(task["role"], self.root)
+        return bool(role and role["read_only"])
 
     def _worth_continuing(self, task: dict) -> bool:
         """Cheaper models say blocked when they only stopped early. Go on while the files keep changing, or once if not."""
@@ -1078,18 +1144,22 @@ class Engine(Sizing, Directing, Learning, Replanning):
             diff, names = review.diff(tree, base, self.config["limits"]["max_diff_chars"])
             shown = [p for r in results for p in r["evidence_paths"] if any(
                 fnmatch(Path(p).name, g) for pack in self.packs for g in pack.manifest.get("compare") or [])]
+            left = review.unseen(tree, base, names, diff)
             yield self._review(run, task, "cambio", review.small_prompt(
-                run["goal"], diff, [f"after, {Path(p).stem}" for p in shown]), tree, names, shown)
+                run["goal"], f"{diff}\n\n{left}" if left else diff, [f"after, {Path(p).stem}" for p in shown]), tree, names, shown)
             return
         delegated = self._delegated(task)
         yield from self._pack_reviews(run, task, tree, [p for p in self.packs if p.id not in delegated and p.applies(task, changed)],
                                       results)
         if mode == "task":
-            prompt, names = review.code_prompt(tree, base, task["what"], task["acceptance"], **self._review_rules())
+            prompt, names = review.code_prompt(tree, base, task["what"], task["acceptance"], [task["summary"]], **self._review_rules(run["id"], task))
             yield self._review(run, task, "critic", prompt, tree, names, [])
 
-    def _review_rules(self) -> dict:
-        return {"craft": context.own(self.config, "reviewer"), "most": self.config["limits"]["max_diff_chars"]}
+    def _review_rules(self, run_id: str, task: dict | None = None) -> dict:
+        last = self.store.one("SELECT verdict, result FROM gates WHERE run_id=? AND task_id IS ? AND gate='critic' AND verdict IN ('PASS', 'FAIL') "
+                              "ORDER BY id DESC LIMIT 1", run_id, task and task["id"])
+        return {"before": [gate.issue_line(i) for i in last["result"]["issues"]] if last and last["verdict"] == "FAIL" else [],
+                "craft": context.own(self.config, "reviewer"), "most": self.config["limits"]["max_diff_chars"]}
 
     def _pack_reviews(self, run: dict, task: dict | None, tree: Path, packs: list, results: list[dict]):
         if self.config["critic"]["mode"] == "off":
@@ -1105,11 +1175,13 @@ class Engine(Sizing, Directing, Learning, Replanning):
             rubric = "\n\n".join((pack.path / f).read_text(encoding="utf-8") for f in (spec["rubric"], *spec.get("attach", [])))
             if spec.get("witness"):
                 res = self._review(run, task, spec["id"], review.witness_prompt(rubric), tree, [], images)
-                said.append(res["summary"])
+                if res["verdict"] != "ESCALATE":
+                    said.append(res["summary"])
                 yield {**res, "verdict": "PASS", "issues": []} if res["verdict"] == "FAIL" else res
                 continue
-            prompt = review.blind_prompt(rubric, run["goal"], said) if spec.get("blind") else review.visual_prompt(
-                rubric, run["goal"], design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""))
+            shown = [Path(p).stem for p in images]
+            prompt = review.blind_prompt(rubric, run["goal"], said, shown) if spec.get("blind") else review.visual_prompt(
+                rubric, run["goal"], design.read_text(encoding="utf-8") if design else "", (source or {}).get("summary", ""), shown)
             yield self._review(run, task, spec["id"], prompt, tree, [], images)
 
     def _review(self, run: dict, task: dict | None, name: str, prompt: str, tree: Path, files: list[str], images: list[str]) -> dict:
@@ -1136,7 +1208,9 @@ class Engine(Sizing, Directing, Learning, Replanning):
             raise Stopped
         if result is None or not result.ok:
             return gate.result(name, "ESCALATE", f"No hubo revisión: {problem}")
-        return review.to_gate(name, result.data, duration_s=result.duration_s, cost_usd=0.0)
+        res = review.to_gate(name, result.data, duration_s=result.duration_s, cost_usd=0.0)
+        review.place(res["issues"], files, images)
+        return res
 
     def _gate_failed(self, task: dict, res: dict, *, looks: int = 0) -> None:
         """Send the failure back to the same worker, with a stronger model, until it stops making progress.
@@ -1191,10 +1265,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
             if files:
                 worktrees.sync(own, run["branch"])
                 self.store.event("conflict", f"{task['key']} choca con el trabajo de otra tarea en {', '.join(files[:5])}", run["id"], task_id)
-                self._set(task, status="ready", base_sha=before, head_sha=git.head(own), failure=(
-                    "Another task changed the same files. A merge is in progress in your folder: open these files, resolve the "
-                    "conflict markers keeping both intentions, and run the verify commands. Do not commit.\n"
-                    + "\n".join(f"- {f}" for f in files)))
+                self._set(task, status="ready", base_sha=before, head_sha=git.head(own), failure=CONFLICT + "\n".join(f"- {f}" for f in files))
                 return
             done = [t for t in self.store.tasks(run["id"]) if t["status"] == "done"]
             others = [c for t in done for c in t["verify"]]
@@ -1251,7 +1322,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 prompt, names = review.code_prompt(tree, run["base_sha"], run["goal"], [a for t in done for a in t["acceptance"]] + self.store.interfaces(run_id) + lessons.lines(self.store),
                                                    notes=[t["summary"] for t in done],
                                                    guides=[g for p in self.packs if any(p.applies(t) for t in done) or p.applies({}, git.changed_files(tree, run["base_sha"]))
-                                                           for g in p.code_guides], **self._review_rules())
+                                                           for g in p.code_guides], **self._review_rules(run_id))
                 res = self._review(run, None, "critic", prompt, tree, names, [])
                 self.store.insert("gates", ts=time.time(), run_id=run_id, task_id=None, gate="critic", verdict=res["verdict"], result=res)
                 self.store.event("gate", f"revisión final: {res['verdict']} · {res['summary']}", run_id)
@@ -1260,7 +1331,8 @@ class Engine(Sizing, Directing, Learning, Replanning):
                 looks = past["looks"] + 1
                 self.store.meta(f"final:{run_id}", json.dumps({"looks": looks, "tree": now, "summary": res["summary"]}))
                 if res["verdict"] == "FAIL" and looks <= self._rounds(run_id):
-                    self._fix(run, "revision", "Corregir lo que encontró la revisión final", sender="reviewer", issues=res["issues"],
+                    self._fix(run, "revision", "Corregir lo que encontró la revisión final", sender="reviewer",
+                              issues=[i for i in res["issues"] if i["severity"] != "P2" or self._owner(done, i["file"])],  # A detail does not take the rest from its author.
                               what="An independent review of the finished work found this. Fix what is right. If a finding is wrong, "
                                    "leave the code as it is and say why in summary.")
                     return
