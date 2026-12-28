@@ -174,6 +174,15 @@ class Settings(unittest.TestCase):
         for bad in ("max_tasks = 0", 'max_tasks = "8"', "max_tasks = true", "max_diff_chars = 5", "max_file_mb = 0"):
             self.refuses(f"[limits]\n{bad}\n", "limits.max_")
 
+    def test_a_bigger_file_is_still_searched_for_keys(self):
+        """The search has its own limit, and what it leaves out must not get into Git."""
+        git.run(self.root, *git.identity(self.root), "commit", "--allow-empty", "-q", "-m", "inicio")
+        text = "palabra " * 400_000 + "\nk = gh" + "p_" + "A1b2" * 9 + "\n"
+        (self.root / "big.txt").write_text(text, encoding="utf-16")
+        self.assertGreater((self.root / "big.txt").stat().st_size, 6_000_000)
+        found = gates.guard(self.root, git.head(self.root), {}, ["big.txt"], 10)
+        self.assertEqual((found["verdict"], [i["rule"] for i in found["issues"]]), ("ABORT", ["guard.secret"]))
+
     # ------------------------------------------------------------ profiles
     def test_the_profiles_that_come_with_flock_work(self):
         self.assertEqual(set(config.profiles()), {"software", "investigacion"})

@@ -207,8 +207,10 @@ class Engine(Sizing, Directing, Learning, Replanning):
 
     def recover(self) -> None:
         """Pick up where a previous supervisor left off."""
-        for chat in self.store.all("SELECT id FROM chats WHERE ended_at IS NULL"):
-            self.store.close_chat(chat["id"], "interrupted")
+        learning = any(key.startswith("learn:") for key in self.jobs)  # It goes on while the next job begins.
+        for chat in self.store.all("SELECT id, kind FROM chats WHERE ended_at IS NULL"):
+            if not (learning and chat["kind"] == "learn"):
+                self.store.close_chat(chat["id"], "interrupted")
         run = self.store.active_run()
         if not run:
             return
@@ -1376,7 +1378,7 @@ def close_run(store: Store, run: dict, status: str, summary: str) -> None:
         if status == "cancelled":  # What `reopen` needs to undo it.
             store.meta(f"before:{run['id']}", json.dumps({
                 "status": store.meta(f"paused:{run['id']}") if run["status"] == "paused" else run["status"],
-                "tasks": {t["id"]: t["status"] for t in store.tasks(run["id"])}, "questions": [q["id"] for q in mail.open_questions(store, run["id"])]}))
+                "tasks": {t["id"]: t["status"] for t in store.tasks(run["id"])}, "questions": [q["id"] for q in mail.open_questions(store, run["id"]) if q["kind"] != lessons.KIND]}))
         store.update("runs", run["id"], status=status, summary=summary, finished_at=time.time())
         mail.cancel_questions(store, run["id"], alerts=True)
         for t in store.tasks(run["id"]):

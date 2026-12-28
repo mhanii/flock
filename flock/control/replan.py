@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import time
 
 from flock.common import config as cfg, git, io
 from flock.control import mail, size as sizes
@@ -158,6 +159,8 @@ class Replanning:
             mail.cancel_questions(self.store, run_id, task["id"])
             self.store.update("tasks", task["id"], **{f: spec[f] for f in SPEC}, status="pending", reason="", wake_at=0, attempt=0, same_errors=0,
                               fingerprint="", scope_strikes=0, **({"failure": ""} if changed else {}), **({"note": ""} if task["session_id"] else {}))
+            if changed:
+                self.store.meta(f"respecified:{task['id']}", str(time.time()))
             if task["worktree"]:
                 self.store.meta(f"stale:{task['id']}", "1")
         for key in now["asked"].keys() & done.keys():  # It was correcting something already merged.

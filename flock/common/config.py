@@ -243,17 +243,17 @@ def _validate_kinds(found) -> list[str]:
 
 def validate(config: dict) -> list[str]:
     out = _validate_kinds(config["kinds"])
+    out += [f"{name} es una tabla: escribe [{name}]" for name, default in DEFAULTS.items()
+            if name != "kinds" and isinstance(default, dict) and not isinstance(config[name], dict)]
     if out:
         return out  # The rest speaks of them.
-    if wrong := [name for name, usual in DEFAULTS.items() if isinstance(usual, dict) and not isinstance(config[name], dict)]:
-        return [f"{name} es una tabla: escribe [{name}]" for name in wrong]
+    out = [f"{name}.{key} debe ser un número" for name in ("quota", "limits") for key, default in DEFAULTS[name].items()
+           if type(default) in (int, float) and type(config[name][key]) not in (int, float)]
+    if out:
+        return out
     if not isinstance(config["instructions"], dict) or set(config["instructions"]) != set(DEFAULTS["instructions"]) or not all(
             isinstance(v, str) for v in config["instructions"].values()):
         out.append("instructions solo tiene worker, planner y reviewer, cada una con la ruta de un archivo")
-    own = ("max_tasks", "max_diff_chars", "max_file_mb", "max_replans")  # These have their own limits, below.
-    for name in ("quota", "limits"):
-        out += [f"{name}.{key} debe ser un número" for key, usual in DEFAULTS[name].items()
-                if key not in own and type(usual) in (int, float) and type(config[name].get(key)) not in (int, float)]
     for name, least, most in (("max_tasks", 1, 50), ("max_replans", 0, 50), ("max_diff_chars", 1000, 2_000_000)):
         if type(value := config["limits"].get(name)) is not int or not least <= value <= most:
             out.append(f"limits.{name} debe ser un número entero de {least} a {most}")

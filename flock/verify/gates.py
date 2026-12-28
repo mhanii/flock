@@ -19,7 +19,7 @@ def guard(worktree: Path, base: str, task: dict, changed: list[str],
         verdict = "FAIL"
         issues.append(gate.issue("guard.encoding", "Accents were saved with the wrong encoding", file=name, line=line, fix_hint=(
             "Rewrite the damaged text as UTF-8. In PowerShell pass -Encoding utf8 when reading and writing.")))
-    for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(worktree, base)]:
+    for hit in [*secrets.scan_diff(diff), *secrets.scan_binary(worktree, base, most=max_file_mb * 1e6)]:
         if hit["severity"] == "P0":
             verdict = "ABORT"
         issues.append(gate.issue("guard.secret", f"posible {hit['label']}", severity=hit["severity"],
@@ -105,7 +105,11 @@ def run(worktree: Path, base: str, task: dict, config: dict, packs: list[Pack], 
     # Those commands are code of the agent, and all that is in the folder now goes to Git.
     git.reveal(worktree)
     last = guard(worktree, base, task, git.changed_files(worktree, base))
-    return [*results, last] if last["verdict"] == "ABORT" else results
+    if last["verdict"] == "ABORT":
+        return [*results, last]
+    # Nobody has searched the files of a repository inside this one. The rest is not the author's fault: the commands left it there.
+    unseen = [i for i in last["issues"] if i["rule"] == "guard.nested_repo"]
+    return [*results, {**last, "issues": unseen}] if unseen else results
 
 
 def pack_values(task: dict, changed: list[str], logs: Path) -> dict:
