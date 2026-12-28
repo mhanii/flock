@@ -99,7 +99,7 @@ def choose(design: str, workspace: Path, *, composed: bool = False) -> tuple[lis
 
 def lend(entries: list[tuple[str, str]], recipes: list[str], workspace: Path) -> None:
     """Copy them into the ignored .flock folder of the worktree: any CLI can open files there, and Git never sees them."""
-    target = workspace / LENT
+    target = io.own(workspace, LENT)
     shutil.rmtree(target, ignore_errors=True)
     for name, _ in entries:
         source = HOME / name

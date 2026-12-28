@@ -32,9 +32,9 @@ def library() -> list[dict]:
 
 def lend(workspace: Path) -> str:
     """Copy the catalogue into the ignored .flock folder of a worktree: a sandboxed agent may only open files of its own folder."""
-    target = workspace / ".flock" / "design" / "moves.py"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.with_suffix(".json").write_text(json.dumps(library(), ensure_ascii=False), encoding="utf-8")
+    from flock.common import io  # Here: the copy that the agent runs does not have it.
+    target = io.place(workspace, ".flock/design/moves.py")
+    io.atomic_write_text(target.with_suffix(".json"), json.dumps(library(), ensure_ascii=False))
     shutil.copyfile(__file__, target)
     return target.relative_to(workspace).as_posix()
 

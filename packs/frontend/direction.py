@@ -310,7 +310,7 @@ ASIDE = ("DESIGN.md", "versions")  # In the folder of a prototype, but not part 
 
 def _archive(folder: Path) -> None:
     """The person may prefer an earlier one, whole and ready to open. The same page is not kept twice in a row."""
-    kept = folder / "versions"
+    kept = io.own(folder, "versions")
     kept.mkdir(exist_ok=True)
     past = sorted((p for p in kept.iterdir() if p.stem.isdigit()), key=lambda p: int(p.stem))
     now = {name: (folder / name).read_bytes() for name in io.tree(folder, ASIDE)}
@@ -335,7 +335,7 @@ def prototype_problems(folder: Path, ignored: frozenset[str] = frozenset(), view
     `views`: the addresses of its versions, the main one first."""
     if not (folder / "index.html").is_file():
         return ["There is no index.html in this folder"]
-    out = folder / PICTURES
+    out = io.own(folder, PICTURES)
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     try:
@@ -348,8 +348,9 @@ def prototype_problems(folder: Path, ignored: frozenset[str] = frozenset(), view
 def apply(workspace: Path, answer: dict, choice: int, history_file: Path, lookup=_google, note: str = "", prototype: str = "") -> str:
     chosen = answer["options"][choice - 1]
     if prototype and (Path(prototype) / "index.html").is_file():
-        shutil.rmtree((workspace / CHOSEN).parent, ignore_errors=True)
-        io.copy_tree(Path(prototype), (workspace / CHOSEN).parent, ASIDE)
+        target = io.own(workspace, CHOSEN.parent)
+        shutil.rmtree(target, ignore_errors=True)
+        io.copy_tree(Path(prototype), target, ASIDE)
     io.atomic_write_text(workspace / "DESIGN.md", render(answer, choice, lookup, note))
     pal, saved = tokens(chosen["palette"]), io.read_json(history_file, [])
     entry = {"name": chosen["name"], "font": chosen["type"]["display_font"].strip(), "accent": pal["--accent"], "bg": pal["--bg"]}

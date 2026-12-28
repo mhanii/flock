@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import time
 
-from flock.common import io, paths, proc
+from flock.common import git, io, paths, proc
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -62,12 +62,21 @@ def _decode(row: sqlite3.Row) -> dict:
     return out
 
 
+def _tracked(root: Path) -> bool:
+    """Whether Flock's folder, or a link with its name, came with the repository. Flock keeps it out of Git."""
+    names = git.run(root, "ls-files", "-z", "--", ":(top,icase).floc*", check=False).stdout.split("\0")
+    return any(io.fold(n.split("/")[0]) == paths.STATE_DIR for n in names)
+
+
 class Store:
     UNQUEUED = "Quitado de la cola"  # The summary of a job that never began.
 
     def __init__(self, root: Path):
         self.root = Path(root)
         folder = paths.state_dir(self.root)
+        if self.root.is_dir() and _tracked(self.root):  # Its database says which commands to run and which folders to delete.
+            raise ValueError(f"La carpeta {paths.STATE_DIR} viene guardada en el Git de este proyecto, y Flock no usa datos que haya escrito otro. "
+                             f"Quítala con: git rm -r {paths.STATE_DIR} (si es tuya y quieres conservarla, añade --cached), y guarda el cambio con git commit")
         io.private_dir(folder)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(folder / "flock.db", timeout=20, check_same_thread=False, isolation_level=None)

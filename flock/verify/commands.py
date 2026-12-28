@@ -131,12 +131,12 @@ def setup(cwd: Path, settings: dict, logs: Path) -> str:
         return ""
     stamp = cwd / ".flock-setup"
     installed = (cwd / "node_modules").is_dir() or not (cwd / "package.json").is_file()
-    if installed and stamp.is_file() and stamp.read_text() == _digest(cwd, commands):
+    if installed and stamp.is_file() and stamp.read_text(encoding="utf-8", errors="replace") == _digest(cwd, commands):
         return ""
     for argv in commands:
         done = execute(argv, cwd, settings, network=True)
         io.atomic_write_text(logs / f"{int(time.time() * 1000)}_setup.log", f"$ {shlex.join(argv)}\n{done.output}")
         if done.code:
             return f"$ {shlex.join(argv)}\n" + compact.compact(done.output, max_lines=20, max_chars=1500)
-    stamp.write_text(_digest(cwd, commands))  # After installing: npm may have written a lockfile.
+    io.atomic_write_text(stamp, _digest(cwd, commands))  # After installing: npm may have written a lockfile. Replaces a link, never follows it.
     return ""

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sys
 
-from flock.common.io import read_json
+from flock.common.io import inside, read_json
 
 import catalog
 import design_recipes
@@ -76,7 +76,7 @@ def fit(text: str, room: int) -> str:
 
 def build(workspace: Path, task: dict) -> str:
     design_file = workspace / "DESIGN.md"
-    if not is_visual(task) or not design_file.is_file():
+    if not is_visual(task) or not design_file.is_file() or not inside(workspace, design_file):
         return ""
     design = design_file.read_text(encoding="utf-8", errors="replace")
     about = " ".join([str(task.get("title", "")), str(task.get("what", "")), *map(str, task.get("acceptance") or [])])

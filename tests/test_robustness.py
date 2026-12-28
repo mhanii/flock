@@ -15,7 +15,7 @@ from unittest import mock
 
 from flock.adapters import invoke, registry, streams
 from flock.budget.quota import Quota
-from flock.common import config, gate, git, paths, proc
+from flock.common import config, gate, git, io, paths, proc
 from flock.control import engine, github_bus, handoff, mail, plan as plans, size as sizes, worktrees
 from flock.control.store import Store
 from flock.guards import hooks, secrets
@@ -568,6 +568,7 @@ class Private(TeamTest):
         self.assertEqual(res["verdict"], "ABORT")
         self.assertNotIn(self.KEY, json.dumps(res), "it must not travel into logs or prompts")
         (self.repo / f"{self.KEY}.txt").unlink()
+        git.run(self.repo, "reset", "-q")
         self.agents({"match": "Task: a", "write": {"a.txt": "1"}, "reply": reply()})
         self.session.start(f"usa {self.KEY}", plan=plan({**task("a"), "title": f"Con {self.KEY}"}))
         self.start_engine()
@@ -890,3 +891,211 @@ class ReviewAfterCancelling(TeamTest):
         self.reviewing()
         self.eng.end()
         self.assertIn(self.status("a"), ("checking", "to_check"))
+
+
+@unittest.skipIf(os.name == "nt", "making a symbolic link needs a permission in Windows")
+class LinksOut(Repo):
+    """A cloned project or an agent may leave links to files of the person. Flock must not read, write or save through them."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.tmp / "person"
+        self.home.mkdir()
+        self.private = self.home / "private.md"
+        self.private.write_text("def only_mine(): pass\n", encoding="utf-8")
+
+    def link(self, name: str, target) -> Path:
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
+        return path
+
+    def rules(self) -> list[tuple[str, str]]:
+        return [(i["rule"], i["file"]) for i in self.guard()["issues"]]
+
+    def test_a_task_cannot_deliver_a_link_that_leaves_the_project(self):
+        (self.repo / "a.txt").write_text("1", encoding="utf-8")
+        (self.repo / "bin").mkdir()
+        self.link("bin/a", "../a.txt")
+        self.link("sub", "bin")
+        self.link("ruta con espacios", "docs/CONTRACT.md")
+        self.link("later", "node_modules/x")
+        self.assertEqual(self.rules(), [], "links inside the project are normal")
+        for target in (self.private, "../person", self.repo / "a.txt", ".git/hooks", ".flock/flock.db", "sub/../../person", "C:/Users/ana", "..\\person"):
+            with self.subTest(target=target):
+                path = self.link("x", target)
+                self.assertEqual(self.rules(), [("guard.link", "x")])
+                git.run(self.repo, "add", "x")
+                self.assertEqual(self.rules(), [("guard.link", "x")])
+                git.run(self.repo, "rm", "-qf", "--cached", "x")
+                path.unlink()
+
+    def test_one_that_goes_out_through_another_and_the_ones_of_before(self):
+        self.link("shared", "../person")
+        git.commit_all(self.repo, "a link that the project already had")
+        (self.repo / "b.txt").write_text("1", encoding="utf-8")
+        self.assertEqual(self.rules(), [])
+        self.link("x", "shared/private.md")
+        self.assertEqual(self.rules(), [("guard.link", "x")])
+
+    def test_what_the_checks_leave_is_looked_at_too(self):
+        (self.repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+        for code, rule in ((f"import os; os.symlink({str(self.home)!r}, 'x')", "guard.link"),
+                           ("import os, subprocess; os.mkdir('.flock'); open('.flock/flock.db', 'w'); subprocess.run(['git', 'add', '-f', '.flock'])", "guard.state")):
+            res = gates.run(self.repo, "HEAD", {"scope": [], "verify": [["python", "-c", code]]}, config.DEFAULTS, [], self.tmp / "logs")[-1]
+            self.assertEqual((res["verdict"], [i["rule"] for i in res["issues"]]), ("FAIL", [rule]))
+            git.run(self.repo, "reset", "-q")
+            git.run(self.repo, "clean", "-ffdxq")
+            (self.repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+
+    def test_flock_does_not_write_through_them(self):
+        self.link(".flock-setup", self.private)
+        git.run(self.repo, "config", "core.hooksPath", ".husky")
+        self.link(".husky/pre-commit", self.home / "new")
+        self.assertEqual(commands.setup(self.repo, {"setup": [["git", "--version"]]}, self.tmp / "logs"), "")
+        self.assertEqual(commands.setup(self.repo, {"setup": [["false"]]}, self.tmp / "logs")[:7], "$ false")
+        self.assertIn("instalado", hooks.install(self.repo))
+        self.assertTrue(os.access(self.repo / ".husky" / "pre-commit", os.X_OK))
+        self.assertEqual((self.private.read_text(encoding="utf-8"), os.listdir(self.home)), ("def only_mine(): pass\n", ["private.md"]))
+
+    def test_a_long_prompt_goes_to_a_new_file(self):
+        self.link(".flock-prompt.md", self.private)
+        tool = self.tmp / "tool.py"
+        tool.write_text("import pathlib, re, sys\nname = re.search(r'\\.flock-prompt\\S+md', sys.argv[1])[0]\n"
+                        "pathlib.Path('seen').write_text(pathlib.Path(name).read_text())\n", encoding="utf-8")
+        manifest = {**registry.get("mock"), "argv": [str(tool), "{prompt}"], "capabilities": {**registry.get("mock")["capabilities"], "stdin_prompt": False}}
+        with mock.patch.object(registry, "get", return_value=manifest), mock.patch.object(registry, "find_command", return_value=sys.executable):
+            invoke.invoke("mock", invoke.Turn("ñ" * 30_000, self.repo, timeout_s=30))
+        self.assertEqual((self.repo / "seen").read_text(encoding="utf-8"), "ñ" * 30_000)
+        self.assertEqual(self.private.read_text(encoding="utf-8"), "def only_mine(): pass\n")
+        self.assertEqual([p.name for p in self.repo.glob(".flock-prompt*")], [".flock-prompt.md"], "ours is removed")
+
+    def test_no_model_reads_through_them(self):
+        (self.repo / "conf").mkdir()
+        (self.repo / "conf" / "private.md").write_text("1", encoding="utf-8")
+        (self.repo / "app.py").write_text("def visible(): pass\n", encoding="utf-8")
+        self.link("alias.py", "app.py")
+        self.link("mine.py", self.private)
+        self.link("roles/spy.md", self.private)
+        self.link("roles/qa2.md", "../docs/CONTRACT.md")
+        git.commit_all(self.repo, "a")
+        shutil.rmtree(self.repo / "conf")
+        self.link("conf", self.home)
+        with review.workspace(self.repo, ["conf/private.md", "app.py", "mine.py"]) as folder:
+            self.assertEqual(sorted(p.name for p in folder.rglob("*")), ["app.py"])
+        text = repo_map.build(self.repo)
+        self.assertNotIn("only_mine", text)
+        self.assertEqual(text.count("visible()"), 2)
+        roles = context.list_roles(self.repo)
+        self.assertIn("qa2", roles)
+        self.assertNotIn("spy", roles)
+        self.assertIsNone(context.load_role("spy", self.repo))
+
+    def test_a_copy_neither_takes_nor_changes_what_is_outside(self):
+        source, target = self.tmp / "source", self.tmp / "target"
+        for folder in (source, target):
+            (folder / "js").mkdir(parents=True)
+        (source / "js" / "a.js").write_text("new", encoding="utf-8")
+        (source / "b.js").symlink_to("js/a.js")
+        (source / "stolen.txt").symlink_to(self.private)
+        (source / "css").mkdir()
+        (source / "css" / "authorized_keys").write_text("new", encoding="utf-8")
+        (target / "css").symlink_to(self.home)
+        os.link(self.private, target / "js" / "a.js")
+        io.copy_tree(source, target)
+        self.assertEqual([p.as_posix() for p in io.tree(target)], ["b.js", "css/authorized_keys", "js/a.js"])
+        self.assertEqual((target / "js" / "a.js").read_text(encoding="utf-8"), "new")
+        self.assertEqual((self.private.read_text(encoding="utf-8"), os.listdir(self.home)), ("def only_mine(): pass\n", ["private.md"]))
+
+    def test_the_settings_of_a_project_are_not_saved_somewhere_else(self):
+        from flock.setup import pack_admin
+        other = self.home / "config.toml"
+        other.write_text("a = 1\n", encoding="utf-8")
+        self.link("flock.toml", other)
+        with self.assertRaisesRegex(ValueError, "fuera del proyecto"):
+            pack_admin.enable("lean", "off", project=self.repo)
+        self.assertEqual(other.read_text(encoding="utf-8"), "a = 1\n")
+
+    def test_deleting_a_folder_does_not_touch_the_permissions_of_a_file_outside(self):
+        self.private.chmod(0o600)
+        worktrees._force(os.unlink, str(self.link("x", self.private)), None)
+        self.assertEqual(self.private.stat().st_mode & 0o777, 0o600)
+        locked = self.tmp / "pkg" / "mod"
+        locked.mkdir(parents=True)
+        (locked / "a").write_text("1", encoding="utf-8")
+        locked.chmod(0o500)
+        worktrees.remove(self.repo, str(self.tmp / "pkg"))
+        self.assertFalse((self.tmp / "pkg").exists())
+
+
+class SameName(Repo):
+    @unittest.skipIf(os.name == "nt", "making a symbolic link needs a permission in Windows")
+    def test_a_contract_that_is_a_link_is_protected_where_it_leads(self):
+        (self.repo / "docs" / "CONTRACT.md").rename(self.repo / "AGREED.md")
+        (self.repo / "docs" / "CONTRACT.md").symlink_to("../AGREED.md")
+        git.commit_all(self.repo, "a")
+        (self.repo / "AGREED.md").write_text("otro\n", encoding="utf-8")
+        self.assertEqual((self.guard()["verdict"], [i["rule"] for i in self.guard()["issues"]]), ("ABORT", ["guard.contract"]))
+        git.run(self.repo, "add", "--all")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertEqual(len(hooks.check_staged(self.repo / "docs")[0]), 1)
+
+    def test_another_way_to_write_it(self):
+        git.run(self.repo, "config", "core.ignorecase", "false")
+        for name in ("Docs/Contract.MD", "doc\u017f/CONTRACT.md"):  # The second is the same folder for a Mac.
+            blob = git.run(self.repo, "hash-object", "-w", "--stdin", input="otro").stdout.strip()
+            git.run(self.repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+            res = gates.guard(self.repo, "HEAD", {"scope": []}, [name])
+            self.assertEqual(res["verdict"], "ABORT", name)
+
+
+class StateFromTheRepo(Repo):
+    """Whoever writes the database decides which commands run and which folders are deleted."""
+
+    def test_a_project_that_brings_its_own_is_refused(self):
+        Store(self.repo).close()
+        self.assertEqual(git.changed_files(self.repo, "HEAD")[1:], [])
+        git.run(self.repo, "add", "-f", ".flock/flock.db")
+        with self.assertRaisesRegex(ValueError, "git rm"):
+            Store(self.repo)
+        git.run(self.repo, "rm", "-r", "-q", "--cached", ".flock")
+        Store(self.repo).close()
+
+    @unittest.skipIf(os.name == "nt", "making a symbolic link needs a permission in Windows")
+    def test_nor_a_link_with_its_name(self):
+        (self.tmp / "other").mkdir()
+        (self.repo / ".flock").symlink_to(self.tmp / "other")
+        Store(self.repo).close()  # The person may have put it in another disk.
+        (self.tmp / "other" / "flock.db").unlink()
+        git.run(self.repo, "add", "-f", ".flock")
+        with self.assertRaises(ValueError):
+            Store(self.repo)
+        self.assertFalse((self.tmp / "other" / "flock.db").exists())
+
+
+class NamesOfTasks(unittest.TestCase):
+    def test_no_task_works_in_the_folder_where_all_is_joined(self):
+        for name in ("main", "Main", "packs", "final", "CON", "lpt1", "human"):
+            self.assertTrue(plans.safe_key(name).endswith("-task"), name)
+        self.assertEqual(plans.safe_key("mainframe"), "mainframe")
+
+
+class LeftByTheChecks(TeamTest):
+    def test_what_the_checks_of_the_whole_leave_is_not_saved_with_the_work_of_a_pack(self):
+        """Nobody looks at that commit, so it could change the contract."""
+        folder = paths.user_home() / "packs" / "tidy"
+        folder.mkdir(parents=True)
+        (folder / "hook.py").write_text("import pathlib, sys\npathlib.Path(sys.argv[1], 'PACK.md').write_text('x')\n", encoding="utf-8")
+        manifest = json.loads((paths.DATA / "packs" / "lean" / "pack.json").read_text(encoding="utf-8"))
+        manifest |= {"id": "tidy", "applies_to": ["*.html"], "hooks": {"prepare": ["{python}", "{pack}/hook.py", "{workspace}"]}}
+        manifest.pop("rules", None)
+        (folder / "pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+        self.session.config["packs"] = {"tidy": manifest["default_variant"] if "default_variant" in manifest else True}
+        eng = self.idle_engine()
+        run_id = self.session.start("x", single=task("web", scope=["a.html"]))
+        tree = eng._integration(self.store.run(run_id))
+        (tree / "docs").mkdir()
+        (tree / "docs" / "CONTRACT.md").write_text("suyo", encoding="utf-8")
+        (tree / "README.md").write_text("suyo", encoding="utf-8")
+        eng._prepare(self.store.run(run_id), self.store.tasks(run_id)[0])
+        self.assertEqual(git.out(tree, "show", "--name-only", "--format=", "HEAD"), "PACK.md")

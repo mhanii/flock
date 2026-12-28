@@ -9,7 +9,7 @@ import re
 import time
 
 from flock.common import gate
-from flock.common.io import read_json
+from flock.common.io import inside, is_link, read_json
 
 import detector
 import palette as colors
@@ -96,7 +96,8 @@ def ui_files(workspace: Path) -> list[Path]:
     for folder, dirs, names in os.walk(workspace):
         dirs[:] = sorted(d for d in dirs if d.lower() not in SKIP_DIRS and not d.startswith("."))
         found += [Path(folder) / n for n in sorted(names)]
-    return [p for p in found if p.suffix.lower() in MARKUP | STYLES | SCRIPTS and not SKIP_NAMES.search(p.name)]
+    return [p for p in found if p.suffix.lower() in MARKUP | STYLES | SCRIPTS and not SKIP_NAMES.search(p.name)
+            and (not is_link(p) or inside(workspace, p))]
 
 
 def changed_files(workspace: Path, names: list[str]) -> list[Path]:
@@ -106,7 +107,7 @@ def changed_files(workspace: Path, names: list[str]) -> list[Path]:
         if (any(p.lower() in SKIP_DIRS or p.startswith(".") for p in rel.parts[:-1]) or SKIP_NAMES.search(rel.name)
                 or rel.suffix.lower() not in MARKUP | STYLES | SCRIPTS):
             continue
-        if (workspace / rel).is_file():
+        if (workspace / rel).is_file() and inside(workspace, workspace / rel):
             out.append(workspace / rel)
     return out
 
@@ -284,7 +285,7 @@ def main() -> int:
     names = read_json(args.changed_file) if args.changed_file else None
     names = [str(n) for n in names] if isinstance(names, list) else None
     root = args.workspace.resolve()
-    issues, count = lint(root, names, args.design)
+    issues, count = lint(root, names, args.design if args.design and inside(root, args.design) else None)
     issues += detector.scan(root, changed_files(root, names) if names is not None else ui_files(root))
     if not count:
         return gate.emit(gate.result(GATE, "SKIPPED", skip_reason="No UI files to check", duration_s=time.monotonic() - start))

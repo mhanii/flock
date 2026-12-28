@@ -6,8 +6,9 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import secrets
+import shutil
+import stat
 import tempfile
 import time
 import unicodedata
@@ -149,10 +150,51 @@ def human_tokens(n: int | None) -> str:
     return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1000 else str(n)
 
 
+def fold(name: str) -> str:
+    """Names that are the same file for a disk that does not tell capitals apart, as in macOS and Windows."""
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
+def is_link(path: Path) -> bool:
+    """A symbolic link or, in Windows, a junction, which anybody can make."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == 0xA0000003
+
+
+def inside(root: Path, path: Path) -> bool:
+    """Whether it is still in that folder after following its links. Those of a repository or an agent may lead to any file of the person."""
+    try:
+        return Path(path).resolve().is_relative_to(Path(root).resolve())
+    except (OSError, RuntimeError):  # Links in a circle.
+        return False
+
+
+def own(root: Path, name: str | Path) -> Path:
+    """A path of that folder where Flock is going to write or delete. Links on the way that lead out of it, or nowhere, are removed."""
+    path = Path(root)
+    for part in Path(name).parts:
+        path = path / part
+        if is_link(path) and not (path.exists() and inside(root, path)):
+            path.unlink()
+    return path
+
+
+def place(root: Path, name: str | Path) -> Path:
+    """The same for a file: its folder exists and nothing has its name, so that not even a hard link takes the text somewhere else."""
+    path = own(root, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    return path
+
+
 def tree(folder: Path, aside: tuple[str, ...] = ()) -> list[Path]:
-    """The files of a piece of work, relative to its folder: not those of Flock, which start with a dot, nor those left `aside`."""
+    """The files of a piece of work, relative to its folder: not those of Flock, which start with a dot, nor those left `aside`, nor links to
+    files of somewhere else."""
     return sorted(p.relative_to(folder) for p in folder.rglob("*") if p.is_file() and not p.relative_to(folder).parts[0].startswith(".")
-                  and p.relative_to(folder).parts[0] not in aside)
+                  and p.relative_to(folder).parts[0] not in aside and inside(folder, p))
 
 
 def copy_tree(source: Path, target: Path, aside: tuple[str, ...] = (), clean: bool = False) -> None:
@@ -162,5 +204,4 @@ def copy_tree(source: Path, target: Path, aside: tuple[str, ...] = (), clean: bo
         (target / extra).unlink()
     target.mkdir(parents=True, exist_ok=True)
     for name in names:
-        (target / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source / name, target / name)
+        shutil.copyfile(source / name, place(target, name))

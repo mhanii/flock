@@ -118,6 +118,18 @@ class Web(TeamTest):
         for body in ({"action": "vuela", "id": self.id}, {"action": "start", "id": self.id}, {"action": "stop", "id": "noexiste"}, {"action": "stop"}, []):
             self.assertEqual(self.call("/api/action", body)[0], 400, body)
 
+    def test_requests_that_no_browser_makes(self):
+        for size in ("-1", "x", "1e3", "\u00b2"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.putrequest("POST", "/api/action")
+            conn.putheader("Content-Length", size.encode("latin-1"))
+            conn.endheaders()
+            self.assertEqual(conn.getresponse().status, 400, "a negative one waited for ever")
+            conn.close()
+        for body in ({"action": "level", "id": self.id, "level": ["L1"]}, {"action": "change", "id": self.id, "key": {}}, {"action": ["stop"], "id": self.id}):
+            self.assertEqual(self.call("/api/action", body)[0], 400, body)
+        self.assertEqual(self.call(f"/{self.hub.secret}/{self.id}/r/1/%00.html", port=self.hub.trial, token=False)[0], 404)
+
     def test_state_and_actions(self):
         self.agents({"match": "Goal:", "reply": plan(task("a", scope=["a.md"]))}, {"match": "Task: a", "write": {"a.md": "# Hola"}, "reply": reply()})
         self.start_engine()

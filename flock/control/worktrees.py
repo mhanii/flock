@@ -12,7 +12,8 @@ from flock.common import git, io, paths
 
 def _force(func, path, _exc) -> None:
     """Windows refuses to delete read-only files, such as git objects."""
-    os.chmod(path, stat.S_IWRITE)
+    if os.name == "nt" and not io.is_link(path):
+        os.chmod(path, stat.S_IWRITE)
     func(path)
 
 
@@ -37,6 +38,9 @@ def remove(root: Path, path: str | None, branch: str | None = None) -> None:
     if path and Path(path).exists():
         git.run(root, "worktree", "remove", "--force", path, check=False)
         if Path(path).exists():
+            if os.name != "nt":  # Go, for one, leaves folders where nothing can be deleted. Never chmod a file: it may be a link to one of the person.
+                for folder, _, _ in os.walk(path, onerror=lambda exc: os.chmod(exc.filename, stat.S_IRWXU)):
+                    os.chmod(folder, stat.S_IRWXU)
             shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": _force})
     if path:
         git.pin_file(Path(path)).unlink(missing_ok=True)

@@ -752,6 +752,9 @@ class Engine(Sizing, Directing, Learning, Replanning):
                     continue
                 if sizes.is_small(self.store, run["id"]) and not self._direction(run["id"]):
                     continue  # Nor does it get a new design.
+                # The checks of the whole run the agents' code here, and nobody looks at what it leaves: only the pack's own work is saved below.
+                git.run(tree, "reset", "--hard", "-q")
+                git.run(tree, "clean", "-fdq")
                 values, chosen = self._pack_files(run, pack), self._direction(run["id"])
                 if chosen.get("status") == "chosen" and chosen["pack"] == pack.id:
                     pack.direct("apply", tree, {
@@ -1113,7 +1116,7 @@ class Engine(Sizing, Directing, Learning, Replanning):
             if source is not None and not images:
                 yield gate.result(spec["id"], "SKIPPED", skip_reason="no hay capturas")
                 continue
-            design = next((tree / f for f in pack.protected if (tree / f).is_file()), None)
+            design = next((tree / f for f in pack.protected if (tree / f).is_file() and io.inside(tree, tree / f)), None)
             rubric = "\n\n".join((pack.path / f).read_text(encoding="utf-8") for f in (spec["rubric"], *spec.get("attach", [])))
             if spec.get("witness"):
                 res = self._review(run, task, spec["id"], review.witness_prompt(rubric), tree, [], images)

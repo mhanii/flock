@@ -5,7 +5,7 @@ from pathlib import Path
 import platform
 import re
 
-from flock.common import config as cfg, paths, proc
+from flock.common import config as cfg, io, paths, proc
 
 DELIMITER = "\n\n--- FLOCK DYNAMIC CONTEXT ---\n\n"
 
@@ -93,13 +93,18 @@ def _bullets(items: list[str], empty: str = "") -> str:
     return "\n".join(f"- {i}" for i in items) or empty
 
 
+def _own_role(file: Path, root: Path | None) -> bool:
+    """A role goes whole to a model. In a project it can be a link to any file of the person; in their own folder, links are theirs."""
+    return root is None or file.parent != Path(root) / "roles" or io.inside(root, file)
+
+
 def load_role(name: str | None, root: Path) -> dict | None:
     """Role overlays: a few lines of Markdown, with optional 'key: value' lines at the top."""
     if not name:
         return None
     for folder in reversed(paths.roles_dirs(root)):
         file = folder / f"{name}.md"
-        if file.is_file():
+        if file.is_file() and _own_role(file, root):
             text = file.read_text(encoding="utf-8")
             meta, body = {}, text
             if match := re.match(r"---\n(.*?)\n---\n", text, re.S):
@@ -111,7 +116,7 @@ def load_role(name: str | None, root: Path) -> dict | None:
 
 
 def list_roles(root: Path | None = None) -> dict[str, str]:
-    names = sorted({f.stem for d in paths.roles_dirs(root) for f in d.glob("*.md")})
+    names = sorted({f.stem for d in paths.roles_dirs(root) for f in d.glob("*.md") if _own_role(f, root)})
     return {n: load_role(n, root or Path("."))["title"] for n in names}
 
 

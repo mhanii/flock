@@ -66,7 +66,7 @@ def text(session: Session, run: dict, name: str) -> str:
 
 def diff(session: Session, run: dict, name: str | None = None) -> str:
     branch = _branch(session, run)
-    return git.out(session.root, "diff", f"{run['base_sha']}...{branch}", *(["--", name] if name else []))[:MAX_TEXT] if branch else ""
+    return git.out(session.root, "diff", *git.PATCH, f"{run['base_sha']}...{branch}", *(["--", f":(literal){name}"] if name else []))[:MAX_TEXT] if branch else ""
 
 
 def log(session: Session, run: dict, key: str, checks: bool = False) -> str:

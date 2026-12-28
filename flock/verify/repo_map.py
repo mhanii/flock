@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-from flock.common import git
+from flock.common import git, io
 from flock.verify import scope as scopes
 
 _SKIP_DIRS = {"node_modules", "__pycache__", ".venv", "venv", "dist", "build", "coverage", ".next", "target", "vendor"}
@@ -78,7 +78,7 @@ def build(root: Path, *, scope: list[str] | None = None, max_chars: int = 6000) 
     far = [n for n in names if n not in first]
     lines, size, shown = [], 0, 0
     for name in [*near, *far]:
-        found = _symbols(Path(root) / name) if name in first or len(names) <= 40 else []
+        found = _symbols(Path(root) / name) if (name in first or len(names) <= 40) and io.inside(root, Path(root) / name) else []
         line = f"- {name}" + (f": {'; '.join(found)}" if found else "")
         if size + len(line) + 1 > max_chars:
             break

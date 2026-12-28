@@ -7,10 +7,13 @@ from flock.common import config as cfg, io, paths, schema
 from flock.control import mail
 from flock.verify import commands, scope
 
+# Folders that Flock already uses for something else: "main" is where the work of all the tasks is joined. And names that Windows does not allow.
+TAKEN = {*mail.RESERVED, "main", "plan", "size", "packs", "integration", "final", "con", "prn", "aux", "nul", *(f"{p}{n}" for p in ("com", "lpt") for n in range(10))}
+
 
 def safe_key(text: str) -> str:
     key = io.slugify(text)
-    return f"{key}-task" if key in mail.RESERVED else key
+    return f"{key}-task" if key in TAKEN else key
 
 
 def _cycle(tasks: list[dict]) -> bool:

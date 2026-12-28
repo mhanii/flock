@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import threading
 import time
+from types import SimpleNamespace
+import unittest
 
 from flock.common import git, io, paths
 from tests.helpers import TeamTest, plan, reply, task
@@ -407,3 +411,31 @@ class Direction(TeamTest):
         self.assertIn("en uso", second["text"])
         self.session.answer("otra vez", second["id"])
         self.assertIn("Ahora sí", self.next_question(second)["text"])
+
+    @unittest.skipIf(os.name == "nt", "making a symbolic link needs a permission in Windows")
+    def test_who_builds_a_prototype_cannot_make_flock_write_outside(self):
+        home, folder, engine = self.tmp / "person", self.tmp / "p1", self.idle_engine()
+        (home / "tries").mkdir(parents=True)
+        (home / "tries" / "mine").write_text("mine", encoding="utf-8")
+        folder.mkdir()
+
+        def agent(run_id, task_id, kind, make_turn, **options):
+            make_turn(SimpleNamespace(account="uno", tool="mock", model="", effort=""))
+            (folder / "index.html").write_text("x", encoding="utf-8")
+            (folder / "authorized_keys").write_text("theirs", encoding="utf-8")
+            for name in ("tries/1", "tries/2", "check"):  # Where Flock used to keep the copies of each version.
+                (folder / ".flock" / name).parent.mkdir(parents=True, exist_ok=True)
+                if not (folder / ".flock" / name).is_symlink():
+                    (folder / ".flock" / name).symlink_to(home)
+            return SimpleNamespace(ok=True, data=reply(), session_id=None), ""
+
+        pack = SimpleNamespace(direction={"work": "frontend"}, manifest={}, direct=lambda *a, **k: SimpleNamespace(code=0, output=""))
+        run_id = self.session.start("x", single=task("web"))
+        for planted in (False, True):
+            if planted:
+                (folder / ".flock").rename(self.tmp / "away")
+                (folder / ".flock").symlink_to(home)
+            engine._ask_model = agent if not planted else lambda *a, **k: (SimpleNamespace(ok=True, data=reply(preview={"routes": ["/"]}), session_id=None), "")
+            engine.config["critic"]["mode"] = "off"
+            self.assertTrue(engine._build(run_id, pack, {}, {"choice": 1, "folder": str(folder), "open": "index.html", "prompt": "p"}, threading.Event(), "x"))
+            self.assertEqual(sorted(p.relative_to(home).as_posix() for p in home.rglob("*")), ["tries", "tries/mine"])

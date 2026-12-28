@@ -143,7 +143,7 @@ def start(workspace: Path, design: str) -> bool:
         if not guide or not source:
             print(f"Taste could not compose '{chosen}'; the page is composed from DESIGN.md alone", file=sys.stderr)
             return False
-        target = workspace / START
+        target = io.own(workspace, START)
         shutil.rmtree(target, ignore_errors=True)
         shutil.copytree(source, target)
         if story:
@@ -161,9 +161,7 @@ def lend(workspace: Path) -> bool:
     """Its texts go to the worktree; its tools run from where they are."""
     if not ready():
         return False
-    target = workspace / skills.LENT / "taste"
+    target = io.own(workspace, f"{skills.LENT}/taste")
     for file in (folder() / "SKILL.md", *sorted((folder() / "references").glob("*.md")), *sorted((folder() / "subskills").rglob("*.md"))):
-        copy = target / file.relative_to(folder())
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(file, copy)
+        shutil.copyfile(file, io.place(target, file.relative_to(folder())))
     return True

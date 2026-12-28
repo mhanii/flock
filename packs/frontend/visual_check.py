@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from flock.common import gate, proc
-from flock.common.io import read_json, write_json
+from flock.common.io import inside, read_json, write_json
 
 import install
 import references
@@ -325,7 +325,7 @@ def main() -> int:
     for old in ("checks.json", "motion.json", "walk.json", "walk_faults.json"):
         (out / old).unlink(missing_ok=True)
     task = (read_json(args.task_file, {}) if args.task_file else {}) or {}
-    design = args.design.resolve() if args.design and args.design.is_file() else None
+    design = args.design.resolve() if args.design and args.design.is_file() and inside(args.workspace, args.design) else None
     try:
         res = run(args.workspace.resolve(), task, out, design)
     except Skip as exc:

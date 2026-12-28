@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 
-from flock.common import config as cfg, gate, git, schema
+from flock.common import config as cfg, gate, git, io, schema
 from flock.verify import context
 
 _NOISE = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock", "poetry.lock", ".svg", ".min.js")
@@ -52,7 +52,7 @@ def workspace(worktree: Path, names: list[str]):
         root = Path(tmp)
         for name in names:
             source = worktree / name
-            if source.is_file() and not source.is_symlink() and source.stat().st_size < 200_000:
+            if source.is_file() and not source.is_symlink() and io.inside(worktree, source) and source.stat().st_size < 200_000:
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(source.read_bytes())

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import shlex
 
-from flock.common import git, proc
+from flock.common import git, io, proc
 from flock.guards import secrets
 
 CONTRACT = "docs/contract.md"
@@ -15,6 +15,12 @@ _MARK = "# flock: pre-commit"
 _BEGIN, _END = "# >>> flock", "# <<< flock"
 _IGNORED = [".flock/", ".flock-*", "node_modules/", "__pycache__/", "*.pyc", ".venv/", ".pytest_cache/",
             ".mypy_cache/", ".ruff_cache/", ".next/", ".DS_Store", ".env", ".env.local"]
+
+
+def contract_files(top: Path) -> set[str]:
+    """The contract and, if it is a link to another file of the project, that file. Compare them with io.fold()."""
+    path = top / "docs" / "CONTRACT.md"
+    return {CONTRACT, *([io.fold(path.resolve().relative_to(top.resolve()).as_posix())] if io.inside(top, path) else [])}
 
 
 def exclude_runtime_files(root: Path) -> None:
@@ -39,7 +45,7 @@ def install(root: Path) -> str:
         return f"Ya hay un hook pre-commit propio en {hook}. Añade esta línea: flk guard"
     folder.mkdir(parents=True, exist_ok=True)
     command = shlex.join(word.replace("\\", "/") if os.name == "nt" else word for word in proc.own_command("guard"))
-    hook.write_text(f"#!/bin/sh\n{_MARK}\nexec {command}\n", encoding="utf-8", newline="\n")
+    io.atomic_write_text(hook, f"#!/bin/sh\n{_MARK}\nexec {command}\n")  # The folder may be of the project: it replaces a link.
     if os.name != "nt":
         hook.chmod(0o755)
     return "Hook pre-commit instalado: bloquea credenciales y protege docs/CONTRACT.md de los agentes."
@@ -54,5 +60,6 @@ def check_staged(cwd: Path) -> tuple[list[str], list[str]]:
         where = f"{hit['file']}:{hit['line']}" if hit["line"] else hit["file"]
         (errors if hit["severity"] == "P0" else warnings).append(f"{where}: posible {hit['label']}")
     if any(os.environ.get(m) for m in _AGENT_MARKS):
-        errors += [f"{n}: solo un humano puede cambiar el contrato" for n in names if n.casefold() == CONTRACT]
+        contract = contract_files(Path(git.out(cwd, "rev-parse", "--show-toplevel")))
+        errors += [f"{n}: solo un humano puede cambiar el contrato" for n in names if io.fold(n) in contract]
     return errors, warnings

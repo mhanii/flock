@@ -144,7 +144,10 @@ class Hub:
         if not found:
             return None
         root = Path(found["folder"]).resolve()
-        file = root.joinpath(*parts[4:]).resolve()
+        try:
+            file = root.joinpath(*parts[4:]).resolve()
+        except ValueError:  # A name with a null character.
+            return None
         hidden = any(part.startswith(".") for part in parts[4:])
         return file if file.is_file() and root in file.parents and not hidden and file.suffix.lower() in _PAGE else None
 
@@ -293,6 +296,8 @@ def handler(hub: Hub):
                 self.json(404, {"error": "No existe"})
             except (ValueError, OSError, git.GitError) as exc:
                 self.json(400, {"error": str(exc)})
+            except (TypeError, AttributeError):  # A list where a text goes.
+                self.json(400, {"error": "Petición no válida"})
             else:
                 self.reply(200, got[1], got[0]) if isinstance(got, tuple) else self.json(200, got)
 
@@ -312,7 +317,12 @@ def handler(hub: Hub):
                 self.answer(lambda: hub.read(url.path, {k: v[0] for k, v in parse_qs(url.query).items()}))
 
         def do_POST(self) -> None:
-            size = int(self.headers.get("Content-Length") or 0)
+            size = self.headers.get("Content-Length") or "0"
+            if not (size.isascii() and size.isdigit()) or "Transfer-Encoding" in self.headers:  # A negative one would wait for ever.
+                self.close_connection = True
+                self.json(400, {"error": "Petición no válida"})
+                return
+            size = int(size)
             if size > MAX_BODY:
                 for _ in range(min(size, 20 * MAX_BODY) // 65536 + 1):  # A browser only reads the answer after sending it all.
                     if not self.rfile.read(min(65536, size)) or (size := size - 65536) <= 0:

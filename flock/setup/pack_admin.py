@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from flock.common import config as cfg, paths, proc
+from flock.common import config as cfg, io, paths, proc
 from flock.verify import packs
 
 
@@ -49,4 +49,6 @@ def enable(name: str, variant: str, *, project: Path | None = None) -> None:
     if variant != "off":
         _pack(name, variant)
     target = paths.project_config(project) if project else paths.user_config()
+    if project and not io.inside(project, target):  # Saving follows links, because the person may have theirs in another folder.
+        raise ValueError(f"{target} es un enlace a un archivo de fuera del proyecto. Míralo y bórralo antes de cambiar la configuración")
     cfg.update(target, {"packs": {name: variant}}, "" if project else cfg.HEADER)

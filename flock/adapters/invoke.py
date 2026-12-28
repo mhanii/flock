@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -15,7 +16,6 @@ from typing import Callable
 from flock.adapters import registry, streams
 from flock.common import io, paths, proc
 
-PROMPT_FILE = ".flock-prompt.md"
 _ARG_LIMIT = 24_000  # Windows allows 32,767 characters for the whole command line.
 
 _QUOTA = re.compile(
@@ -112,9 +112,12 @@ def invoke(tool: str, turn: Turn, *, command: str | None = None, env: dict | Non
         (scratch / "prompt.md").write_text(prompt, encoding="utf-8")
     spill = None
     if not caps["stdin_prompt"] and "{prompt_file}" not in manifest["argv"] and len(prompt) > _ARG_LIMIT:
-        spill = workspace / PROMPT_FILE
-        spill.write_text(prompt, encoding="utf-8")
-        prompt = f"Your full instructions are in the file {PROMPT_FILE} in this folder. Read all of it and follow it."
+        # A new name each time: the project may have a link with a known one, and the text would go to the file it points to.
+        handle, name = tempfile.mkstemp(prefix=".flock-prompt-", suffix=".md", dir=workspace)
+        spill = Path(name)
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(prompt)
+        prompt = f"Your full instructions are in the file {spill.name} in this folder. Read all of it and follow it."
 
     argv = registry.build_argv(
         manifest, executable, permission=turn.permission, images=images if caps["image_input"] == "args" else [],

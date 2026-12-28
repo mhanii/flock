@@ -210,8 +210,9 @@ class Directing:
         is wrong: it stops blocking and the person is told. What is shown is the best version, not the last one."""
         piece = {**piece, "prompt": "\n\n".join(filter(None, [piece["prompt"], lessons.text(self.store)]))}
         folder, file, aside = Path(piece["folder"]), Path(piece["folder"]) / piece["open"], tuple(piece.get("aside") or ())
-        tries, before, began = folder / ".flock" / "tries", None, time.time()
-        views = folder / ".flock" / "views.json"
+        # Out of the folder: whoever builds the page can write there, and a link in it would take these files, or their deletion, anywhere.
+        ours, before, began = self._logs(run_id, "packs"), None, time.time()
+        tries, views = ours / f"tries-{piece['choice']}", ours / f"views-{piece['choice']}.json"
         values = {**values, "artifacts": folder, "views_file": views, "ignore": ",".join(sorted(sizes.ignored(self.store, run_id)))}
         shutil.rmtree(tries, ignore_errors=True)
         tries.mkdir(parents=True, exist_ok=True)
@@ -309,7 +310,7 @@ class Directing:
             pack.direct("prototype_check", folder, values, timeout=600)
         io.copy_tree(folder, kept / "page", aside)
         for picture in _pictures(shown):
-            shutil.copyfile(picture, kept / picture.name)
+            shutil.copyfile(picture, io.place(kept, picture.name))
         return kept
 
     def _judge(self, run_id: str, pack, piece: dict, folder: Path, words: str, request: str = "", before: Path | None = None, tried: bool = False) -> tuple[list[dict], list[dict]]:
@@ -400,7 +401,7 @@ class Directing:
 
 
 def _pictures(folder: Path) -> list[Path]:
-    return sorted(p for p in folder.glob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"))
+    return sorted(p for p in folder.glob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and not io.is_link(p))
 
 
 def _chosen(options: list[str], answer: str) -> tuple[int, str]:

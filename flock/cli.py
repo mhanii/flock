@@ -223,7 +223,11 @@ def _clean_all(a) -> int:
         if not p["here"]:
             print(f"{p['name']}: no encuentro su carpeta, se queda como está")
             continue
-        s = Session(Path(p["path"]))
+        try:
+            s = Session(Path(p["path"]))
+        except ValueError as exc:  # One that is wrong must not leave the others without cleaning.
+            print(f"{p['name']}: {exc}")
+            continue
         closed = [r for r in s.store.all("SELECT * FROM runs") if r["status"] not in (*ACTIVE_RUN, "queued") and r["worktree"]]
         for run in closed:
             clean_run(s.store, s.root, run)

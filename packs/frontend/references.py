@@ -31,7 +31,7 @@ def _index() -> dict:
 
 def image(site_id: str) -> Path | None:
     file = folder() / f"{site_id}.jpg"
-    return file if file.is_file() else None
+    return file if re.fullmatch(r"[\w.-]+", site_id) and file.is_file() else None  # DESIGN.md, which names them, may be of anybody.
 
 
 def _node(name: str, config: dict, timeout: float) -> list[dict]:
@@ -71,13 +71,18 @@ def ensure(sites: list[dict], limit_s: int = 100) -> dict[str, dict]:
     return {s["id"]: index[s["id"]] for s in sites if s["id"] in index and not index[s["id"]].get("error") and image(s["id"])}
 
 
+def _pictures(workspace: Path) -> list[Path]:
+    """What is in design/references/, without links to pictures that are not of the project."""
+    return sorted(f for f in (workspace / "design" / "references").glob("*") if f.suffix.lower() in IMAGES and io.inside(workspace, f))
+
+
 def given(workspace: Path, goal: str) -> tuple[list[dict], list[Path]]:
     """What the person pointed at: addresses in the goal and images in design/references/."""
     sites = []
     for url in dict.fromkeys(u.rstrip(".,;:") for u in URL.findall(goal)):
         name = re.sub(r"^www\.|\.\w+$", "", url.split("/")[2].split(":")[0])
         sites.append({"id": f"yours-{io.slugify(name)}", "url": url, "tags": "given by the person", "learn": "The person named this site"})
-    files = sorted(f for f in (workspace / "design" / "references").glob("*") if f.suffix.lower() in IMAGES)
+    files = _pictures(workspace)
     return sites[:4], files[:5]
 
 
@@ -105,11 +110,9 @@ def lend(ids: list[str], workspace: Path) -> list[str]:
     """Copy pictures into the ignored .flock folder of a worktree: agents may only open files of their own folder."""
     lent = []
     for site_id in ids:
-        source = image(site_id) or next((f for f in (workspace / "design" / "references").glob("*")
-                                         if f"yours-{io.slugify(f.stem)}" == site_id), None)
+        source = image(site_id) or next((f for f in _pictures(workspace) if f"yours-{io.slugify(f.stem)}" == site_id), None)
         if source:
-            target = workspace / paths.STATE_DIR / "design" / f"{site_id}{source.suffix.lower()}"
-            target.parent.mkdir(parents=True, exist_ok=True)
+            target = io.place(workspace, Path(paths.STATE_DIR, "design", f"{site_id}{source.suffix.lower()}"))
             shutil.copyfile(source, target)
             lent.append(target.relative_to(workspace).as_posix())
     return lent
